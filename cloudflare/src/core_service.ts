@@ -61,6 +61,12 @@ export function readJob(data: unknown): Job {
   return job
 }
 
+export function syncedJobResponse(fleet: Fleet, current: string, id: string, job: Job, events: unknown[]) {
+  job.title ||= taskTitle(job.prompt ?? "", job.task_id)
+  ensureReview(job, "sync/" + id)
+  return Response.json(fleet.connections("", current).redact({ ...job, events }))
+}
+
 export function ownsSyncWorker(id: string, current: string) {
   return current === "owner" ? !id.startsWith("user_sync:") : id.startsWith(userKey("user_sync", current) + "/")
 }
@@ -73,6 +79,47 @@ export interface Snapshot {
   providers: Record<string, unknown>
   jobs: Job[]
 }
+/** Keep the synced portion of the dashboard consistent across the two stores. */
+export function syncedSnapshot(prefix: string, workers: Record<string, unknown>[], jobRows: Record<string, unknown>[]) {
+  const provider_metrics: Record<string, unknown> = {}
+  const providers: Record<string, unknown> = {}
+  let version = "0.2.2",
+    max_jobs = 0,
+    paused = false
+  for (const row of workers) {
+    const state: Snapshot = JSON.parse(String(row.data))
+    for (const [k, m] of Object.entries(state.provider_metrics ?? {}))
+      provider_metrics[String(row.id).slice(0, 8) + "/" + k] = m
+    version = state.version
+    max_jobs += state.max_jobs
+    paused ||= state.paused
+    for (const [key, value] of Object.entries(state.providers)) {
+      providers[String(row.id).slice(0, 8) + "/" + key] = value
+    }
+  }
+  const counts: Record<string, number> = {
+    waiting: 0, running: 0, review: 0, needs_human: 0, blocked: 0, paused: 0, stopped: 0,
+  }
+  const jobs = jobRows
+    .map((row) => {
+      const job = readJob(row.data)
+      ensureReview(job, "sync/" + prefix + job.task_id)
+      if (Object.hasOwn(counts, job.status)) counts[job.status]++
+      return job
+    })
+  return {
+    ...API,
+    provider_metrics,
+    version,
+    providers,
+    max_jobs,
+    paused,
+    counts,
+    jobs,
+    workers: workers.map(({ id, seen }) => ({ id, seen })),
+  }
+}
+
 export interface Heartbeat {
   project: string
   worker: string
@@ -111,6 +158,9 @@ export interface Host {
   componentUpdates(): ComponentUpdates
   broadcast(project?: string): void
   subscribe(project: string): Response
+  jobDetail?: (project: string, id: string, current: string) => Promise<Response>
+  dashboard?: (url: URL, project: string, current: string, lang: Language,
+    readable: (project: string) => boolean, settings: boolean) => Promise<Response>
   sync(body: Heartbeat, owner: MailState, notify: Notify, current: string): any
   stopSynced(current: string, stop: Record<string, string>): any
   snapshot(prefix: string, current: string): any
@@ -548,6 +598,13 @@ export class CoreService {
       const github = claimOwner && !completing
         ? { owner: claimOwner, accounts: await this.host.hub.github(claimOwner, url.origin) } : undefined
       if (github) this.host.fleet.rememberGithub(github.accounts)
+      if (admin && get && path === "/api/events") return this.host.subscribe(pid)
+      const detail = admin && get && path.match(/^\/api\/jobs\/([\w.-]+)$/)
+      if (detail && "jobDetail" in this.host)
+        return await this.host.jobDetail!(pid, detail[1], current)
+      if (caller && get && ["/api/state", "/api/workers"].includes(path) && "dashboard" in this.host)
+        return await this.host.dashboard!(url, pid, current, lang, project => hasPermission(caller.user, "project:read", project),
+          hasPermission(caller.user, "settings:read"))
       const execute = () =>
         this.host.fleet.run(
           url,
@@ -602,7 +659,6 @@ export class CoreService {
           this.host.fleet.saveFileNodes(access.nodes)
         }
       }
-      if (admin && get && path === "/api/events") return this.host.subscribe(pid)
       if (res?.ok && post && path === "/api/nodes/ai-chat") return await this.host.fleet.providerChat(body, lang)
       if (res?.ok && post && path === "/api/nodes/workers-ai") return await this.host.fleet.workersAI(body, lang, body.owner_user_id)
       if (res?.ok && post && path === "/api/nodes/container" && this.host.fleet.containerBinding) {
@@ -683,13 +739,12 @@ export class CoreService {
       const job = readJob(row.data)
       if (!this.host.fleet.jobAccess(current)(job, prefix.slice(0, -1) || "default")) return failure(404)
       if (get && !match[2]) {
-        ensureReview(job, "sync/" + id)
         const events = this.host.sql
           .exec("SELECT data FROM events WHERE job=? ORDER BY id DESC LIMIT 100", id)
           .toArray()
           .reverse()
           .map((e) => JSON.parse(String(e.data)))
-        return Response.json(this.host.fleet.connections("", current).redact({ ...job, events }))
+        return syncedJobResponse(this.host.fleet, current, id, job, events)
       }
       if (post && ["resume", "answer", "append"].includes(match[2]) &&
           this.host.fleet.trust(job.owner_user_id ?? "owner", "api", policy => policy.paused(job), true))

@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
+import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, dashboardTiming, dashboardPage, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -895,6 +895,18 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/nodes/
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/n1/revoke\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/nodes/n1/claim/x\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s18:/api/nodes/secrets\",\"/waits\":\"f\"}") === "secrets");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s11:/api/events\",\"/waits\":\"f\"}") === "events");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s11:/api/events\",\"/waits\":\"f\"}") === "later");
+test(dashboardTiming("{\"\":\"o1\",\"/route\":\"s6:events\"}") === "{\"pollMs\":1000,\"closeMs\":55000}");
+test(dashboardTiming("{\"\":\"o2\",\"/route\":\"s3:job\",\"/poll\":\"i0\"}") === "500");
+test(dashboardTiming("{\"\":\"o2\",\"/route\":\"s3:job\",\"/poll\":\"i1\"}") === "1000");
+test(dashboardTiming("{\"\":\"o0\"}") === "");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/workers\",\"/waits\":\"f\"}") === "dashboard");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s10:/api/state\",\"/waits\":\"f\"}") === "later");
+test(dashboardPage("{\"\":\"o2\",\"/limit\":\"n\",\"/cursor\":\"f\"}") === "{\"size\":100,\"limit\":0}");
+test(dashboardPage("{\"\":\"o2\",\"/limit\":\"n\",\"/cursor\":\"t\"}") === "{\"size\":100,\"limit\":100}");
+test(dashboardPage("{\"\":\"o2\",\"/limit\":\"s2:25\",\"/cursor\":\"f\"}") === "{\"size\":100,\"limit\":25}");
+test(dashboardPage("{\"\":\"o2\",\"/limit\":\"s3:101\",\"/cursor\":\"f\"}") === "{\"size\":100,\"limit\":-1}");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i0\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i4\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i5\",\"/due\":\"t\",\"/leased\":\"f\"}") === "dead");
@@ -926,12 +938,12 @@ test(outboxLease("Email") === "");
 test(outboxLease("telemetry") === "");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/tasks/submit\",\"/waits\":\"f\"}") === "submit");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"f\"}") === "job");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"t\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"t\"}") === "job-wait");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s25:/api/nodes/n1/heartbeat/x\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/nodes//heartbeat\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/container\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/nodes/tokens\",\"/waits\":\"f\"}") === "later");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/state\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/state\",\"/waits\":\"f\"}") === "dashboard");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s9:/api/jobs\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/jobs/\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/jobs/t1/logs\",\"/waits\":\"f\"}") === "later");
@@ -2557,6 +2569,8 @@ function main(op: string, value: string): void {
     if (op === "storeOutside") { console.log(storeOutside(value)); }
     if (op === "storeServes") { console.log(storeServes(value)); }
     if (op === "storeRoute") { console.log(storeRoute(value)); }
+    if (op === "dashboardTiming") { console.log(dashboardTiming(value)); }
+    if (op === "dashboardPage") { console.log(dashboardPage(value)); }
     if (op === "outboxTake") { console.log(outboxTake(value)); }
     if (op === "outboxAgain") { console.log(outboxAgain(value)); }
     if (op === "outboxWait") { console.log(outboxWait(value)); }

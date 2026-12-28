@@ -282,6 +282,26 @@ function expire(j: Data, now: number) {
   release(j)
   if (keep) j.lost_lease = { lease_id, node_id, at }
 }
+function normalizeJob(s: Data, j: Data, now: number) {
+  // Older completions stored the attempted model in the task's model field.
+  if (j.model && !("result_model" in j) && ("result_provider" in j || !j.provider)) {
+    j.result_model = j.model
+    j.model = null
+  }
+  j.title ||= taskTitle(j.prompt ?? "", j.task_id)
+  if (leaseExpired(j.lease_expires_at, now)) expire(j, now)
+  if (j.model && ["waiting", "paused", "stopped", "needs_human"].includes(j.status)) {
+    const uid = j.owner_user_id ?? "owner"
+    const config = uid === "owner" ? s.config : Object.hasOwn(s.user_configs ?? {}, uid) ? s.user_configs[uid] : defaults
+    j.model = canonicalPick(config, j.provider, j.model)
+  }
+}
+export function jobTombstone(pid: string, id: string, row: Data) {
+  if (!allows("tombstoneLive", { expires: row.expires, now: Date.now() })) return
+  return { task_id: id, project: pid, status: "deleted", deleted: true, cancelled: row.cancelled,
+    previous_status: row.previous_status, events: [],
+    deleted_at: new Date(row.deleted).toISOString(), expires_at: new Date(row.expires).toISOString() }
+}
 const acceptsLate = (j: Data, node: string, d: Data, now: number) => !!j.lost_lease && allows("lateCompletion", {
   status: j.status, current: j.lease_id, lost: j.lost_lease, lease_id: d.lease_id, node_id: node, now,
 })
@@ -1388,10 +1408,28 @@ export class Fleet {
     const { s } = this.read()
     const key = pid + "/" + id
     const row: Data | undefined = Object.hasOwn(s.tombstones ?? {}, key) ? s.tombstones[key] : undefined
-    if (!row || !allows("tombstoneLive", { expires: row.expires, now: Date.now() }) || !this.jobAccess(current, s)(row, pid)) return
-    return { task_id: id, project: pid, status: "deleted", deleted: true, cancelled: row.cancelled,
-      previous_status: row.previous_status, events: [],
-      deleted_at: new Date(row.deleted).toISOString(), expires_at: new Date(row.expires).toISOString() }
+    if (!row || !this.jobAccess(current, s)(row, pid)) return
+    return jobTombstone(pid, id, row)
+  }
+
+  /** Render a single authorized database job using the same view as the queue. */
+  indexedJob(pid: string, current: string, job: Data & ReviewJob, node?: Data) {
+    const { s } = this.read()
+    const now = Date.now() / 1000, config = userConfig(s, current)
+    if (node && job.node_id)
+      recoverOfflineWorkers({ nodes: { [job.node_id]: node } }, [job], now, this.ttl(), expire, release)
+    normalizeJob(s, job, now)
+    return json(this.connections("", current).redact(this.jobView(pid, job, config)))
+  }
+
+  private jobView(pid: string, j: Data & ReviewJob, config: Data) {
+    ensureReview(j, "fleet/" + pid + "/" + j.task_id)
+    const { lost_lease, ...job } = j
+    return { ...job, ...this.partial(j), resolved: resolved(config, j) }
+  }
+
+  requireProject(pid: string) {
+    valid(safe(pid) && this.projects()[pid])
   }
 
   jobAccess(current: string, s = this.read().s) {
@@ -1652,6 +1690,94 @@ export class Fleet {
     s.free_premium_usage = { ...(s.free_premium_usage ?? {}), [tenant]: usage }
   }
 
+  private dashboardView(s: Data, url: URL, view: {
+    pid: string, current: string, legacy: Data, readable: (project: string) => boolean,
+    allowed: (job: Data, project: string) => boolean, scoped: (Data & ReviewJob)[], running: Data[],
+    fleetHas: (id: string) => boolean, config: Data, providers: () => Data, now: number, ttl: number,
+  }) {
+    const { pid, current, legacy, readable, allowed, scoped, running, fleetHas, config, providers, now, ttl } = view
+    const nodes = s.nodes, path = url.pathname
+    const vault = this.connections("", current)
+    const visible = (data: unknown) => json(vault.redact(data))
+    const provider_metrics: Data = { ...legacy.provider_metrics }
+    const models = modelPool(s, now, ttl)
+    const sessions = sessionLoads(this.get("browser"), current)
+    const pausedFlags = heldFlags(nodes)
+    const viewer = this.get("users")?.[current]
+    const listing: Data[] = Object.values<Data>(nodes).filter(n => nodeAllowed(viewer, n.node_id)).map((n) => {
+      const age = now - n.last_heartbeat
+      for (const [p, m] of Object.entries<Data>(n.provider_metrics ?? {}))
+        provider_metrics[n.node_id + "/" + p] = {
+          ...m,
+          cooldown_remaining_s: Math.max(0, (m.cooldown_remaining_s ?? 0) - age),
+        }
+      const active_leases = running
+        .filter((j) => j.node_id === n.node_id && allowed(j, j.project ?? "default") && readable(j.project ?? "default"))
+        .map(({ task_id, title, lease_id, lease_expires_at, project = "default" }) =>
+          ({ task_id, title: project === pid ? title : undefined, lease_id, lease_expires_at, project }))
+      return {
+        ...n,
+        paused: pausedFlags[n.node_id] === true,
+        role: n.role ?? "worker",
+        status: status(n, now, ttl),
+        active_requests: n.role === "model_server" ? models.active(n) : undefined,
+        active_leases,
+        capabilities: { toolchains: {}, features: [], ...n.capabilities,
+          max_concurrency: n.max_concurrency, active_jobs: active_leases.length },
+        telemetry: { ...n.telemetry, active_browser_sessions: sessions.get(n.node_id) ?? 0 },
+      }
+    })
+    if (path === "/api/toolchains") {
+      const required = (url.searchParams.get("required") ?? "").split(",").map(v => v.trim()).filter(Boolean)
+      const capable = listing.filter(n => matches(n, required))
+      return visible({ toolchains: [...registry.profiles.values()], workers: listing, matches: capable,
+        fallback_image: capable.length ? null : registry.fallbackImage(required) ?? null })
+    }
+    if (path === "/api/nodes") return visible({ nodes: listing })
+    if (path === "/api/workers") {
+      const synced = legacy.workers.filter((w: Data) => nodeAllowed(viewer, w.worker_id)).map((w: Data) => ({ ...w, status: nodeStatus(w, now, ttl) }))
+      return visible(versioned({ workers: [...listing.map((n) => ({ ...n, worker_id: n.node_id })), ...synced] }))
+    }
+    const counts: Record<string, number> = { waiting: 0, running: 0, review: 0, needs_human: 0, blocked: 0 }
+    const synced = legacy.jobs.filter((j: ReviewJob) => allowed(j, pid) && !fleetHas(j.task_id))
+    for (const j of synced) if (Object.hasOwn(counts, j.status)) counts[j.status]++
+    for (const j of scoped) {
+      ensureReview(j, "fleet/" + pid + "/" + j.task_id)
+      counts[j.status] = (counts[j.status] ?? 0) + 1
+    }
+    return visible({
+      ...legacy, ...info, project: pid, counts, capabilities: [...contextCapabilities, ...info.capabilities, ...API.capabilities],
+      paused: s.paused || legacy.paused,
+      nodes: listing,
+      providers: { ...legacy.providers, ...providers() },
+      provider_metrics,
+      max_jobs:
+        legacy.max_jobs +
+        listing.reduce((a, n) => a + (n.role === "worker" && n.status === "online" ? nodes[n.node_id].max_concurrency : 0), 0),
+      jobs: [...synced, ...scoped.map(({ events, patch, report, tasks, attachments, lost_lease, ...rest }) =>
+        ({ ...rest, resolved: resolved(config, rest) }))],
+    })
+  }
+
+  /** The database supplies just the dashboard rows the caller may read. */
+  indexedDashboard(url: URL, pid: string, current: string, readable: (project: string) => boolean, readSettings: boolean,
+    nodes: Record<string, Data>, jobs: (Data & ReviewJob)[], leases: Data[], legacy: Data) {
+    const { s } = this.read()
+    const now = Date.now() / 1000, ttl = this.ttl()
+    const state = { nodes, config: s.config, user_configs: s.user_configs, config_version: s.config_version,
+      tokens: readSettings && url.pathname === "/api/state" ? s.tokens : {},
+      reservations: s.reservations, paused: s.paused }
+    const config = userConfig(state, current)
+    const all = [...jobs, ...leases]
+    recoverOfflineWorkers({ nodes }, all, now, ttl, expire, release)
+    for (const job of all) normalizeJob(state, job, now)
+    const providers = () => readSettings ? Object.fromEntries(
+      modelCatalog(config, this.servedProviders(state, config, current, pid, now, ttl)).map(p => [p.provider, p])) : {}
+    return this.dashboardView(state, url, { pid, current, legacy, readable, allowed: this.jobAccess(current),
+      scoped: jobs, running: leases.filter(job => job.status === "running"), fleetHas: () => false,
+      config, providers, now, ttl })
+  }
+
   private dispatch(
     s: Data,
     url: URL,
@@ -1813,20 +1939,7 @@ export class Fleet {
       }))
       return visible({ ...metadata, ...health, events, providers: providers() })
     }
-    for (const j of all) {
-      // Older completions stored the attempted model in the task's model field.
-      if (j.model && !("result_model" in j) && ("result_provider" in j || !j.provider)) {
-        j.result_model = j.model
-        j.model = null
-      }
-      j.title ||= taskTitle(j.prompt ?? "", j.task_id)
-      if (leaseExpired(j.lease_expires_at, now)) expire(j, now)
-      if (j.model && ["waiting", "paused", "stopped", "needs_human"].includes(j.status)) {
-        const uid = j.owner_user_id ?? "owner"
-        const config = uid === "owner" ? s.config : Object.hasOwn(s.user_configs ?? {}, uid) ? s.user_configs[uid] : defaults
-        j.model = canonicalPick(config, j.provider, j.model)
-      }
-    }
+    for (const j of all) normalizeJob(s, j, now)
     const running = all.filter((j) => j.status === "running")
     if (path.startsWith("/api/updates/")) {
       if (method === "GET" && path === "/api/updates/policy" && url.searchParams.get("worker_id"))
@@ -1858,75 +1971,14 @@ export class Fleet {
       return visible({ config: admin ? config : workerConfig(config, url.searchParams.get("speed_modes") === "1"),
         config_version: s.config_version, workers_ai_connected: !!this.aiCredentials(current), ...extra })
     }
-    if (method === "GET" && ["/api/state", "/api/nodes", "/api/workers", "/api/toolchains"].includes(path)) {
-      const provider_metrics: Data = { ...legacy.provider_metrics }
-      const models = modelPool(s, now, ttl)
-      const sessions = sessionLoads(this.get("browser"), current)
-      const pausedFlags = heldFlags(nodes)
-      const viewer = this.get("users")?.[current]
-      const listing: Data[] = Object.values<Data>(nodes).filter(n => nodeAllowed(viewer, n.node_id)).map((n) => {
-        const age = now - n.last_heartbeat
-        for (const [p, m] of Object.entries<Data>(n.provider_metrics ?? {}))
-          provider_metrics[n.node_id + "/" + p] = {
-            ...m,
-            cooldown_remaining_s: Math.max(0, (m.cooldown_remaining_s ?? 0) - age),
-          }
-        const active_leases = running
-          .filter((j) => j.node_id === n.node_id && allowed(j, j.project ?? "default") && readable(j.project ?? "default"))
-          .map(({ task_id, title, lease_id, lease_expires_at, project = "default" }) =>
-            ({ task_id, title: project === pid ? title : undefined, lease_id, lease_expires_at, project }))
-        return {
-          ...n,
-          paused: pausedFlags[n.node_id] === true,
-          role: n.role ?? "worker",
-          status: status(n, now, ttl),
-          active_requests: n.role === "model_server" ? models.active(n) : undefined,
-          active_leases,
-          capabilities: { toolchains: {}, features: [], ...n.capabilities,
-            max_concurrency: n.max_concurrency, active_jobs: active_leases.length },
-          telemetry: { ...n.telemetry, active_browser_sessions: sessions.get(n.node_id) ?? 0 },
-        }
-      })
-      if (path === "/api/toolchains") {
-        const required = (url.searchParams.get("required") ?? "").split(",").map(v => v.trim()).filter(Boolean)
-        const capable = listing.filter(n => matches(n, required))
-        return visible({ toolchains: [...registry.profiles.values()], workers: listing, matches: capable,
-          fallback_image: capable.length ? null : registry.fallbackImage(required) ?? null })
-      }
-      if (path === "/api/nodes") return visible({ nodes: listing })
-      if (path === "/api/workers") {
-        const synced = legacy.workers.filter((w: Data) => nodeAllowed(viewer, w.worker_id)).map((w: Data) => ({ ...w, status: nodeStatus(w, now, ttl) }))
-        return visible(versioned({ workers: [...listing.map((n) => ({ ...n, worker_id: n.node_id })), ...synced] }))
-      }
-      const counts: Record<string, number> = { waiting: 0, running: 0, review: 0, needs_human: 0, blocked: 0 }
-      const synced = legacy.jobs.filter((j: ReviewJob) => allowed(j, pid) && !Object.hasOwn(jobs, j.task_id))
-      for (const j of synced) if (Object.hasOwn(counts, j.status)) counts[j.status]++
-      for (const j of scoped) {
-        ensureReview(j, "fleet/" + pid + "/" + j.task_id)
-        counts[j.status] = (counts[j.status] ?? 0) + 1
-      }
-      return visible({
-        ...legacy, ...info, project: pid, counts, capabilities: [...contextCapabilities, ...info.capabilities, ...API.capabilities],
-        paused: s.paused || legacy.paused,
-        nodes: listing,
-        providers: { ...legacy.providers, ...providers() },
-        provider_metrics,
-        max_jobs:
-          legacy.max_jobs +
-          listing.reduce((a, n) => a + (n.role === "worker" && n.status === "online" ? nodes[n.node_id].max_concurrency : 0), 0),
-        jobs: [...synced, ...scoped.map(({ events, patch, report, tasks, attachments, lost_lease, ...rest }) =>
-          ({ ...rest, resolved: resolved(c, rest) }))],
-      })
-    }
+    if (method === "GET" && ["/api/state", "/api/nodes", "/api/workers", "/api/toolchains"].includes(path))
+      return this.dashboardView(s, url, { pid, current, legacy, readable, allowed, scoped, running,
+        fleetHas: id => Object.hasOwn(jobs, id), config: c, providers, now, ttl })
     const match = path.match(/^\/api\/jobs\/([\w.-]+)(?:\/(answer|append|pause|resume|stop|delete))?$/)
     if (match && Object.hasOwn(jobs, match[1])) {
       const j = jobs[match[1]]
       if (!allowed(j, pid)) return fail(404)
-      if (method === "GET") {
-        ensureReview(j, "fleet/" + pid + "/" + j.task_id)
-        const { lost_lease, ...job } = j
-        return visible({ ...job, ...this.partial(j), resolved: resolved(c, j) })
-      }
+      if (method === "GET") return visible(this.jobView(pid, j, c))
       if (method === "POST" && ["resume", "answer"].includes(match[2]) &&
           new Trust(s, j.owner_user_id ?? "owner", now).paused(j)) throw new Reject("paused")
       if (method === "POST" && match[2] === "append") {

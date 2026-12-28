@@ -1,20 +1,25 @@
 // Core's request handler on the database: one request, its own state, one write at the end.
 import { Access } from "../access"
-import { decide } from "../blasto-policy"
+import { decide, verdict } from "../blasto-policy"
 import { hash } from "../auth"
 import { Hub } from "../connectors"
-import { CoreService, type Host } from "../core_service"
+import { CoreService, syncedJobResponse, type Host, type Job } from "../core_service"
+import { failure } from "../contract"
 import { notifier } from "../email"
-import type { Fleet } from "../fleet"
+import { jobTombstone, type Fleet } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
-import { changeMarkers } from "./dashboard_events"
+import { dashboard } from "./dashboard"
+import { changeMarkers, projectEvents } from "./dashboard_events"
+import { readJobDetail } from "./job_detail"
+import { DirectJobWaits } from "./job_waits"
 import { drain, queued, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
 import { NotLoaded } from "./unit"
 
 type Refusal = { error?: StorageUnavailable }
+const jobWaits = new DirectJobWaits(poll => Number(decide("dashboardTiming", { route: "job", poll })))
 
 /** What the Durable Object keeps beside its tables and the handler still reads: the license record and the machine it was activated on. */
 function licenseKeys(store: Store, tenant: string, later: (what: string) => never) {
@@ -42,16 +47,6 @@ function licenseKeys(store: Store, tenant: string, later: (what: string) => neve
 
 // The text an agent is writing lives in core_job_live between a worker's heartbeat and the next read of its job.
 // It is no part of the job: it is replaced with every heartbeat and gone when the lease is.
-
-/** What the workers of the job named in `path` last reported for its lease, by worker and lease. */
-async function liveText(store: Store, path: string) {
-  const heard = new Map<string, Record<string, string>>()
-  const rows = await store.query("SELECT j.node_id, l.lease_id, l.partial FROM core_job_live l JOIN core_jobs j " +
-    "ON j.project_id=l.project_id AND j.task_id=l.task_id AND j.lease_id=l.lease_id WHERE l.task_id=? AND j.status='running'",
-    [decodeURIComponent(path.split("/")[3] ?? "")])
-  for (const row of rows) heard.set(String(row.node_id), { ...heard.get(String(row.node_id)), [String(row.lease_id)]: String(row.partial) })
-  return heard
-}
 
 /** Keep what the heartbeat of the worker named in `path` reported, in place of what its last one did. */
 async function keepLiveText(store: Store, path: string, fleet: Fleet) {
@@ -94,7 +89,7 @@ async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
  * in the outbox with the change and done after it. A part of Core that has not moved refuses its first use, the request
  * answers 503 and nothing is written.
  */
-async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string): Promise<Response> {
+async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string, reader?: { user: string }): Promise<Response> {
   const body = request.body ? await request.arrayBuffer() : undefined
   if (kind === "secrets") await renewSecrets(request, env, body)
   const store = await openStore(env)
@@ -107,13 +102,12 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     const storage = only<DurableObjectStorage>({ get: (key: string) => keys.get(key), put: (key: string, value: unknown) => keys.put(key, value) }, later, "storage")
     // One for the whole request, and one verdict: a second run does not ask Blasto Admin again.
     const licensing = new Licensing(env, storage, true)
-    const heard = kind === "job" ? await liveText(store, path) : undefined
-    let last: Fleet | undefined, queue: string[] = []
+    let last: Fleet | undefined, queue: string[] = [], subscription: string | undefined
     const ticket = crypto.randomUUID()
     const response = await workOn(store, env, "route:" + kind, async (fleet, unit) => {
       refusal.error = undefined
-      for (const [node, partials] of heard ?? []) fleet.hear(node, partials)
       const projects = new Set<string>(), staged = new Map<string, unknown>(), waiting: string[] = []
+      let subscribed: string | undefined
       // Work for the outbox. Its row is written with what this run changes, and a run that is thrown away queues nothing.
       const afterwards = (effect: Effect, key: string) => {
         const { id, statement } = queued(store.dialect, effect, key)
@@ -136,6 +130,21 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         scheduleAlarm: async () => {},
         wakeSchedules: async () => {},
         broadcast: (project?: string) => { projects.add(project ?? "*") },
+        subscribe: (project: string) => { subscribed = project; return new Response(null) },
+        dashboard: (url: URL, project: string, current: string, lang: string, readable: (project: string) => boolean, settings: boolean) =>
+          dashboard(store, fleet, url, project, current, lang, readable, settings),
+        async jobDetail(project: string, id: string, current: string) {
+          fleet.requireProject(project)
+          const detail = await readJobDetail(store, project, id, fleet.jobAccess(current))
+          if (!detail) return failure(404)
+          if (detail.source === "tombstone") {
+            const job = jobTombstone(project, id, detail.tombstone)
+            return job ? Response.json(job, { headers: { "Cache-Control": "no-store" } }) : failure(404)
+          }
+          if (detail.source === "sync") return syncedJobResponse(fleet, current, detail.id, detail.job as Job, detail.job.events)
+          if (detail.partial) fleet.hear(detail.partial.node_id, { [detail.partial.lease_id]: detail.partial.text })
+          return fleet.indexedJob(project, current, detail.job as Job, detail.node)
+        },
         notify: notifier(env, () => {}, undefined, async (to, kind, message) =>
           (afterwards({ topic: "email", payload: { to, kind, message } }, "email:" + ticket + ":" + waiting.length), true)),
         // The accounts as they are saved. What was due has been renewed before this request reads them.
@@ -143,11 +152,12 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         // One renewal waits for a user at a time.
         renewOAuth: (origin: string, user: string) => kind === "secrets" ? undefined : afterwards({ topic: "oauth", payload: { origin, user } }, "oauth:" + user),
       }, later, "host")
-      const answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }))
+      const answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }), reader)
       // The handler turned the refusal into an answer. What it changed before that is not kept.
       if (refusal.error) throw refusal.error
       unit.beside(changeMarkers(store.dialect, projects))
       queue = waiting
+      subscription = subscribed
       last = fleet
       return answer
     })
@@ -155,6 +165,8 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     if (queue.length) exec.waitUntil(drain(env, queue).catch(error => console.error("outbox", String(error))))
     // A heartbeat that is lost costs one update of the text, not the lease it renewed.
     if (kind === "heartbeat" && last) await keepLiveText(store, path, last).catch(error => console.error("live text", String(error)))
+    if (subscription !== undefined) return projectEvents(() => openStore(env), subscription,
+      verdict<{ pollMs: number; closeMs: number }>("dashboardTiming", { route: "events" }), request.signal)
     return response
   } finally {
     await store.close()
@@ -175,6 +187,14 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   if (down) return storageFailure(down)
   if (kind === "later" || kind === "move") return storageFailure(new StorageUnavailable(request.method + " " + url.pathname + " is not answered from the database yet"))
   try {
+    if (kind === "job" || kind === "job-wait") {
+      const task = url.pathname.split("/")[3] ?? ""
+      return await jobWaits.answer(url.searchParams, task, () => openStore(env), async () => {
+        const reader = { user: "" }
+        const response = await respond(request, env, exec, "job", reader)
+        return { response, user: reader.user }
+      }, request.signal)
+    }
     return await respond(request, env, exec, kind)
   } catch (error) {
     if (error instanceof Conflict || error instanceof StorageUnavailable) return storageFailure(error)

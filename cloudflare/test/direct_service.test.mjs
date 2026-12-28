@@ -73,10 +73,14 @@ async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
     for (const statement of schema("d1")) await db.prepare(statement).run()
     sql = async (text, params = []) => (await db.prepare(text).bind(...params).all()).results
   }
-  const sender = async name => {
+  const request = async name => {
     const worker = await mf.getWorker(name)
+    return (path, init) => worker.fetch("https://core.test" + path, init)
+  }
+  const sender = async name => {
+    const send = await request(name)
     return async (path, { method = "GET", body, token = "admin-token", headers = {} } = {}) => {
-      const response = await worker.fetch("https://core.test" + path, { method, body: body && JSON.stringify(body),
+      const response = await send(path, { method, body: body && JSON.stringify(body),
         headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", ...headers } })
       return { status: response.status, retry: response.headers.get("Retry-After"), body: await response.json().catch(() => null) }
     }
@@ -91,11 +95,11 @@ async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
   }
   const tick = async (name = "database") => (await mf.getWorker(name)).scheduled({ cron: "* * * * *" })
   const mark = async () => (await sql("SELECT v FROM core_meta WHERE k='moved'")).map(row => JSON.parse(row.v))
-  return { object, database, unknown, late, stale, call, run, sql, tick, mark }
+  return { object, database, unknown, late, stale, call, run, sql, tick, mark, request }
 }
 
 for (const [backend, skip] of backends) test("the Worker answers from the database once the move is checked, on " + backend, { skip }, async t => {
-  const { object, database, unknown, late, stale, call, run, sql, tick, mark } = await pair(t, backend)
+  const { object, database, unknown, late, stale, call, run, sql, tick, mark, request } = await pair(t, backend)
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
 
   // Before the move the Durable Object holds everything: a task, and a worker that took another one and went quiet.
@@ -188,9 +192,40 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
     assert.equal((await database("/api/tasks/submit", { method: "POST", token: "wrong", body: { id: "d-3", prompt: "x" } })).status, 401)
   })
 
+  await t.test("the event stream reports changes committed to its project", async () => {
+    const send = await request("database")
+    assert.equal((await send("/api/events", { headers: { Authorization: "Bearer wrong" } })).status, 401)
+    const response = await send("/api/events", { headers: { Authorization: "Bearer admin-token" } })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get("Content-Type"), "text/event-stream")
+    const reader = response.body.getReader(), decoder = new TextDecoder()
+    try {
+      assert.equal(decoder.decode((await reader.read()).value), "data: connected\n\n")
+      const saved = await database("/api/tasks/submit", { method: "POST", body: { id: "event-job", prompt: "A committed update" } })
+      assert.equal(saved.status, 200)
+      assert.equal(decoder.decode((await reader.read()).value), "data: update\n\n")
+    } finally {
+      await reader.cancel()
+    }
+  })
+
+  await t.test("job waits keep the public revision and return a change from another request", async () => {
+    const before = await database("/api/jobs/d-2?wait=5")
+    assert.equal(before.status, 200)
+    assert.match(before.body.revision, /^[a-f0-9]{20}$/)
+    const waiting = database("/api/jobs/d-2?wait=5&after=" + before.body.revision)
+    await sleep(200)
+    const [row] = await sql("SELECT data FROM core_jobs WHERE project_id='default' AND task_id='d-2'")
+    await sql("UPDATE core_jobs SET data=?, revision=revision+1 WHERE project_id='default' AND task_id='d-2'",
+      [JSON.stringify({ ...JSON.parse(row.data), title: "Updated while waiting" })])
+    const updated = await waiting
+    assert.equal(updated.body.title, "Updated while waiting")
+    assert.notEqual(updated.body.revision, before.body.revision)
+  })
+
   await t.test("a route that has not moved is refused and changes nothing", async () => {
     const before = await sql("SELECT task_id, status, revision FROM core_jobs ORDER BY task_id")
-    for (const [path, request] of [["/api/state", {}], ["/api/jobs/d-1?wait=5", {}], ["/api/jobs/d-1?after=x", {}], ["/", {}],
+    for (const [path, request] of [["/api/state", {}], ["/", {}],
       ["/api/nodes/container", { method: "POST", body: {} }], ["/api/nodes/d-new/revoke", { method: "POST", body: {} }], ["/api/control", { method: "POST", body: { action: "pause" } }],
       ["/auth/login", { method: "POST", body: {} }], ["/api/jobs/d-1", { method: "DELETE" }]])
       assert.deepEqual(await database(path, request), { status: 503, retry: "5", body: unavailable }, path)

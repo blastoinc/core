@@ -1013,7 +1013,7 @@
               "description": "Project id, as query or body field; defaults to \"default\"."
             }
           },
-          "notes": "Implemented. Server-sent events (text/event-stream), not JSON."
+          "notes": "Implemented. Server-sent events (text/event-stream). The direct database Worker polls the project and global revisions once per second and closes the stream after 55 seconds. It keeps the data: connected and data: update frames."
         },
         {
           "method": "POST",

@@ -217,21 +217,24 @@ export function storeServes(value: string): string {
 /// that has not moved is refused with 503, never sent to the Durable Object. The first group is
 /// the life of a job, and the answer names the route: "token" for a new worker token, "register",
 /// "heartbeat", "claim", "secrets" and "complete" for a worker, "submit" for a new task and "job" for reading a job.
-/// `/waits` says the caller asked to wait for the job to change, which has not moved. The steps
+/// `/waits` says the caller asked to wait for the job to change. The steps
 /// of the move itself stay with the Durable Object and answer "move". Everything else, and
 /// missing facts, answer "later".
 export function storeRoute(value: string): string {
     const m = parsed(value);
     if (!isText(m, "/method") || !isText(m, "/path") || !isFlag(m, "/waits")) { return "later"; }
     const method = text(m, "/method");
-    const parts: string[] = text(m, "/path").slice(0, 1000).split("/");
+    const path = text(m, "/path");
+    if (method === "GET" && path === "/api/events") { return "events"; }
+    if (method === "GET" && (path === "/api/state" || path === "/api/workers")) { return "dashboard"; }
+    const parts: string[] = path.slice(0, 1000).split("/");
     if ((parts[0] ?? "x") !== "" || (parts[1] ?? "") !== "api") { return "later"; }
     const group = parts[2] ?? "";
     const name = parts[3] ?? "";
     if (name === "") { return "later"; }
     if (group === "migration") { return parts.length === 4 ? "move" : "later"; }
     if (method === "GET") {
-        return group === "jobs" && parts.length === 4 && !yes(m, "/waits") ? "job" : "later";
+        return group === "jobs" && parts.length === 4 ? (yes(m, "/waits") ? "job-wait" : "job") : "later";
     }
     if (method !== "POST") { return "later"; }
     if (group === "tasks") { return parts.length === 4 && name === "submit" ? "submit" : "later"; }
@@ -240,6 +243,28 @@ export function storeRoute(value: string): string {
     if (parts.length !== 5) { return "later"; }
     const step = parts[4] ?? "";
     return step === "heartbeat" || step === "claim" || step === "complete" ? step : "later";
+}
+
+/// Timing of dashboard streams and job wait polls, in milliseconds.
+export function dashboardTiming(value: string): string {
+    const m = parsed(value);
+    const route = text(m, "/route");
+    if (route === "events") { return "{\"pollMs\":1000,\"closeMs\":55000}"; }
+    if (route === "job" && isWhole(m, "/poll")) { return whole(m, "/poll", 0) === 0 ? "500" : "1000"; }
+    return "";
+}
+
+/// Page size for dashboard reads. A missing cursor and limit keep the original full response.
+export function dashboardPage(value: string): string {
+    const m = parsed(value);
+    const raw = text(m, "/limit");
+    const size: i64 = 100;
+    let limit: i64 = yes(m, "/cursor") ? size : 0;
+    if (!isNull(m, "/limit")) {
+        limit = numeric(raw) && raw.chars() <= 3 ? i64(raw) : 0 - 1;
+        if (limit < 1 || limit > size) { limit = 0 - 1; }
+    }
+    return "{\"size\":" + size.toString() + ",\"limit\":" + limit.toString() + "}";
 }
 
 /// What happens to a row of the outbox: work that follows a change and reaches outside Core, such

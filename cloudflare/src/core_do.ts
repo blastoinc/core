@@ -15,13 +15,13 @@ import { userKey } from "./tenants"
 import { BrowserSessions } from "./browser"
 import { Fleet } from "./fleet"
 import { workerReport } from "./routing"
-import { API, ComponentUpdates } from "./component_updates"
+import { ComponentUpdates } from "./component_updates"
 import { StackUpdates } from "./stack_updates"
 import { Updater } from "./update"
 import { ensureReview } from "./review"
 import { JobWaits, revised } from "./job_waits"
 import { Cutover } from "./cutover"
-import { CoreService, readJob, reviewResult, ownsSyncWorker, type Heartbeat, type Host, type Snapshot } from "./core_service"
+import { CoreService, readJob, reviewResult, ownsSyncWorker, syncedSnapshot, type Heartbeat, type Host } from "./core_service"
 
 export class ForemanState extends DurableObject<Env> {
   claimingOwner = false
@@ -300,45 +300,8 @@ export class ForemanState extends DurableObject<Env> {
   snapshot(prefix: string, current: string) {
     const workers = !this.ready ? [] : this.sql.exec("SELECT * FROM workers ORDER BY seen DESC").toArray()
       .filter(row => ownsSyncWorker(String(row.id), current))
-    const provider_metrics: Record<string, unknown> = {}
-    const providers: Record<string, unknown> = {}
-    let version = "0.2.2",
-      max_jobs = 0,
-      paused = false
-    for (const row of workers) {
-      const state: Snapshot = JSON.parse(String(row.data))
-      for (const [k, m] of Object.entries(state.provider_metrics ?? {}))
-        provider_metrics[String(row.id).slice(0, 8) + "/" + k] = m
-      version = state.version
-      max_jobs += state.max_jobs
-      paused ||= state.paused
-      for (const [key, value] of Object.entries(state.providers)) {
-        providers[String(row.id).slice(0, 8) + "/" + key] = value
-      }
-    }
-    const counts: Record<string, number> = {
-      waiting: 0, running: 0, review: 0, needs_human: 0, blocked: 0, paused: 0, stopped: 0,
-    }
-    const jobs = !this.ready ? [] : this.sql
-      .exec("SELECT data FROM jobs WHERE substr(id,1,instr(id,'/'))=?", prefix)
-      .toArray()
-      .map((row) => {
-        const job = readJob(row.data)
-        ensureReview(job, "sync/" + prefix + job.task_id)
-        if (Object.hasOwn(counts, job.status)) counts[job.status]++
-        return job
-      })
-    return {
-      ...API,
-      provider_metrics,
-      version,
-      providers,
-      max_jobs,
-      paused,
-      counts,
-      jobs,
-      workers: workers.map(({ id, seen }) => ({ id, seen })),
-    }
+    const jobs = !this.ready ? [] : this.sql.exec("SELECT data FROM jobs WHERE substr(id,1,instr(id,'/'))=?", prefix).toArray()
+    return syncedSnapshot(prefix, workers, jobs)
   }
 
   enqueue(worker: string, kind: string, data: object) {

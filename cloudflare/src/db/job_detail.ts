@@ -6,7 +6,7 @@ type Authorize = (row: { owner_user_id: string }, projectId: string) => boolean 
 type PartialOutput = { node_id: string; lease_id: string; text: string }
 
 export type JobDetail =
-  | { source: "fleet" | "archive"; job: Data; revision: string; partial?: PartialOutput }
+  | { source: "fleet" | "archive"; job: Data; revision: string; partial?: PartialOutput; node?: Data }
   | { source: "sync"; id: string; job: Data; revision: string }
   | { source: "tombstone"; tombstone: Data }
 
@@ -72,6 +72,9 @@ export function readJobDetail(store: Store, projectId: string, taskId: string, a
     if (synced) return { source: "sync", id: syncId, job: data, revision }
     const partial = row.partial && row.node_id && row.lease_id
       ? { node_id: row.node_id, lease_id: row.lease_id, text: row.partial } : undefined
-    return { source: rank === 1 ? "archive" : "fleet", job: data, revision, ...(partial && { partial }) }
+    const [nodeRow] = row.node_id && data.status === "running"
+      ? await store.query("SELECT data FROM core_nodes WHERE id=?", [row.node_id]) : []
+    const node = nodeRow && await decode<Data>(store, nodeRow.data)
+    return { source: rank === 1 ? "archive" : "fleet", job: data, revision, ...(partial && { partial }), ...(node && { node }) }
   })
 }
