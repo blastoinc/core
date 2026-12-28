@@ -197,6 +197,17 @@ export function githubMatch(value: string): boolean {
 
 export function githubCacheFreshMs(): i64 { return 300000; }
 
+/// Every record must have a nonempty string name that fits the database's repository key.
+export function githubCacheRecords(value: string): boolean {
+    const m = parsed(value);
+    if (!isList(m, "")) { return false; }
+    for (let i: i64 = 0; i < units(m, ""); i++) {
+        const length = whole(m, item("", i), 0);
+        if (length < 1 || length > 255) { return false; }
+    }
+    return true;
+}
+
 /// Cache freshness and refresh ownership windows, in milliseconds.
 export function githubCacheWindow(use: string): string {
     if (use === "fresh") { return githubCacheFreshMs().toString(); }

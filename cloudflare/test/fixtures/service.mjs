@@ -122,8 +122,9 @@ async function withinFixtureDeadline(work, milliseconds, message) {
 // Keep each integration request on its own loopback socket until the response body has arrived.
 function loopback(endpoint, { method, body, headers, signal }, trace) {
   return new Promise((resolve, reject) => {
+    const length = body != null ? Buffer.byteLength(body) : method === "DELETE" ? 0 : undefined
     const request = httpRequest(endpoint, { method, agent: false, signal,
-      headers: { ...(body != null && { "Content-Length": Buffer.byteLength(body) }), ...headers } }, response => {
+      headers: { ...(length !== undefined && { "Content-Length": length }), ...headers } }, response => {
       trace?.push("client-" + response.statusCode)
       const chunks = []
       response.on("data", chunk => chunks.push(chunk))

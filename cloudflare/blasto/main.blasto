@@ -24,7 +24,7 @@ import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordE
 import { stackRoute, stackAllowed, stackVersion, stackReport, stackConnected, stackAction, stackPending, stackAutomatic, releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
 import { workerNeeds, workerReport, syncJobStatus, syncReview, syncStorageJobs, syncSnapshotUnchanged, syncEventLimit, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
-import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubRepoPaging, githubMatch, githubCacheWindow, githubCacheState, githubCacheFailure, githubRoute, githubAppId, githubCreate, githubCreateStatus, githubRepoPageLink, githubRepoPageResult, providerHttpSuccess } from "./vcs.blasto";
+import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubRepoPaging, githubMatch, githubCacheRecords, githubCacheWindow, githubCacheState, githubCacheFailure, githubRoute, githubAppId, githubCreate, githubCreateStatus, githubRepoPageLink, githubRepoPageResult, providerHttpSuccess } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute, mailStep } from "./mail.blasto";
@@ -1827,6 +1827,13 @@ test(githubMatch("{\"\":\"o2\",\"/full_name\":\"s13:blastoinc/core\",\"/q\":\"s4
 test(githubMatch("{\"\":\"o2\",\"/full_name\":\"s13:blastoinc/core\",\"/q\":\"s4:vibe\"}") === false);
 test(githubMatch("{\"\":\"o2\",\"/full_name\":\"s13:blastoinc/core\",\"/q\":\"s0:\"}") === true);
 test(githubCacheWindow("fresh") === "300000");
+test(githubCacheRecords("{\"\":\"a2\",\"/0\":\"i1\",\"/1\":\"i255\"}") === true);
+test(githubCacheRecords("{\"\":\"a0\"}") === true);
+test(githubCacheRecords("{\"\":\"a2\",\"/0\":\"i255\",\"/1\":\"i256\"}") === false);
+test(githubCacheRecords("{\"\":\"a1\",\"/0\":\"i0\"}") === false);
+test(githubCacheRecords("{\"\":\"a1\",\"/0\":\"z\"}") === false);
+test(githubCacheRecords("{\"\":\"a1\",\"/0\":\"s3:255\"}") === false);
+test(githubCacheRecords("{\"\":\"o0\"}") === false);
 test(githubCacheWindow("lease") === "60000");
 test(githubCacheWindow("other") === "");
 test(githubCacheState("{\"\":\"o2\",\"/fetched_at\":\"z\",\"/now\":\"i500000\"}") === "cold");
@@ -3256,6 +3263,7 @@ function main(op: string, value: string): void {
     if (op === "providerHttpSuccess") { console.log(providerHttpSuccess(value)); }
     if (op === "githubMatch") { console.log(githubMatch(value)); }
     if (op === "githubCacheWindow") { console.log(githubCacheWindow(value)); }
+    if (op === "githubCacheRecords") { console.log(githubCacheRecords(value).toString()); }
     if (op === "githubCacheState") { console.log(githubCacheState(value)); }
     if (op === "githubCacheFailure") { console.log(githubCacheFailure(value)); }
     if (op === "githubRoute") { console.log(githubRoute(value)); }
