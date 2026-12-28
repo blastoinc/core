@@ -1,7 +1,7 @@
 // Per-node pause, resume, delete-after-revoke and claim policy. The TypeScript
 // host authenticates the caller and applies the durable mutations this module
 // returns. Client data never selects a different node than the request path.
-import { parsed, isNumber, amount, isList, units, item, text, isWhole, whole, choice, given, truthy, yes } from "./facts.blasto";
+import { parsed, isNumber, amount, isList, units, item, text, isWhole, whole, choice, given, truthy, yes, numeric, within } from "./facts.blasto";
 
 export interface NodeFlag {
     id: string; paused: boolean; health: string; reported: string;
@@ -117,11 +117,38 @@ export function leaseAlarmDeadline(value: string): string {
     return first.toString();
 }
 
+/// A job in one of these states can still change without a person who reopens it.
+export function unfinished(d: Map<string,string>): boolean {
+    return choice(d, "/status", "waiting running paused needs_human");
+}
+
+/// How many milliseconds a reader waits for a job to change, or 0 to answer at once. The reader names the revision
+/// it already has and 1 to 25 seconds. Core holds 20 waits per person and 200 in total. blasto_node/job_waits.py
+/// has the same rule.
+export function jobWait(value: string): i64 {
+    const d = parsed(value);
+    const seconds = text(d, "/wait");
+    if (!numeric(seconds) || seconds.chars() > 2) { return 0; }
+    const wait = i64(seconds);
+    const after = text(d, "/after");
+    if (wait < 1 || wait > 25 || after === "" || after !== text(d, "/revision") || !unfinished(d)) { return 0; }
+    return within(d, "/mine", 0, 19) && within(d, "/total", 0, 199) ? wait * 1000 : 0;
+}
+
+/// How many characters Core keeps of the message an agent is writing now. It keeps the end, and nothing of a value
+/// that is not text. blasto_node/fleet.py has the same rule.
+export function partialText(value: string): i64 {
+    const d = parsed(value);
+    if (text(d, "/type") !== "string") { return 0; }
+    const length = whole(d, "/length", 0);
+    return length > 20000 ? 20000 : length;
+}
+
 /// How a deleted job is remembered, so that a client still polling it learns what happened.
 /// Deleting an unfinished job also cancels it. Keep ten minutes and at most 500 records.
 export function jobTombstone(value: string): string {
     const d = parsed(value);
-    const cancelled = choice(d, "/status", "waiting running paused needs_human");
+    const cancelled = unfinished(d);
     const expires = whole(d, "/now", 0) + 600000;
     return "{\"cancelled\":" + cancelled.toString() + ",\"expires\":" + expires.toString() + ",\"keep\":500}";
 }

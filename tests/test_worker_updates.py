@@ -367,7 +367,7 @@ class UpdateHTTPTests(RepoTestCase):
         def beat(**data):
             return self.api("nodes/one/heartbeat", data, token)
 
-        self.assertEqual(set(beat()), {"ok", "config_version", "paused", "revoked", "lease_ids", "ttl"})
+        self.assertEqual(set(beat()), {"ok", "config_version", "paused", "revoked", "lease_ids", "ttl", "partials"})
         beat(installed_versions={"codex_cli": "1"}, worker_classes=["ai"])
         status = self.api("updates/status")
         self.assertEqual(status["api_version"], "1")

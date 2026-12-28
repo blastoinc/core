@@ -267,6 +267,14 @@ const resolved = (c: Data, j: Data) => {
     return null
   }
 }
+/** The parts of a long text for one row each. Both halves of a character stay together. */
+function* chunks(text: string) {
+  for (let at = 0, end; at < text.length; at = end) {
+    end = at + 200000
+    if (text.codePointAt(end - 1)! > 0xffff) end++
+    yield text.slice(at, end)
+  }
+}
 function release(j: Data) {
   delete j.lease_id
   delete j.lease_expires_at
@@ -320,8 +328,9 @@ const mayClaim = (s: Data, n: Data) => flag("mayClaimNode", JSON.stringify({
 const claimableIds = (nodes: Data) => new Set(JSON.parse(ask("claimableIds", JSON.stringify({
   fleet_paused: false, nodes: Object.values<Data>(nodes).map(nodeView),
 }))) as string[])
+// Every request asks this for every job. Most are finished and hold no lease, so there is nothing to ask.
 const leaseExpired = (expires: unknown, now: number) =>
-  allows("leaseExpiredFlag", { expires, now })
+  expires != null && allows("leaseExpiredFlag", { expires, now })
 
 function status(n: Data, now: number, ttl: number) {
   if (n.revoked || n.retry_at > now || (n.role === "model_server" && !n.models.length)) return "offline"
@@ -500,6 +509,7 @@ export class Fleet {
 
   private ready: boolean
   ended?: Session[] // signed out during this request, for back-channel logout
+  onJobs = () => {} // called whenever a job may have changed
 
   // Cold GETs (including signIn RPC) must work without creating schema.
   initialize() {
@@ -508,8 +518,6 @@ export class Fleet {
       this.sql.exec("CREATE TABLE IF NOT EXISTS credentials (id TEXT PRIMARY KEY, data TEXT)")
       this.ready = true
     }
-    const { s } = this.read()
-    if (cleanState(s)) this.write(JSON.stringify(s))
     for (const row of this.sql.exec("SELECT id FROM credentials WHERE id GLOB 'ai_key:intake:*'").toArray())
       this.clearKey(String(row.id))
   }
@@ -517,6 +525,8 @@ export class Fleet {
   // Volatile node liveness and live job output stay in memory; SQLite is updated at most once a minute.
   private live = new Map<string, Data>()
   private liveJobs = new Map<string, Data>()
+  // Messages in progress by node and lease. They never reach SQLite.
+  private partials = new Map<string, Record<string, string>>()
   private flushed = 0
   private flushPending = false
 
@@ -1242,8 +1252,15 @@ export class Fleet {
     return result
   }
 
-  schedules() {
-    return Object.values<Data>(this.read().s.schedules ?? {})
+  /** The stored state with the live values of workers, to read several things from one load. */
+  current() {
+    const { s } = this.read()
+    this.restore(s)
+    return s
+  }
+
+  schedules(s = this.read().s) {
+    return Object.values<Data>(s.schedules ?? {})
   }
 
   async schedule(url: URL, method: string, data: Data, current: string, user?: User, blocked = false) {
@@ -1372,11 +1389,9 @@ export class Fleet {
     return Number(this.env.LEASE_TTL) || 120
   }
 
-  nextLeaseExpiry() {
-    this.initialize()
-    const { s } = this.read()
-    this.restore(s)
+  nextLeaseExpiry(s = this.current()) {
     const jobs = Object.values<Data>(s.queues ?? {}).flatMap(queue => Object.values<Data>(queue))
+      .filter(j => j.lease_expires_at != null) // a rule sees at most 256 entries, and finished jobs would fill them
       .map(j => ({ status: j.status, expires: j.lease_expires_at }))
     const raw = decide("leaseAlarmDeadline", { jobs })
     const deadline = raw === "" ? Infinity : Number(raw)
@@ -1469,6 +1484,7 @@ export class Fleet {
           if (j.lease_id && j.node_id === name && j.status === "running")
             this.liveJobs.set(j.lease_id, { lease_expires_at: j.lease_expires_at, events: j.events })
       this.flushPending = true
+      this.onJobs()
       if (!changed && now - this.flushed < 60) return response
     }
     const flushing = this.flushPending
@@ -1497,8 +1513,25 @@ export class Fleet {
   private write(after: string) {
     this.sql.exec("DELETE FROM fleet")
     let part = 0
-    for (const chunk of after.match(/[\s\S]{1,200000}/gu) ?? [])
+    for (const chunk of chunks(after))
       this.sql.exec("INSERT INTO fleet VALUES (?,?)", part++, chunk)
+    this.onJobs()
+  }
+
+  /** The message the agent of a running job is writing now. */
+  private partial(job: Data) {
+    const text = job.lease_id && this.partials.get(job.node_id)?.[job.lease_id]
+    return text ? { partial: text } : {}
+  }
+
+  /** One reading of the state for the readers that wait. A heartbeat only renews the lease, so leave that out. */
+  jobMarks() {
+    const { s } = this.read()
+    this.restore(s)
+    return (project: string, id: string) => {
+      const job = s.queues?.[project]?.[id]
+      return job && JSON.stringify([s.config_version, { ...job, ...this.partial(job), lease_expires_at: undefined }])
+    }
   }
 
   fileAccess() {
@@ -1858,7 +1891,7 @@ export class Fleet {
       if (method === "GET") {
         ensureReview(j, "fleet/" + pid + "/" + j.task_id)
         const { lost_lease, ...job } = j
-        return visible({ ...job, resolved: resolved(c, j) })
+        return visible({ ...job, ...this.partial(j), resolved: resolved(c, j) })
       }
       if (method === "POST" && ["resume", "answer"].includes(match[2]) &&
           new Trust(s, j.owner_user_id ?? "owner", now).paused(j)) throw new Reject("paused")
@@ -2161,6 +2194,8 @@ export class Fleet {
     const own = running.filter((j) => j.node_id === name)
     if (worker[2] === "heartbeat") {
       Object.assign(n, advertisement(d))
+      const partials: Record<string, string> = {}
+      this.partials.set(name, partials)
       for (const j of own)
         if ((d.lease_ids ?? [d.lease_id]).includes(j.lease_id)) {
           j.lease_expires_at = now + ttl
@@ -2172,6 +2207,9 @@ export class Fleet {
             policy.finishRun(j, j)
           }
           j.events = events
+          const text = d.partials?.[j.lease_id]
+          const kept = text == null ? 0 : Number(decide("partialText", { type: typeof text, length: text.length }))
+          if (kept) partials[j.lease_id] = text.slice(-kept)
         }
       return json({
         ok: true,
@@ -2179,6 +2217,7 @@ export class Fleet {
         paused: nodePaused(s, n),
         revoked: false,
         ttl,
+        partials: true, // this Core takes the text an agent is writing
         ...updates.run(s, running, now, "heartbeat", d, name),
         lease_ids: own.filter(j => j.lease_id).map(j => j.lease_id),
       })

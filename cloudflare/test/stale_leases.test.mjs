@@ -48,6 +48,36 @@ const script = buildSync({
           await this.alarm().catch(() => {})
           return Response.json({ status: this.fleet.read().s.queues.default[id].status })
         }
+        if (path === "/finished") {
+          const { id, count } = await request.json()
+          const { s } = this.fleet.read(), jobs = s.queues.default
+          for (let i = 0; i < count; i++) jobs["done-" + i] = { ...jobs[id], task_id: "done-" + i, status: "merged", lease_id: undefined, lease_expires_at: undefined }
+          this.fleet.write(JSON.stringify(s))
+          return Response.json({ jobs: Object.keys(jobs).length })
+        }
+        if (path === "/rules") {
+          // How many rules one request asks, and how often it loads the stored state.
+          const { path, method, token } = await request.json(), { Instance } = WebAssembly, { read } = this.fleet
+          let asked = 0, loads = 0
+          this.fleet.read = function () { loads++; return read.call(this) }
+          WebAssembly.Instance = function (...args) { asked++; return new Instance(...args) }
+          try {
+            const response = await super.fetch(new Request("https://core.blasto.dev/api/" + path, { method, body: method === "POST" ? "{}" : undefined,
+              headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" } }))
+            await response.text()
+            return Response.json({ asked, loads, status: response.status })
+          } finally { WebAssembly.Instance = Instance; delete this.fleet.read }
+        }
+        if (path === "/long") {
+          // Characters of two units on every possible border between two stored parts.
+          const { s } = this.fleet.read(), text = "\u{1f680}".repeat(250000)
+          s.long = ["", "x"].map(first => first + text)
+          this.fleet.write(JSON.stringify(s))
+          const parts = this.fleet.sql.exec("SELECT data FROM fleet ORDER BY part").toArray()
+          return Response.json({ same: this.fleet.read().s.long.every((value, i) => value === s.long[i]), parts: parts.length,
+            whole: parts.every(({ data }) => data.isWellFormed()) })
+        }
+        if (path === "/deadline") return Response.json({ deadline: this.fleet.nextLeaseExpiry() })
         if (path === "/alarm-expire") {
           await this.alarm()
           const { s } = this.fleet.read()
@@ -259,4 +289,46 @@ test("a synced job stays deleted while its worker still reports it", async t => 
   await report([{ ...job, task_id: "gone", status: "review" }])
   await report([])
   assert.equal((await api("jobs/gone")).previous_status, "review")
+})
+
+test("finished jobs add no rule calls to a request and never hide a running lease", async t => {
+  const { api, fixture, token, lease } = await running(t)
+  await api("tasks/submit", { id: "open", prompt: "work", project: "default" })
+  const requests = [["jobs/job", "GET", "admin"], ["state", "GET", "admin"], ["nodes/one/heartbeat", "POST", token], ["nodes/one/claim", "POST", token]]
+  const ask = async () => {
+    const asked = []
+    for (const [path, method, token] of requests) {
+      const answer = await fixture("/rules", { path, method, token })
+      assert.ok([200, 204].includes(answer.status), path)
+      asked.push(answer.asked)
+    }
+    return asked
+  }
+  await ask() // the first round also checks the license
+  const few = await ask(), { deadline } = await fixture("/deadline")
+  assert.ok(few.every(Boolean) && deadline > Date.now() / 1000)
+  assert.equal((await fixture("/finished", { id: "job", count: 300 })).jobs, 302)
+  assert.deepEqual(await ask(), few)
+  assert.ok((await fixture("/deadline")).deadline >= deadline)
+  assert.equal((await api("jobs/job")).lease_id, lease.lease_id)
+})
+
+test("a request loads the stored state only as often as it needs", async t => {
+  const { api, fixture, token } = await running(t)
+  await api("tasks/submit", { id: "open", prompt: "work" })
+  const loads = async (path, method, token) => {
+    const answer = await fixture("/rules", { path, method, token })
+    assert.ok([200, 204].includes(answer.status), path)
+    return answer.loads
+  }
+  await loads("state", "GET", "admin") // the first request also checks the license
+  assert.deepEqual([await loads("jobs/job", "GET", "admin"), await loads("nodes/one/claim", "POST", token),
+    await loads("nodes/one/heartbeat", "POST", token)], [1, 1, 2])
+})
+
+test("a stored state keeps every character across its parts", async t => {
+  const { api, fixture } = server(t)
+  await api("nodes/tokens", {}) // creates the storage
+  const { same, parts, whole } = await fixture("/long", {})
+  assert.deepEqual([same, whole, parts > 4], [true, true, true])
 })

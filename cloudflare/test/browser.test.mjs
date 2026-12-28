@@ -128,7 +128,7 @@ test("The API contract is versioned and discoverable", async t => {
     sso_broker: true,
     invite_only_signup: true, invite_codes: true,
     guided_setup: true, cloudflare_email: true, multi_provider_email: true,
-    password_reset: true, email_verification: true,
+    password_reset: true, email_verification: true, job_wait: true,
     unified_intake: true, dual_scored_queues: true } })
   for (const path of ["workers", "browser/sessions"]) {
     const found = await api(path)

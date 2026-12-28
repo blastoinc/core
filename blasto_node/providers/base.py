@@ -16,10 +16,10 @@ from .. import host
 from ..connections import make_redactor
 from ..context_limit import OPTIONS
 from ..environment import is_credential
-from ..events import current_sink, parse_line
+from ..events import Draft, current_sink, parse_line
 from ..i18n import t
 from ..job_home import REFRESH_S, isolated_cli_env, isolated_job_home, keychain_claude_token
-from ..redaction import scrub
+from ..redaction import finished, scrub
 from ..models import ProviderConfig, ProviderResult
 from ..toolchains import prefer_runtime_path
 
@@ -105,8 +105,10 @@ class TaskSecrets:
     ai_api = None
     ai_providers: tuple[str, ...] = ()
     language = None  # the job owner's saved language
+    live_text = False  # Core shows the message in progress
 
     def __init__(self, env, prompt_snippet="", known=()):
+        self.draft = Draft()
         self.local_ai_keys: dict[tuple[str, str], str] = {}
         self.env = dict(env)
         if token := self.env.get("GITHUB_TOKEN"):
@@ -124,6 +126,12 @@ class TaskSecrets:
         self.values.update(values)
         clean = make_redactor(self.values, keys=False)
         self.clean = lambda value: scrub(clean(value))
+
+    def progress(self, text, limit):
+        """Return the end of an unfinished message, with everything that may be the start of a secret left out."""
+        text = self.clean(finished(text, self.values))
+        # The first word may be cut, so leave it out.
+        return text if len(text) <= limit else re.sub(r"^\S*\s", "", text[-limit - 1:])[-limit:]
 
 
 class CodingProvider(ABC):
@@ -279,17 +287,22 @@ class CodingProvider(ABC):
         secrets = self.secrets or TaskSecrets({}, known=credential_values(self.config.env))
 
         def drain(channel):
+            events = channel == "stdout" and self.config.options.get("stream_json")
             with getattr(proc, channel) as pipe:
                 for line in pipe:
-                    line = secrets.clean(line)
-                    output[channel].append(line)
-                    if emit:
-                        text = line.rstrip("\n")
-                        if channel == "stdout" and self.config.options.get("stream_json"):
-                            for event in parse_line(text):
-                                emit(*event)
-                        else:
-                            emit(channel, text)
+                    # A message leaves the draft and becomes an event at once.
+                    with secrets.draft.lock if events else contextlib.nullcontext():
+                        if events and secrets.draft.add(line):
+                            continue
+                        line = secrets.clean(line)
+                        output[channel].append(line)
+                        if emit:
+                            text = line.rstrip("\n")
+                            if events:
+                                for event in parse_line(text):
+                                    emit(*event)
+                            else:
+                                emit(channel, text)
 
         readers = [threading.Thread(target=drain, args=(key,)) for key in output]
         for reader in readers:
@@ -317,6 +330,7 @@ class CodingProvider(ABC):
             if proc.poll() is None and not any(r.is_alive() for r in readers):
                 time.sleep(0.01)
         host.finish(proc)
+        secrets.draft.text = ""  # a stopped run leaves its message unfinished
         stdout, stderr = ("".join(lines) for lines in output.values())
 
         ok = error is None and proc.returncode == 0
