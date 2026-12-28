@@ -6,7 +6,7 @@ import type { Env } from "../index"
 import { seal, unseal } from "../vault"
 import { decide, holds } from "../blasto-policy"
 import { Conflict, openStore, retrying, type Store } from "./store"
-import { NotLoaded, Unit, type HeartbeatScope, type Tools } from "./unit"
+import { NotLoaded, Unit, type JobScope, type Tools } from "./unit"
 
 /**
  * What a request's state needs from the service. File server secrets are encrypted the way Fleet
@@ -72,13 +72,14 @@ export async function withFleet<T>(env: Env, sections: string[], work: (fleet: F
 }
 
 /** withFleet on a store the caller holds open, for work of a named kind. */
-export async function workOn<T>(store: Store, env: Env, kind: string, work: (fleet: Fleet, unit: Unit) => T | Promise<T>, heartbeat?: HeartbeatScope): Promise<T> {
+export async function workOn<T>(store: Store, env: Env, kind: string, work: (fleet: Fleet, unit: Unit) => T | Promise<T>, scope?: JobScope): Promise<T> {
   const names = new Set([...ACCOUNTS, ...seen.get(kind) ?? []])
-  if (heartbeat) {
+  if (scope?.heartbeat) {
     names.add("doc:nodes")
     names.add("doc:worker_updates")
   }
-  const value = await onStore(store, env, { ...serviceTools(env, store), heartbeat }, names, work)
+  if (scope?.recovery) for (const name of ["doc:nodes", "doc:queues", "doc:recoveries"]) names.add(name)
+  const value = await onStore(store, env, { ...serviceTools(env, store), scope }, names, work)
   learn(kind, names)
   return value
 }
@@ -88,10 +89,10 @@ function onStore<T>(store: Store, env: Env, tools: Tools, names: Set<string>, wo
   return retrying(async () => {
     for (let round = 1; ; round++) {
       let unit = await Unit.open(store, names, tools)
-      if (tools.heartbeat) {
-        const state = JSON.parse(unit.doc), role = state.nodes[tools.heartbeat.node]?.role
+      if (tools.scope?.heartbeat) {
+        const state = JSON.parse(unit.doc), role = state.nodes[tools.scope.heartbeat.node]?.role
         // Inventory rollouts and file replication need the other nodes as well.
-        if (state.worker_updates || role === "file_server") unit = await Unit.open(store, names, { ...tools, heartbeat: undefined })
+        if (state.worker_updates || role === "file_server") unit = await Unit.open(store, names, { ...tools, scope: undefined })
       }
       let value: T | undefined, failed: { error: unknown } | undefined
       try {

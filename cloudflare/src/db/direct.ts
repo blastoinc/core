@@ -152,7 +152,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       queue = waiting
       last = fleet
       return answer
-    }, heartbeat)
+    }, heartbeat ? { heartbeat } : undefined)
     // Start on the queued work now. What does not get done here is found by the clock.
     if (queue.length) exec.waitUntil(publishOutbox(env, queue).catch(() => console.error("outbox could not start")))
     // A heartbeat that is lost costs one update of the text, not the lease it renewed.

@@ -1,6 +1,6 @@
 import { ask } from "../blasto-policy"
 import { CHUNKS, EVENT_KEY, homeOf, KEYS, legacyRows, LISTS, sha256, SPLIT, type Row } from "./legacy"
-import { Conflict, lockGuard, retrying, type SqlValue, type Statement, type Store } from "./store"
+import { Conflict, lockGuard, marks, retrying, type SqlValue, type Statement, type Store } from "./store"
 
 // One request's view of Core's state. It loads the sections a route needs from the core_ tables,
 // hands them to the fleet logic in the shape that logic has always used, and on commit writes only
@@ -22,6 +22,8 @@ type Synced = { worker: string | null, data: string }
 type Loaded = { doc: Record<string, any>, credentials: Map<string, unknown>, jobs: Map<string, Synced> }
 type Shape = { reads: Read[], build(found: Found[][], state: Loaded): void }
 export type HeartbeatScope = { node: string, token: string }
+export type LeaseRecoveryScope = { nodes: string[], leases: string[] }
+export type JobScope = { heartbeat?: HeartbeatScope, recovery?: LeaseRecoveryScope }
 export type Tools = {
   /** LICENSE_TENANT_ID, or "owner". */
   tenant: string
@@ -33,7 +35,7 @@ export type Tools = {
   /** Names in core_locks. A commit moves each one on, so of two requests that hold the same name only one commits. */
   locks?: string[]
   /** An ordinary heartbeat sees its own worker and current leases. */
-  heartbeat?: HeartbeatScope
+  scope?: JobScope
 }
 
 /** Fields of the fleet document that are stored with another piece of state. */
@@ -62,12 +64,17 @@ const where = (table: string, row: Found) =>
   ({ sql: KEYS[table].map(column => column + "=?").join(" AND "), params: KEYS[table].map(column => row[column] as SqlValue) })
 
 /** How one section is read and how its rows become state again: the reverse of legacyRows. */
-async function shape(name: string, heartbeat?: HeartbeatScope): Promise<Shape> {
+async function shape(name: string, scope?: JobScope): Promise<Shape> {
   const cut = name.indexOf(":"), kind = name.slice(0, cut), id = name.slice(cut + 1)
+  const { heartbeat, recovery } = scope ?? {}
   const all = (table: string, order?: string): Read => ({ table, order })
   const one = (table: string, where: string, params: SqlValue[], order?: string): Read => ({ table, where, params, order })
   const leases = "node_id=? AND status='running'"
   const leaseParents = "(project_id,task_id) IN (SELECT project_id,task_id FROM core_jobs WHERE " + leases + ")"
+  const membership = (column: string, values: string[]) => values.length ? column + " IN (" + marks(values.length) + ")" : "1=0"
+  const recoveryJobs = recovery ? "status='running' AND (" + membership("node_id", recovery.nodes) + " OR " +
+    membership("lease_id", recovery.leases) + ")" : ""
+  const recoveryParents = "(project_id,task_id) IN (SELECT project_id,task_id FROM core_jobs WHERE " + recoveryJobs + ")"
   const field = (key: string) => (value: unknown, state: Loaded) => { state.doc[key] = value }
   const saved = (value: unknown, state: Loaded) => { state.credentials.set(id, value) }
   const single = (read: Read, column: string, put: (value: unknown, state: Loaded) => void): Shape =>
@@ -83,7 +90,8 @@ async function shape(name: string, heartbeat?: HeartbeatScope): Promise<Shape> {
   const unknown = () => new RangeError("no such state: " + name)
 
   if (kind === "doc") switch (id) {
-    case "nodes": return table(heartbeat ? one("core_nodes", "id=?", [heartbeat.node]) : all("core_nodes"), "id", field(id), true)
+    case "nodes": return table(heartbeat ? one("core_nodes", "id=?", [heartbeat.node]) :
+      recovery ? one("core_nodes", membership("id", recovery.nodes), recovery.nodes) : all("core_nodes"), "id", field(id), true)
     case "tokens": return table(heartbeat ? one("core_node_tokens", "id=?", [heartbeat.token]) : all("core_node_tokens"), "id", field(id), true)
     case "projects": return table(all("core_projects"), "id", field(id))
     case "reservations": return table(all("core_reservations"), "id", field(id))
@@ -139,7 +147,11 @@ async function shape(name: string, heartbeat?: HeartbeatScope): Promise<Shape> {
       // Every project has a queue, even an empty one. The dependency rows only index what each job holds.
       reads: [...(heartbeat ? [one("core_jobs", leases, [heartbeat.node], "project_id, created_at, task_id"),
         one("core_job_events", leaseParents, [heartbeat.node], "project_id, task_id, event_key"),
-        one("core_job_dependencies", leaseParents, [heartbeat.node])] : [all("core_jobs", "project_id, created_at, task_id"),
+        one("core_job_dependencies", leaseParents, [heartbeat.node])] : recovery ? [
+        one("core_jobs", recoveryJobs, [...recovery.nodes, ...recovery.leases], "project_id, created_at, task_id"),
+        one("core_job_events", recoveryParents, [...recovery.nodes, ...recovery.leases], "project_id, task_id, event_key"),
+        one("core_job_dependencies", recoveryParents, [...recovery.nodes, ...recovery.leases]),
+      ] : [all("core_jobs", "project_id, created_at, task_id"),
         all("core_job_events", "project_id, task_id, event_key"), all("core_job_dependencies")]),
         { table: "core_projects", columns: "id", extra: true }],
       build: ([jobs, events, , projects], state) => {
@@ -260,7 +272,7 @@ export class Unit {
     // Jobs are read last. A request that changes them moves the revision of a row read before, so a count of
     // jobs is never older than the revision that guards it, also where one batch does not see one moment.
     const names = [...new Set(sections)].sort((a, b) => Number(a === "doc:queues") - Number(b === "doc:queues"))
-    const shapes = await Promise.all(names.map(name => shape(name, tools.heartbeat)))
+    const shapes = await Promise.all(names.map(name => shape(name, tools.scope)))
     // A split value is read after the row that points to it. If that row changed in between, the read lost a
     // race, and the storeRetry rule says whether it starts again.
     return retrying(async () => {
