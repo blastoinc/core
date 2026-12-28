@@ -59,7 +59,9 @@ if (process.argv.includes("--check")) {
 } else if (process.argv.includes("--test-only")) {
   checkCompiler();
   run("test", entry);
-  run("test", entry, ...target);
+  // The combined debug harness exceeds V8's limit on locals in a single WASM function.
+  // Exercise every case with the same optimizer as the deployed program.
+  run("test", entry, ...target, "--release");
 } else {
   checkCompiler();
   mkdirSync("generated/blasto", { recursive: true });
