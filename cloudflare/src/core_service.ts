@@ -161,7 +161,8 @@ export interface Host {
   jobDetail?: (project: string, id: string, current: string) => Promise<Response>
   dashboard?: (url: URL, project: string, current: string, lang: Language,
     readable: (project: string) => boolean, settings: boolean) => Promise<Response>
-  sync(body: Heartbeat, owner: MailState, notify: Notify, current: string): any
+  propagateStorageErrors?: boolean
+  sync(body: Heartbeat, owner: MailState, notify: Notify, current: string, lang?: Language): Response | Promise<Response>
   stopSynced(current: string, stop: Record<string, string>): any
   snapshot(prefix: string, current: string): any
   enqueue(worker: string, kind: string, data: object): any
@@ -583,7 +584,8 @@ export class CoreService {
       if (path === "/api/update" || path.startsWith("/api/update/"))
         return await this.host.updater.handle(url, request.method, admin, lang)
       if (admin && post && path === "/api/sync/heartbeat")
-        return this.host.sync(scrub(this.host.fleet.connections("", current).redact(body, true)), recipient(this.host.fleet, owner, current), notify, current)
+        return await this.host.sync(scrub(this.host.fleet.connections("", current).redact(body, true)),
+          recipient(this.host.fleet, owner, current), notify, current, lang)
 
       if (admin && post && ["/api/nodes/tokens", "/api/nodes/container"].includes(path)) {
         const tid = crypto.randomUUID(),
@@ -673,7 +675,10 @@ export class CoreService {
     } catch (e) {
       if (isBlastoRuntimeError(e)) throw e
       // The database could not answer, or a part of Core has not moved to it. Never an invalid request.
-      if (e instanceof StorageUnavailable || e instanceof Conflict) return storageFailure(e)
+      if (e instanceof StorageUnavailable || e instanceof Conflict) {
+        if (this.host.propagateStorageErrors) throw e
+        return storageFailure(e)
+      }
       if (e && typeof e === "object" && "response" in e && (e as { response: Response }).response instanceof Response)
         return (e as { response: Response }).response
       if (e instanceof Reject) return e.response(lang)

@@ -3,19 +3,22 @@ import { Access } from "../access"
 import { decide, verdict } from "../blasto-policy"
 import { hash } from "../auth"
 import { Hub } from "../connectors"
-import { CoreService, syncedJobResponse, type Host, type Job } from "../core_service"
+import { CoreService, syncedJobResponse, type Heartbeat, type Host, type Job } from "../core_service"
 import { failure } from "../contract"
-import { notifier } from "../email"
+import { notifier, type MailState, type Notify } from "../email"
 import { jobTombstone, type Fleet } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
+import type { Language } from "../languages"
 import { dashboard } from "./dashboard"
 import { changeMarkers, projectEvents } from "./dashboard_events"
+import { projectExists } from "./dashboard_rows"
 import { readJobDetail } from "./job_detail"
 import { DirectJobWaits } from "./job_waits"
 import { drain, queued, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
-import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
+import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, type Statement, type Store } from "./store"
+import { syncHeartbeat } from "./sync_service"
 import { NotLoaded } from "./unit"
 
 type Refusal = { error?: StorageUnavailable }
@@ -53,9 +56,19 @@ async function keepLiveText(store: Store, path: string, fleet: Fleet) {
   const node = path.split("/")[3] ?? "", heard = fleet.heard(node)
   if (!heard) return
   const jobs = await store.query("SELECT project_id, task_id, lease_id FROM core_jobs WHERE node_id=? AND status='running'", [node])
-  const now = Date.now(), statements = jobs.map(({ project_id, task_id, lease_id }): Statement => heard[String(lease_id)]
-    ? upsert(store.dialect, "core_job_live", ["project_id", "task_id"], { project_id, task_id, lease_id, partial: heard[String(lease_id)], updated_at: now })
-    : { sql: "DELETE FROM core_job_live WHERE project_id=? AND task_id=?", params: [project_id, task_id] })
+  const now = Date.now(), statements = jobs.map(({ project_id, task_id, lease_id }): Statement => {
+    const partial = heard[String(lease_id)]
+    if (!partial) return { sql: "DELETE FROM core_job_live WHERE project_id=? AND task_id=? AND lease_id=?", params: [project_id, task_id, lease_id] }
+    const insert = "INSERT INTO core_job_live (project_id,task_id,lease_id,partial,updated_at) VALUES (?,?,?,?,?)"
+    const sql = store.dialect === "mysql"
+      ? insert + " AS incoming ON DUPLICATE KEY UPDATE " +
+        "revision=core_job_live.revision+(core_job_live.lease_id<>incoming.lease_id OR core_job_live.partial<>incoming.partial)," +
+        "updated_at=incoming.updated_at,lease_id=incoming.lease_id,partial=incoming.partial"
+      : insert + " ON CONFLICT(project_id,task_id) DO UPDATE SET " +
+        "revision=core_job_live.revision+(core_job_live.lease_id<>excluded.lease_id OR core_job_live.partial<>excluded.partial)," +
+        "updated_at=excluded.updated_at,lease_id=excluded.lease_id,partial=excluded.partial"
+    return { sql, params: [project_id, task_id, lease_id, partial, now] }
+  })
   if (statements.length) await store.atomic(statements)
 }
 
@@ -116,6 +129,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       }
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
+        propagateStorageErrors: true,
         ctx: only<DurableObjectState>({
           waitUntil: (promise: Promise<unknown>) => exec.waitUntil(promise),
           // What the handler saves here is written with the state it changed, or not at all.
@@ -133,8 +147,10 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         subscribe: (project: string) => { subscribed = project; return new Response(null) },
         dashboard: (url: URL, project: string, current: string, lang: string, readable: (project: string) => boolean, settings: boolean) =>
           dashboard(store, fleet, url, project, current, lang, readable, settings),
+        sync: (body: Heartbeat, owner: MailState, notify: Notify, current: string, lang?: Language) =>
+          syncHeartbeat(store, unit, fleet, body, owner, notify, current, lang),
         async jobDetail(project: string, id: string, current: string) {
-          fleet.requireProject(project)
+          fleet.requireProject(project, await projectExists(store, project))
           const detail = await readJobDetail(store, project, id, fleet.jobAccess(current))
           if (!detail) return failure(404)
           if (detail.source === "tombstone") {

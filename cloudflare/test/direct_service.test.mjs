@@ -223,9 +223,56 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
     assert.notEqual(updated.body.revision, before.body.revision)
   })
 
+  await t.test("the dashboard pages projects and workers and reads synced jobs and events", async () => {
+    const send = await request("database"), headers = { Authorization: "Bearer admin-token" }
+    const sync = (jobs, events = [], ack = []) => database("/api/sync/heartbeat", { method: "POST", body: {
+      project: "demo-sync", worker: "sync-1", heartbeat: new Date().toISOString(),
+      state: { version: "0.2.2", max_jobs: 2, paused: false, jobs, providers: {} }, events, ack,
+    } })
+    const job = { task_id: "synced-1", prompt: "A synced job", status: "running" }
+    assert.equal((await sync([job], [{ task_id: job.task_id, text: "started" }])).status, 200)
+    const project = "?project=demo-sync"
+    const state = await database("/api/state" + project)
+    assert.equal(state.status, 200, JSON.stringify(state.body))
+    assert.deepEqual(state.body.jobs.map(job => job.task_id), ["synced-1"])
+    assert.equal(state.body.counts.running, 1)
+    const detail = await database("/api/jobs/synced-1" + project)
+    assert.deepEqual(detail.body.events, [{ task_id: job.task_id, text: "started" }])
+    assert.equal((await database("/api/jobs/synced-1")).status, 404)
+    const other = { headers: { "X-Blasto-User-Id": "other-user" } }
+    assert.equal((await database("/api/jobs/synced-1" + project, other)).status, 404)
+    assert.deepEqual((await database("/api/state" + project, other)).body.jobs, [])
+    const workers = await database("/api/workers")
+    assert.ok(workers.body.workers.some(worker => worker.node_id === "d-new"))
+    assert.ok(workers.body.workers.some(worker => worker.worker_id === "demo-sync/sync-1"))
+    for (const [path, key, id] of [["/api/state", "jobs", "task_id"], ["/api/workers", "workers", "worker_id"]]) {
+      const found = [], complete = (await database(path)).body[key].map(row => row[id])
+      let page = path + "?limit=1"
+      while (page) {
+        const response = await send(page, { headers })
+        assert.equal(response.status, 200)
+        const rows = (await response.json())[key]
+        assert.equal(rows.length, 1)
+        found.push(rows[0][id])
+        assert.ok(found.length <= complete.length)
+        page = response.headers.get("Link")?.match(/^<([^>]+)>/)?.[1]
+      }
+      assert.deepEqual(found, complete)
+      assert.equal((await database(path + "?limit=101")).status, 400)
+    }
+    await sql("INSERT INTO core_worker_commands (id, worker_id, kind, data) VALUES (?,?,?,?)",
+      ["sync-pause", "demo-sync/sync-1", "control", JSON.stringify({ action: "pause" })])
+    const pending = await sync([job])
+    assert.deepEqual(pending.body.commands, [{ id: "sync-pause", action: "pause" }])
+    const removed = await sync([], [], ["sync-pause"])
+    assert.deepEqual(removed.body.commands, [])
+    const deleted = await database("/api/jobs/synced-1" + project)
+    assert.deepEqual([deleted.status, deleted.body.status, deleted.body.previous_status], [200, "deleted", "running"])
+  })
+
   await t.test("a route that has not moved is refused and changes nothing", async () => {
     const before = await sql("SELECT task_id, status, revision FROM core_jobs ORDER BY task_id")
-    for (const [path, request] of [["/api/state", {}], ["/", {}],
+    for (const [path, request] of [["/api/projects", {}], ["/", {}],
       ["/api/nodes/container", { method: "POST", body: {} }], ["/api/nodes/d-new/revoke", { method: "POST", body: {} }], ["/api/control", { method: "POST", body: { action: "pause" } }],
       ["/auth/login", { method: "POST", body: {} }], ["/api/jobs/d-1", { method: "DELETE" }]])
       assert.deepEqual(await database(path, request), { status: 503, retry: "5", body: unavailable }, path)

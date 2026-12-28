@@ -1,6 +1,5 @@
-import type { SqlValue, Store } from "./store"
 import { CHUNKS } from "./legacy"
-import { Conflict, StorageUnavailable } from "./store"
+import { Conflict, StorageUnavailable, type SqlValue, type Store } from "./store"
 
 type ProjectScope = { projectId: string, ownerId: string | null }
 type NodeScope = { nodeIds: readonly string[] | null }
@@ -37,6 +36,7 @@ export interface DashboardNodeRow {
   data: string
   live_data: string | null
   live_last_heartbeat: number | null
+  live_revision: number | null
   revision: number
 }
 
@@ -114,16 +114,18 @@ function prefixFilter(column: string, { prefix, include }: WorkerScope["scope"])
 /** Fleet nodes with their latest live report, filtered by the caller's node grant. */
 export function dashboardNodes(store: QueryStore, scope: NodeScope, page: DashboardPage) {
   return pageRows<"id", DashboardNodeRow>(store,
-    "SELECT n.id, n.data, n.revision, l.data AS live_data, l.last_heartbeat AS live_last_heartbeat FROM core_nodes n LEFT JOIN core_node_live l ON l.node_id=n.id",
+    "SELECT n.id, n.data, n.revision, l.data AS live_data, l.last_heartbeat AS live_last_heartbeat, l.revision AS live_revision " +
+    "FROM core_nodes n LEFT JOIN core_node_live l ON l.node_id=n.id",
     "n.id", "id", nodeFilters(store, "n.id", scope.nodeIds), page)
 }
 
 /** Sync worker snapshots and live reports. The caller chooses the ownership prefix and node grant. */
-export function dashboardSyncWorkers(store: QueryStore, { nodeIds, scope }: WorkerScope, page: DashboardPage) {
+export function dashboardSyncWorkers(store: QueryStore, { nodeIds, scope }: WorkerScope, page: DashboardPage, liveOnly = false) {
   const liveKey = store.dialect === "mysql" ? "CONCAT('sync:',w.id)" : "'sync:' || w.id"
   const filters = [prefixFilter("w.id", scope), ...nodeFilters(store, "w.id", nodeIds)]
+  if (liveOnly) filters.push({ sql: "l.node_id IS NOT NULL", values: [] })
   return pageRows<"id", DashboardSyncWorkerRow>(store,
-    "SELECT w.id, w.seen, w.data, w.revision, l.data AS live_data, l.last_heartbeat AS live_last_heartbeat " +
+    "SELECT w.id, w.seen, w.data, w.revision, l.data AS live_data, l.last_heartbeat AS live_last_heartbeat, l.revision AS live_revision " +
     "FROM core_sync_workers w LEFT JOIN core_node_live l ON l.node_id=" + liveKey,
     "w.id", "id", filters, page)
 }
@@ -147,14 +149,34 @@ export async function dashboardLeases(store: QueryStore, nodeIds: readonly strin
   }
 }
 
-type TextTable = "core_jobs" | "core_nodes" | "core_sync_jobs" | "core_sync_workers"
+export async function dashboardLeaseProjects(store: QueryStore, nodeIds: readonly string[]) {
+  if (!nodeIds.length) return []
+  const node = nodeFilters(store, "node_id", nodeIds)[0]
+  const rows = await store.query("SELECT DISTINCT project_id FROM core_jobs WHERE status='running' AND " + node.sql, node.values)
+  return rows.map(row => String(row.project_id))
+}
+
+export async function dashboardNodeIssuers(store: QueryStore, nodeIds: readonly string[]) {
+  if (!nodeIds.length) return {}
+  const node = nodeFilters(store, "node_id", nodeIds)[0]
+  const rows = await store.query("SELECT id,node_id,owner_user_id FROM core_node_tokens WHERE " + node.sql + " ORDER BY id", node.values)
+  return Object.fromEntries(rows.map(row => [row.id, row]))
+}
+
+export async function projectExists(store: QueryStore, project: string) {
+  if (project === "default") return true
+  return (await store.query("SELECT 1 FROM core_projects WHERE id=?", [project])).length === 1
+}
+
+type TextTable = "core_jobs" | "core_nodes" | "core_sync_jobs" | "core_sync_workers" | "core_node_live"
+type TextRow = { data: string, revision: number } & ({ project_id: string, task_id: string } | { id: string })
 
 /** Follow saved parts only if the row still points to this version after reading them. */
-export async function dashboardText(store: Store, table: TextTable, row: DashboardJobRow | DashboardSyncJobRow | DashboardNodeRow) {
+export async function dashboardText(store: Store, table: TextTable, row: TextRow) {
   if (!row.data.startsWith(CHUNKS)) return row.data
   const [hash, count] = row.data.slice(CHUNKS.length).split(":")
   const key = "task_id" in row ? { sql: "project_id=? AND task_id=?", values: [row.project_id, row.task_id] }
-    : { sql: "id=?", values: [row.id] }
+    : { sql: (table === "core_node_live" ? "node_id" : "id") + "=?", values: [row.id] }
   const [parts, saved] = await store.atomic([
     { sql: "SELECT part,data FROM core_object_chunks WHERE object_hash=? ORDER BY part", params: [hash] },
     { sql: "SELECT revision,data FROM " + table + " WHERE " + key.sql, params: key.values },
@@ -164,4 +186,11 @@ export async function dashboardText(store: Store, table: TextTable, row: Dashboa
   if (parts.rows.length !== Number(count) || parts.rows.some((part, index) => Number(part.part) !== index))
     throw new StorageUnavailable("invalid dashboard record")
   return parts.rows.map(part => part.data).join("")
+}
+
+export async function dashboardLive(store: Store, row: DashboardNodeRow, prefix = "") {
+  if (row.live_data === null || row.live_revision === null) return {}
+  return JSON.parse(await dashboardText(store, "core_node_live", {
+    id: prefix + row.id, data: row.live_data, revision: row.live_revision,
+  }))
 }

@@ -20,7 +20,7 @@ async function database(t) {
   const mf = new Miniflare({ modules: true, script: "export default {fetch() {return new Response(null)}}", d1Databases: ["DB"] })
   t.after(() => mf.dispose())
   const db = await mf.getD1Database("DB")
-  for (const statement of schema("d1").filter(sql => /core_(job|sync|object_chunks)/.test(sql))) await db.prepare(statement).run()
+  for (const statement of schema("d1").filter(sql => /core_(job|node|sync|object_chunks)/.test(sql))) await db.prepare(statement).run()
   return d1Store(db)
 }
 

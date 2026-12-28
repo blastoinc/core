@@ -902,9 +902,11 @@ test(dashboardTiming("{\"\":\"o2\",\"/route\":\"s3:job\",\"/poll\":\"i0\"}") ===
 test(dashboardTiming("{\"\":\"o2\",\"/route\":\"s3:job\",\"/poll\":\"i1\"}") === "1000");
 test(dashboardTiming("{\"\":\"o0\"}") === "");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/workers\",\"/waits\":\"f\"}") === "dashboard");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/sync/heartbeat\",\"/waits\":\"f\"}") === "sync-heartbeat");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/sync/heartbeat\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s10:/api/state\",\"/waits\":\"f\"}") === "later");
-test(dashboardPage("{\"\":\"o2\",\"/limit\":\"n\",\"/cursor\":\"f\"}") === "{\"size\":100,\"limit\":0}");
-test(dashboardPage("{\"\":\"o2\",\"/limit\":\"n\",\"/cursor\":\"t\"}") === "{\"size\":100,\"limit\":100}");
+test(dashboardPage("{\"\":\"o2\",\"/limit\":\"z\",\"/cursor\":\"f\"}") === "{\"size\":100,\"limit\":0}");
+test(dashboardPage("{\"\":\"o2\",\"/limit\":\"z\",\"/cursor\":\"t\"}") === "{\"size\":100,\"limit\":100}");
 test(dashboardPage("{\"\":\"o2\",\"/limit\":\"s2:25\",\"/cursor\":\"f\"}") === "{\"size\":100,\"limit\":25}");
 test(dashboardPage("{\"\":\"o2\",\"/limit\":\"s3:101\",\"/cursor\":\"f\"}") === "{\"size\":100,\"limit\":-1}");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i0\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");

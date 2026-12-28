@@ -151,6 +151,9 @@ jobs:
       - name: Run the Worker on the database, on D1 and MySQL
         working-directory: cloudflare
         run: node --test test/direct_service.test.mjs
+      - name: Verify dashboard row and sync worker contracts on D1 and MySQL
+        working-directory: cloudflare
+        run: node --test --test-concurrency=1 test/dashboard_rows.test.mjs test/sync_workers_direct.test.mjs
       # It reads the saved state while it works, so it runs alone as well.
       - name: Run the outbox on D1 and MySQL
         working-directory: cloudflare

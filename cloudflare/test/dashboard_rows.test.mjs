@@ -2,8 +2,9 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { backends, start, unique } from "./fixtures/direct.mjs"
+import { alias } from "./fixtures/sql.mjs"
 
-const { text } = buildSync({ entryPoints: ["src/db/dashboard_rows.ts"], bundle: true, format: "esm", write: false }).outputFiles[0]
+const { text } = buildSync({ entryPoints: ["src/db/dashboard_rows.ts"], bundle: true, format: "esm", write: false, alias }).outputFiles[0]
 const { dashboardNodes, dashboardSyncWorkers, projectJobs, syncedProjectJobs } =
   await import("data:text/javascript;base64," + Buffer.from(text).toString("base64"))
 

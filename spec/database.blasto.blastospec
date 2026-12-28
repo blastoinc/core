@@ -159,7 +159,7 @@
     },
     "serving": {
       "summary": "Which store answers a request. One Worker release holds both ways, and a variable and the mark of a passed check choose between them.",
-      "status": "Built and tested on both databases for the first routes: issuing a worker token, registering a worker, a worker's heartbeat, a worker claiming a job, reading its secrets and completing it, submitting tasks and reading one job without waiting. Every other route answers 503 in this mode until it has moved. The outbox is worked by the request and by the cron trigger. Queue consumers, schedules, live updates and the hourly work are not built yet.",
+      "status": "The database serves worker token, registration, heartbeat, claim, secrets and completion, task submission, dashboard state and workers, sync heartbeats, project events and job detail including waits. Routes still being moved answer 503 in this mode. Both the request and the cron trigger run the outbox. Queue consumers, schedules and the hourly work are pending.",
       "modules": ["cloudflare/src/db/serve.ts", "cloudflare/src/db/direct.ts", "cloudflare/src/db/outbox.ts", "cloudflare/src/background.ts"],
       "variable": "BLASTO_SERVE_FROM: unset or durable_object serves from the Durable Object, database serves from the selected database. Any other value answers 503.",
       "rules": [
@@ -169,6 +169,7 @@
         "A request that has moved runs as one piece of work on a Fleet of its own: it loads the sections it needs, and commits the rows it changed in one atomic write. A part of Core that has not moved stops the request before anything is written.",
         "The license and the machine it is bound to are kept in core_licenses. The machine a worker registers on is written in the same atomic write as its registration, so a registration that fails leaves it as it was.",
         "Project and global change marks commit with the state changes they announce. Authenticated event streams poll changes once per second and close after 55 seconds. Job waits poll the selected job's markers after 500 milliseconds, then every second. Core rechecks access before returning a changed job or when the wait ends.",
+        "Dashboard reads use keyset queries over scoped live and synced rows. When the caller asks for a page, the Link response header names the next one. Sync heartbeats atomically update the worker's snapshot, liveness, events, acknowledged commands and project revision.",
         "The license is checked once for a request. Running the request again, because it needed more state or lost a race, uses that verdict and does not ask Blasto Admin again.",
         "The text an agent is writing is kept in core_job_live. A worker's heartbeat replaces it for the jobs that worker runs, and a heartbeat without text removes it. A reader of the job gets it only for the job's current lease.",
         "Work that follows a change and reaches outside Core is queued in core_outbox in the same atomic write as the change: the email that tells an owner a task is done, and the renewal of a user's OAuth tokens after a worker took their task. A request that is run again or fails queues nothing. One renewal waits for a user at a time.",

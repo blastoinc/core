@@ -600,7 +600,7 @@
               "type": "array"
             }
           },
-          "notes": "Implemented. Unwrapped response (no ok/api_version/data envelope). Jobs, counts and active leases include only owned or explicitly granted jobs. Each node includes paused, true when that machine is held."
+          "notes": "Implemented. Unwrapped response (no ok/api_version/data envelope). Jobs, counts and active leases include only owned or explicitly granted jobs. Each node includes paused, true when that machine is held. The direct database Worker accepts limit (1 to 100) and cursor to page jobs and returns a next Link. With pagination, counts describe the jobs on that page."
         },
         {
           "method": "GET",
@@ -2400,7 +2400,7 @@
           "method": "GET",
           "path": "/api/workers",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. Lists workers."
+          "notes": "Implemented in both runtimes. Lists workers. The direct database Worker accepts limit (1 to 100) and cursor and returns a next Link when there are more workers."
         },
         {
           "method": "POST",
@@ -2448,7 +2448,7 @@
           "method": "POST",
           "path": "/api/sync/heartbeat",
           "auth": "bearer_or_session",
-          "notes": "Implemented. A synced worker reports in."
+          "notes": "Implemented. A synced worker reports in. The direct database Worker updates the report, changed jobs and event history atomically and returns remaining commands to the reporting worker in sequence order."
         }
       ]
     },
