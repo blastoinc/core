@@ -123,6 +123,7 @@
     "signature":"HMAC-SHA256",
     "lifetime_seconds":600,
     "exchange":"Core only, S256 verifier",
+    "client":"The catalog names another field for the client ID in oauth.client. TikTok uses client_key",
     "company":"A quickbooks callback forwards realmId to return_url when it contains digits only",
     "callback_error":"A provider error or missing code redirects to the signed return_url with error and the original client state"
   },

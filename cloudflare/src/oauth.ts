@@ -3,6 +3,9 @@ import type { oauthClient } from "./connections"
 
 type Client = NonNullable<ReturnType<typeof oauthClient>>
 
+/** TikTok calls the client ID a client key. */
+const named = (client: Client) => client.oauth.client || "client_id"
+
 // OAuth providers redirect with GET. A same-origin form submits the exact callback
 // (including its query) via POST so only that POST consumes state or stores tokens.
 export function continueWithPost() {
@@ -19,7 +22,7 @@ export function continueWithPost() {
 
 export async function authorize(client: Client, state: string) {
   const { id, oauth, redirect_uri } = client
-  const params = new URLSearchParams({ response_type: "code", client_id: id, redirect_uri, state })
+  const params = new URLSearchParams({ response_type: "code", [named(client)]: id, redirect_uri, state })
   if (oauth.scope) params.set("scope", oauth.scope)
   if (oauth.env_var === "CLOUDSDK_AUTH_ACCESS_TOKEN") {
     params.set("access_type", "offline")  // ask Google for a refresh token
@@ -47,7 +50,7 @@ export async function exchange(client: Client, code: string, verifier?: string) 
   const data: Record<string, string> = { code, redirect_uri, grant_type: "authorization_code" }
   const headers = new Headers({ Accept: "application/json", "User-Agent": "Blasto Core" })
   if (oauth.style === "basic" || oauth.style === "basic_form") headers.set("Authorization", "Basic " + btoa(id + ":" + secret))
-  else Object.assign(data, { client_id: id, ...(secret ? {client_secret: secret} : {}) })
+  else Object.assign(data, { [named(client)]: id, ...(secret ? {client_secret: secret} : {}) })
   if (verifier) data.code_verifier = verifier
   const json = oauth.style === "json" || oauth.style === "basic"
   headers.set("Content-Type", json ? "application/json" : "application/x-www-form-urlencoded")
@@ -97,7 +100,7 @@ async function tokenRequest(client: Client, data: Record<string, string>) {
   const { id, secret, oauth } = client
   const headers = new Headers({ Accept: "application/json", "User-Agent": "Blasto Core" })
   if (oauth.style === "basic" || oauth.style === "basic_form") headers.set("Authorization", "Basic " + btoa(id + ":" + secret))
-  else Object.assign(data, { client_id: id, ...(secret ? {client_secret: secret} : {}) })
+  else Object.assign(data, { [named(client)]: id, ...(secret ? {client_secret: secret} : {}) })
   const json = oauth.style === "json" || oauth.style === "basic"
   headers.set("Content-Type", json ? "application/json" : "application/x-www-form-urlencoded")
   const res = await fetch(oauth.token, {
