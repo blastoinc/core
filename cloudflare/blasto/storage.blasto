@@ -237,7 +237,9 @@ export function storeRoute(value: string): string {
     if (group === "workspaces" && workspaceAction(method, parts) !== "") { return "workspaces"; }
     if (group === "browser") {
         const browser = browserRouteFields(method + " " + path);
-        if ((browser.get("known") ?? "false") === "true") { return (browser.get("route") ?? "") === "GET stream" ? "browser-stream" : "browser"; }
+        if ((browser.get("known") ?? "false") === "true") {
+            return method === "GET" && (parts[5] ?? "") === "stream" ? "browser-stream" : "browser";
+        }
     }
     if (group === "trust" && name !== "") { return "trust"; }
     if (group === "update" && stackRoute(method + " " + path) !== "") { return "stack-update"; }
