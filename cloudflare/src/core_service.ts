@@ -39,6 +39,7 @@ import { StackUpdates, stackPath } from "./stack_updates"
 import { Updater } from "./update"
 import { ensureReview, type ReviewJob } from "./review"
 import { Conflict, StorageUnavailable, storageFailure } from "./db/store"
+import { isRequestEffectPause, RequestEffectChanged } from "./db/request_effects"
 import { executeWorkspaceCommand } from "./workspaces"
 
 export interface Job extends ReviewJob {
@@ -117,6 +118,8 @@ export interface Host {
   scheduleAlarm(deadline: number): Promise<void>
   wakeSchedules(state?: any): Promise<void>
   componentUpdates(): ComponentUpdates
+  componentOperation?: (path: string, body: Record<string, unknown>, current: string) => Promise<Record<string, any>>
+  startUpdate?: (current: string, lang: Language) => Promise<Response>
   broadcast(project?: string): void
   subscribe(project: string): Response
   sync(body: Heartbeat, owner: MailState, notify: Notify, current: string): any
@@ -517,7 +520,9 @@ export class CoreService {
       if (["/api/health", "/api/status", "/api/updates/components", "/api/updates/rollback"].includes(path) ||
           path.startsWith("/api/recovery/") || path === "/api/updates/rollout" && !workerRollout) {
         try {
-          const result = await this.host.componentUpdates().handle(request.method, path.slice(5), body)
+          const result = post && this.host.componentOperation
+            ? await this.host.componentOperation(path.slice(5), body, current)
+            : await this.host.componentUpdates().handle(request.method, path.slice(5), body)
           if (path === "/api/health" || path === "/api/status") {
             result.capabilities = [...info.capabilities, ...result.capabilities, "trust_guardrails"]
             return Response.json({ ...result, trust_guardrails: metadata.capabilities.trust_guardrails },
@@ -540,6 +545,7 @@ export class CoreService {
       }
       if (path === stackPath || path.startsWith(stackPath + "/"))
         return this.host.stack.handle(request.method + " " + path, body, caller?.kind === "service", lang, current)
+      if (post && path === "/api/update" && this.host.startUpdate) return await this.host.startUpdate(current, lang)
       if (path === "/api/update" || path.startsWith("/api/update/"))
         return await this.host.updater.handle(url, request.method, admin, lang)
       if (admin && post && path === "/api/sync/heartbeat")
@@ -632,7 +638,7 @@ export class CoreService {
       if (!admin) return failure(401)
       return this.legacy(prefix, path, get, post, body, current)
     } catch (e) {
-      if (isBlastoRuntimeError(e)) throw e
+      if (isBlastoRuntimeError(e) || isRequestEffectPause(e) || e instanceof RequestEffectChanged) throw e
       // The database could not answer, or a part of Core has not moved to it. Never an invalid request.
       if (e instanceof StorageUnavailable || e instanceof Conflict) {
         if (this.host.propagateStorageErrors) throw e

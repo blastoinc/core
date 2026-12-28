@@ -1651,7 +1651,12 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s21:/api/browse
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s31:/api/browser/sessions/id/stream\",\"/waits\":\"f\"}") === "browser-stream");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s28:/api/trust/kill-switch/pause\",\"/waits\":\"f\"}") === "trust");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s24:/api/update/stack/report\",\"/waits\":\"f\"}") === "stack-update");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/update/check\",\"/waits\":\"f\"}") === "update-read");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s11:/api/update\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s23:/api/updates/components\",\"/waits\":\"f\"}") === "component-read");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s11:/api/update\",\"/waits\":\"f\"}") === "update-write");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s23:/api/recovery/snapshots\",\"/waits\":\"f\"}") === "component-write");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/updates/rollout\",\"/waits\":\"f\"}") === "component-write");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:PUT\",\"/path\":\"s19:/api/updates/policy\",\"/waits\":\"f\"}") === "worker-updates");
 test(remoteRoute("POST focus") === "focus");
 test(remoteRoute("POST control") === "control");

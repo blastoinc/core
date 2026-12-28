@@ -1,5 +1,6 @@
 // What Core does by the clock once the database holds its data. Until then the Durable Object's alarm does it.
 import type { Env } from "./index"
+import { expireDatabaseComponents } from "./db/component_updates"
 import { drain } from "./db/outbox"
 import { expireRemoteFrames } from "./db/remote_frames"
 import { withFleet } from "./db/request"
@@ -26,6 +27,7 @@ export async function scheduled(_: ScheduledController, env: Env) {
   } finally {
     await store.close()
   }
+  await expireDatabaseComponents(env)
   // Last, since it waits on other services: the email and token renewals that are due.
   await drain(env)
 }

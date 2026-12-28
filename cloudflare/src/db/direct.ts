@@ -9,12 +9,16 @@ import { CoreService, type Host, type WorkspaceExecution } from "../core_service
 import { notifier } from "../email"
 import type { Fleet } from "../fleet"
 import type { Env } from "../index"
+import type { Language } from "../languages"
 import { Licensing } from "../licensing"
 import { Remote } from "../remote_desktop"
 import { StackUpdates } from "../stack_updates"
+import { Updater } from "../update"
+import { databaseComponents, databaseComponentStore } from "./component_updates"
 import { drain, queued, renewFirst, type Effect } from "./outbox"
 import { remoteFrames } from "./remote_frames"
 import { workOn } from "./request"
+import { requestEffects, RequestEffectChanged } from "./request_effects"
 import { MOVED, serves } from "./serve"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
 import { stopSynced } from "./trust_stops"
@@ -102,7 +106,7 @@ async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
  * answers 503 and nothing is written.
  */
 async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string,
-    acceptWorkspace?: (execution: WorkspaceExecution) => void): Promise<Response> {
+    acceptWorkspace?: (execution: WorkspaceExecution) => void, effects?: ReturnType<typeof requestEffects>): Promise<Response> {
   const body = request.body ? await request.arrayBuffer() : undefined
   if (kind === "secrets") await renewSecrets(request, env, body)
   const store = await openStore(env)
@@ -138,7 +142,22 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         ...(kind === "remote" ? { remote: new Remote(fleet, env, remoteId, remoteFrames(store, unit)) } : {}),
         ...(["browser", "browser-stream"].includes(kind) ? { browser: new BrowserSessions(fleet) } : {}),
         ...(kind === "stack-update" ? { stack: new StackUpdates(fleet) } : {}),
+        ...(kind === "update-read" ? { updater: new Updater(env, fleet, effects!.run) } : {}),
+        ...(kind === "update-write" ? { startUpdate: async (current: string, lang: Language) => {
+          const token = fleet.connections().github("default")?.env.GITHUB_TOKEN
+          const fingerprint = await hash(JSON.stringify([current, token, lang]))
+          const result = await effects!.run("update-start", fingerprint, async () => {
+            const storage = databaseComponentStore(env, () => new Conflict("revision"))
+            const response = await new Updater(env, fleet, undefined, storage, () => token).handle(new URL(request.url), "POST", true, lang)
+            return { status: response.status, body: await response.json() }
+          })
+          return Response.json(result.body, { status: result.status, headers: { "Cache-Control": "no-store" } })
+        } } : {}),
         ...(kind === "component-read" ? { componentUpdates: () => new ComponentUpdates(fleet, JSON.parse(env.BLASTO_UPDATE_ADAPTERS || "{}")) } : {}),
+        ...(kind === "component-write" ? { componentOperation: async (path: string, body: Record<string, unknown>, current: string) => {
+          const fingerprint = await hash(JSON.stringify([current, path, body]))
+          return effects!.run("component-update", fingerprint, () => databaseComponents(env).handle("POST", path, body))
+        } } : {}),
         ...(kind === "trust" ? { stopSynced: (owner: string, stop: Record<string, string>) => stopSynced(store, unit, owner, stop) } : {}),
         ...(acceptWorkspace ? { deferWorkspace: (execution: WorkspaceExecution) => {
           const { record, current } = execution
@@ -204,6 +223,10 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   if (down) return storageFailure(down)
   if (kind === "later" || kind === "move") return storageFailure(new StorageUnavailable(request.method + " " + url.pathname + " is not answered from the database yet"))
   try {
+    if (["update-read", "update-write", "component-write"].includes(kind)) {
+      const effects = requestEffects()
+      return await effects.respond(() => respond(request.clone(), env, exec, kind, undefined, effects))
+    }
     if (kind === "browser-stream" && url.searchParams.get("format") === "sse") {
       url.searchParams.delete("format")
       const read = () => respond(new Request(url, { headers: request.headers, signal: request.signal }), env, exec, kind)
@@ -225,6 +248,7 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
     }
     return await respond(request, env, exec, kind)
   } catch (error) {
+    if (error instanceof RequestEffectChanged) return storageFailure(new Conflict("revision"))
     if (error instanceof Conflict || error instanceof StorageUnavailable) return storageFailure(error)
     // State the request could not be given: the rule that widens what is loaded said stop.
     if (error instanceof NotLoaded) return storageFailure(new StorageUnavailable(error.message, error))

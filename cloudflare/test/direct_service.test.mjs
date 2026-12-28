@@ -31,7 +31,7 @@ const renamed = `
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-async function pair(t, backend, { ttl = "1", admin, mail, workspaceExecutor } = {}) {
+async function pair(t, backend, { ttl = "1", admin, mail, workspaceExecutor, outbound, extraBindings = {} } = {}) {
   const mysql = backend === "mysql"
   const shared = name => ({
     name, modules: [...(mysql ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
@@ -39,6 +39,8 @@ async function pair(t, backend, { ttl = "1", admin, mail, workspaceExecutor } = 
     d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
     ...(workspaceExecutor ? { serviceBindings: { FOREMAN_WORKSPACE_EXECUTOR: workspaceExecutor } } : {}),
     outboundService: async request => {
+      const answer = await outbound?.(request)
+      if (answer) return answer
       // The mail provider keeps what it was asked to send.
       if (mail && request.url === "https://api.cloudflare.com/client/v4/accounts/acct/email/sending/send")
         return (mail.push(await request.json()), Response.json({ success: true }))
@@ -48,7 +50,7 @@ async function pair(t, backend, { ttl = "1", admin, mail, workspaceExecutor } = 
     },
   })
   // A lease of one second: a worker that stops reporting loses its job soon enough to test.
-  const bindings = { ...licenseEnv, CORE_API_TOKEN: "admin-token", BLASTO_DATABASE: mysql ? "hyperdrive_mysql" : "d1",
+  const bindings = { ...licenseEnv, ...extraBindings, CORE_API_TOKEN: "admin-token", BLASTO_DATABASE: mysql ? "hyperdrive_mysql" : "d1",
     CORE_MIGRATION_SECRET: secret, LEASE_TTL: ttl, ...(mail ? { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
       CLOUDFLARE_EMAIL_API_TOKEN: "mail-token", EMAIL_FROM: "core@example.test" } : {}) }
   const mf = new Miniflare({ workers: [
@@ -97,8 +99,85 @@ async function pair(t, backend, { ttl = "1", admin, mail, workspaceExecutor } = 
   return { object, database, unknown, late, stale, call, run, sql, tick, mark, raw }
 }
 
+for (const [backend, skip] of backends) test("Core update commits its deployment record before dispatch on " + backend, { skip }, async t => {
+  let query, launches = 0
+  const outbound = async request => {
+    if (request.url.endsWith("/releases/latest")) return Response.json({ tag_name: "v999.0.0" })
+    if (request.url !== "https://deploy.test/fixture") return
+    launches++
+    const [row] = await query("SELECT data FROM core_components WHERE id='update'")
+    assert.equal(JSON.parse(row.data).state, "running")
+    assert.equal(request.method, "POST")
+    return Response.json({ ok: true })
+  }
+  const { database, run, sql } = await pair(t, backend, { outbound,
+    extraBindings: { CORE_RELEASES_TOKEN: "fixture-releases-token", CORE_DEPLOY_HOOK_URL: "https://deploy.test/fixture" } })
+  query = sql
+  for (const table of TABLES) await sql("DELETE FROM " + table)
+  assert.equal((await run("--skip-backup")).code, 0)
+  const start = () => database("/api/update", { method: "POST", body: {} })
+  const responses = await Promise.all([start(), start()])
+  assert.deepEqual(responses.map(result => result.status).sort(), [200, 409])
+  assert.equal(launches, 1)
+  assert.equal((await database("/api/update/status")).body.state, "running")
+})
+
+for (const [backend, skip] of backends) test("component updates commit their lease before contacting the adapter on " + backend, { skip }, async t => {
+  let query, reached, release
+  const started = new Promise(resolve => { reached = resolve })
+  const continueSnapshot = new Promise(resolve => { release = resolve })
+  const calls = []
+  const outbound = async request => {
+    if (new URL(request.url).hostname !== "component.test") return
+    const action = new URL(request.url).pathname.split("/").at(-1)
+    const [row] = await query("SELECT expires_at,data FROM core_components WHERE id='component-updates'")
+    assert.ok(Number(row.expires_at) > Date.now())
+    const stored = JSON.parse(row.data)
+    assert.equal(stored.active.component, "core")
+    assert.equal((await request.json()).lease, stored.active.id)
+    calls.push(action)
+    reached()
+    await continueSnapshot
+    return Response.json({ ok: true, snapshot_id: "fixture-backup", version: "1.0.0", schema_version: 0 })
+  }
+  const { database, run, sql, tick } = await pair(t, backend, { outbound,
+    extraBindings: { BLASTO_UPDATE_ADAPTERS: JSON.stringify({ core: { url: "https://component.test", current_version: "1.0.0" } }) } })
+  query = sql
+  for (const table of TABLES) await sql("DELETE FROM " + table)
+  assert.equal((await run("--skip-backup")).code, 0)
+  const endpoint = "/api/recovery/snapshots", settings = { method: "POST", body: { component: "core" } }
+  assert.equal((await database(endpoint, { ...settings, token: "invalid" })).status, 401)
+  const snapshot = database(endpoint, settings)
+  try {
+    assert.equal(await Promise.race([started.then(() => "adapter"), snapshot.then(result => result.status)]), "adapter")
+    assert.equal((await database(endpoint, settings)).status, 409)
+  } finally { release() }
+  const result = await snapshot
+  assert.equal(result.status, 200, JSON.stringify(result.body))
+  assert.equal(result.body.ok, true)
+  assert.deepEqual(calls, ["snapshot"])
+
+  const [row] = await sql("SELECT expires_at,data FROM core_components WHERE id='component-updates'")
+  assert.equal(row.expires_at, null)
+  const saved = JSON.parse(row.data)
+  assert.equal(saved.active, null)
+  const old = Date.now() - 10_000
+  saved.active = { id: "abandoned-update", component: null, touched: [], expires: old / 1000 }
+  await sql("UPDATE core_components SET expires_at=?,data=?,revision=revision+1 WHERE id='component-updates'", [old, JSON.stringify(saved)])
+  await tick()
+  const status = await database("/api/recovery/status")
+  assert.equal(status.body.active, null)
+  assert.equal(status.body.incidents.at(-1).rollout_id, "abandoned-update")
+})
+
 for (const [backend, skip] of backends) test("trust stops scope commands and updates read selected rows on " + backend, { skip }, async t => {
-  const { database, late, run, sql } = await pair(t, backend, { ttl: "120" })
+  let requested = 0
+  const { database, late, run, sql } = await pair(t, backend, { ttl: "120", extraBindings: { CORE_RELEASES_TOKEN: "fixture-read-token" },
+    outbound: async request => {
+      if (request.url !== "https://api.github.com/repos/blastoinc/core/releases/latest") return
+      requested++
+      return Response.json({ tag_name: "v9.0.0" })
+    } })
   for (const table of [...TABLES, "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
   assert.equal((await run("--skip-backup")).code, 0)
   const now = new Date().toISOString(), own = "trust-fixture/own", peer = "user_sync:member/trust-fixture/peer"
@@ -120,6 +199,10 @@ for (const [backend, skip] of backends) test("trust stops scope commands and upd
   assert.equal((await late(kill)).body.paused, false)
   assert.equal((await late("/api/updates/components")).status, 200)
   assert.equal((await late("/api/update/stack")).body.known, false)
+  assert.equal((await late("/api/update/status")).body.state, "idle")
+  const release = await late("/api/update/check")
+  assert.deepEqual([release.status, release.body.latest_version, release.body.update_available], [200, "9.0.0", true])
+  assert.equal(requested, 1)
 })
 
 for (const [backend, skip] of backends) test("browser sessions and viewers reload saved changes on " + backend, { skip }, async t => {

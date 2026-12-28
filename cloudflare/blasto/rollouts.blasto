@@ -5,7 +5,7 @@ import {
 } from "./facts.blasto";
 
 /// {"route":"...","worker_id":"..."} for a path under /api/updates. Unknown requests have no route.
-export function rolloutRoute(request: string): string {
+export function rolloutRouteFields(request: string): Map<string,string> {
     const method = methodOf(request);
     const path = pathOf(request);
     const known = ["GET status", "GET policy", "PUT policy", "POST check", "POST rollout", "POST pause", "POST resume",
@@ -19,7 +19,15 @@ export function rolloutRoute(request: string): string {
             worker = id;
         }
     }
-    return "{\"route\":" + quoted(name) + ",\"worker_id\":" + quoted(worker) + "}";
+    const result = new Map<string,string>();
+    result.set("route", name);
+    result.set("worker_id", worker);
+    return result;
+}
+
+export function rolloutRoute(request: string): string {
+    const result = rolloutRouteFields(request);
+    return "{\"route\":" + quoted(result.get("route") ?? "") + ",\"worker_id\":" + quoted(result.get("worker_id") ?? "") + "}";
 }
 
 export function knownClasses(m: Map<string,string>, key: string): boolean {

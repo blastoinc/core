@@ -91,7 +91,7 @@
       "browser": "Browser sessions and their viewing key use core_components. The stream opens a new request unit and validates access before reading each frame.",
       "remote": "Remote session state keeps its previous encryption and workspace scope. A frame write advances the sequence while guarding its session. Large frames can be split into database parts. Reads stop returning a frame after one minute, and cron removes its data. Deleting a session removes its frame in the same write.",
       "trust": "An emergency stop writes the policy change, lease revocations, and affected sync worker commands atomically. The command reset and task stops follow the authenticated stop scope.",
-      "updates": "Stack update requests, worker rollout state, and read-only component status use the selected database. Stack update commands are sent to the polling installer.",
+      "updates": "Stack update requests, worker rollouts and component updates use the selected database. Release checks, workflow polling and adapter calls occur outside the request unit. Core saves a guarded deployment or recovery record before calling its provider. The minute clock recovers expired component update leases. Stack update commands are sent to the polling installer.",
       "tests": ["cloudflare/test/direct_service.test.mjs"]
     },
     "tests": ["cloudflare/test/direct_store.test.mjs", "cloudflare/test/direct_concurrency.test.mjs",
