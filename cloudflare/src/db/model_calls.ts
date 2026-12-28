@@ -8,6 +8,7 @@ import type { Unit } from "./unit"
 /** Keep the provider outside the admitting Unit and save observed usage before replying. */
 export function databaseModelCalls(store: Store, env: Env, requestSignal: AbortSignal) {
   const effects = requestEffects()
+  const reported = new Set<string>()
   let deadline: AbortSignal | undefined
   return {
     on(unit: Unit): ModelEffects {
@@ -15,6 +16,11 @@ export function databaseModelCalls(store: Store, env: Env, requestSignal: AbortS
         signal(timeoutMs) {
           return timeoutMs === undefined ? requestSignal :
             (deadline ??= AbortSignal.any([requestSignal, AbortSignal.timeout(timeoutMs)]))
+        },
+        reportFailure(step) {
+          if (reported.has(step)) return false
+          reported.add(step)
+          return true
         },
         async call(step, fingerprint, user, metering, perform) {
           const { job, worker, reserve } = metering

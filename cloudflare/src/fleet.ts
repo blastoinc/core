@@ -724,7 +724,7 @@ export class Fleet {
       }
       // The log names the provider and status only, never the request, the reply or the key.
       status = typeof result === "number" ? result : 502
-      console.warn("ai route failed", body.task, id, status)
+      if (!effects || effects.reportFailure(String(index))) console.warn("ai route failed", body.task, id, status)
       if (signal.aborted) break
     }
     return aiFailure(status, lang)

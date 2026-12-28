@@ -21,6 +21,7 @@ export interface ModelMetering {
 export interface ModelEffects {
   signal(timeoutMs?: number): AbortSignal
   call(step: string, fingerprint: string, user: string, metering: ModelMetering, perform: () => Promise<ChatAnswer>): Promise<ChatAnswer>
+  reportFailure(step: string): boolean
 }
 
 /** The network and response parsing half of a chat. The caller owns usage and audit. */
