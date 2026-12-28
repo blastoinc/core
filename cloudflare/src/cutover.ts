@@ -3,6 +3,7 @@ import { decide } from "./blasto-policy"
 import { MOVED } from "./db/serve"
 import { importCheckpoints } from "./db/checkpoint_import"
 import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown, sha256, type Legacy, type Row, limits } from "./db/legacy"
+import { ReverseImportTarget } from "./db/reverse_target"
 import { chunks } from "./fleet_state"
 import { Conflict, openStore, storageFailure, StorageUnavailable, upsert, type Store } from "./db/store"
 import type { Fleet } from "./fleet"
@@ -44,8 +45,14 @@ export class Cutover {
   private checking?: { next: number, wrong: number }
   /** Whether this instance froze Core itself. One that started frozen has lost what was in memory, and uses the saved copy. */
   private awake = false
+  /** Internal only. No migration step can stage or apply a reverse import until both ends are wired. */
+  readonly reverseImport: ReverseImportTarget
 
-  constructor(private ctx: DurableObjectState, private env: Env, private fleet: Fleet, private hooks: Hooks) {}
+  constructor(private ctx: DurableObjectState, private env: Env, private fleet: Fleet, private hooks: Hooks) {
+    this.reverseImport = new ReverseImportTarget(ctx.storage, () => ({
+      ...this.moved(), object_id: ctx.id.toString(), in_flight: this.inFlight,
+    }))
+  }
 
   private get state(): Saved {
     return this.saved ??= this.fleet.get("cutover") ?? { frozen: false }

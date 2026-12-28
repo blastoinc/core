@@ -13,7 +13,7 @@ type StoredRow = Record<string, SqlValue>
 export type ReverseSidecar = {
   legacyCheckpoints: StoredRow[]; unownedCheckpoints: StoredRow[]; unownedCheckpointParts: StoredRow[]
 }
-export type ReverseSnapshot = { source: Legacy; checks: TableCheck[]; sidecar: ReverseSidecar }
+export type ReverseSnapshot = { source: Legacy; checks: TableCheck[]; sidecar: ReverseSidecar; forwardFrozenAt: number }
 
 const fields = ["nodes", "tokens", "projects", "reservations", "schedules", "schedule_runs", "free_premium_usage",
   "config", "worker_updates", "user_configs", "config_version", "paused", "trust_global", "trust_stopped_at", "sso",
@@ -56,7 +56,7 @@ async function checkFrozen(store: Store, expected: ReverseFreeze) {
     throw refuse("requires a drained direct freeze for the verified destination")
   if ((await store.query("SELECT 1 FROM core_auth_flows WHERE kind='reverse_activity' LIMIT 1")).length)
     throw refuse("still has active database operations")
-  return JSON.stringify(rows)
+  return { evidence: JSON.stringify(rows), forwardFrozenAt: Number(moved.frozen_at) }
 }
 
 async function inspectSchema(store: Store, preserveHistory: boolean) {
@@ -343,8 +343,8 @@ export async function readFrozenLegacySnapshot(store: Store, freeze: ReverseFree
     const { rows } = await legacyRows(source, value => tools.seal(value))
     const checks = await compareProjection(store, rows, tools, archive, sidecar)
     if (preserveHistory && legacyHistory) await verifyLegacyHistory(store, sidecar.legacyCheckpoints)
-    if (await checkFrozen(store, freeze) !== before) throw refuse("changed freeze generation during the read")
-    return { source, checks, sidecar }
+    if ((await checkFrozen(store, freeze)).evidence !== before.evidence) throw refuse("changed freeze generation during the read")
+    return { source, checks, sidecar, forwardFrozenAt: before.forwardFrozenAt }
   } catch (error) {
     if (error instanceof ReverseSnapshotRefusal) throw error
     // Drivers and parsers can include a stored value in their error text.
