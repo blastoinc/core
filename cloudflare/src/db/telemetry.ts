@@ -1,4 +1,4 @@
-import { ask, verdict } from "../blasto-policy"
+import { ask, holds, verdict } from "../blasto-policy"
 import type { IntakeBatch } from "../intake-bridge"
 import policy from "../../../blasto_node/intake.json"
 import { CHUNKS, limits, sha256, splitStoredText } from "./legacy"
@@ -50,6 +50,24 @@ export async function intakeJobs(store: Store, owner: string, linked: string[]) 
     }
   }
   return [...jobs.values()]
+}
+
+/** The intake submission only needs to find ID collisions and count active jobs for a free license. */
+export async function intakeSubmission(store: Store, ids: string[], countActive: boolean) {
+  const existing = new Set<string>()
+  const limit = Number(ask("storeValues", store.dialect))
+  if (!(limit > 0)) throw new StorageUnavailable("missing intake job batch size")
+  for (let start = 0; start < ids.length; start += limit) {
+    const group = ids.slice(start, start + limit)
+    const rows = await store.query("SELECT task_id FROM core_jobs WHERE project_id='default' AND task_id IN (" + marks(group.length) + ")", group)
+    for (const row of rows) existing.add(row.task_id)
+  }
+  let active = 0
+  if (countActive) {
+    const totals = await store.query("SELECT status,COUNT(*) AS total FROM core_jobs GROUP BY status")
+    for (const row of totals) if (holds("freePremiumActive", row.status)) active += Number(row.total)
+  }
+  return { existing, active }
 }
 
 /** Check admission before parsing the body. Commit the returned guard with the intake changes. */

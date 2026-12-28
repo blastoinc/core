@@ -10,7 +10,7 @@ import { Miniflare, Response } from "miniflare"
 import { migrate, options } from "../../scripts/migrate-to-mysql.mjs"
 import { backends, bundle, schema, secret, url } from "./fixtures/direct.mjs"
 import { TABLES } from "./fixtures/legacy_source.mjs"
-import { checkin, licenseEnv, modules } from "./licensed.mjs"
+import { checkin, licenseEnv, modules, signed } from "./licensed.mjs"
 
 const unavailable = { error: "storage_unavailable" }
 const machine = "ab".repeat(32)
@@ -210,6 +210,52 @@ for (const [backend, skip] of backends) test("files and telemetry remain private
   const batches = await sql("SELECT owner_user_id,payload FROM core_telemetry WHERE owner_user_id IN (?,?) ORDER BY owner_user_id,id", telemetryOwners)
   assert.deepEqual(batches.map(row => row.owner_user_id), [...telemetryOwners, "owner"])
   assert.ok(batches.every(row => !row.payload.includes("private@example.test")))
+
+  const newest = Date.now() + 120_000
+  await sql("UPDATE core_jobs SET created_at=? WHERE project_id='default' AND task_id='checkpoint-fixture'", [newest])
+  const prefix = "telemetry-stale-" + randomUUID() + "-", old = Math.floor(Date.now() / 1000) - 240
+  const [node] = await sql("SELECT data FROM core_nodes WHERE id='checkpoint-node'")
+  const template = JSON.parse(node.data)
+  const peers = Array.from({ length: 64 }, (_, index) => prefix + index)
+  for (let start = 0; start < peers.length; start += 12) {
+    const group = peers.slice(start, start + 12)
+    await sql("INSERT INTO core_nodes (id,tenant_id,owner_user_id,role,health,last_heartbeat,data) VALUES " +
+      group.map(() => "(?,'owner','owner','worker','healthy',?,?)").join(","),
+      group.flatMap(node_id => [node_id, old * 1000, JSON.stringify({ ...template, node_id, health: "healthy", last_heartbeat: old })]))
+  }
+  const batchOwners = ["telemetry-batch-" + randomUUID(), "telemetry-batch-" + randomUUID()]
+  const audit = () => sql("SELECT id,data FROM core_audit WHERE kind='trust' AND user_id IN (?,?) ORDER BY id", batchOwners)
+  let earlierAudit
+  for (let batch = 0; batch < 8; batch++) {
+    const events = Array.from({ length: 25 }, (_, index) => ({ message: "Synthetic fault " + batch + "/" + index,
+      exception_class: "LoadError", status_code: 503 }))
+    const result = await raw("database", telemetry, { method: "POST", body: JSON.stringify({ events }),
+      headers: { ...headers, "Content-Type": "application/json", "X-Blasto-User-Id": batchOwners[batch % 2] } })
+    const received = await result.text()
+    assert.equal(result.status, 200, "telemetry batch " + (batch + 1) + ": " + received.slice(0, 400))
+    if (batch === 3) earlierAudit = await audit()
+  }
+  assert.ok(earlierAudit.length > 0)
+  assert.deepEqual((await audit()).slice(0, earlierAudit.length), earlierAudit)
+  const [{ count }] = await sql("SELECT COUNT(*) AS count FROM core_telemetry WHERE owner_user_id IN (?,?)", batchOwners)
+  assert.equal(Number(count), 8)
+  const [{ submitted, firstInQueue }] = await sql("SELECT COUNT(*) AS submitted,MIN(created_at) AS firstInQueue FROM core_jobs WHERE owner_user_id IN (?,?)", batchOwners)
+  assert.ok(Number(submitted) > 0, "telemetry submitted a job")
+  assert.ok(Number(firstInQueue) > newest, "telemetry added its jobs behind the existing queue")
+  const [{ untouched }] = await sql("SELECT COUNT(*) AS untouched FROM core_nodes WHERE id IN (" +
+    peers.map(() => "?").join(",") + ") AND health='healthy' AND revision=0", peers)
+  assert.equal(Number(untouched), peers.length)
+
+  const [license] = await sql("SELECT data FROM core_licenses WHERE tenant_id='owner'")
+  const free = { ...JSON.parse(license.data), checked: Date.now(), signed: signed({ plan: "free" }) }
+  await sql("UPDATE core_licenses SET data=? WHERE tenant_id='owner'", [JSON.stringify(free)])
+  const freeOwner = "telemetry-free-" + randomUUID()
+  const quotaDenied = await database(telemetry, { method: "POST", body: { events: Array.from({ length: 25 }, (_, i) =>
+    ({ message: "Free quota fixture " + i, exception_class: "FixtureError", status_code: 503 })) },
+    headers: { "X-Blasto-User-Id": freeOwner } })
+  assert.equal(quotaDenied.status, 402, JSON.stringify(quotaDenied.body))
+  assert.equal(quotaDenied.body.code, "FREE_PREMIUM_LIMIT")
+  assert.deepEqual(await sql("SELECT id FROM core_telemetry WHERE owner_user_id=?", [freeOwner]), [])
 
   const fullUser = "telemetry-fixture-" + crypto.randomUUID()
   const bucket = "telemetry:" + createHash("sha256").update(fullUser).digest("hex")

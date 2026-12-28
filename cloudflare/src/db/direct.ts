@@ -25,7 +25,7 @@ import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure
 import { syncHeartbeat } from "./sync_service"
 import { openLocalObjects } from "./objects"
 import { authorizeCheckpoint } from "./checkpoints"
-import { admitTelemetry, intakeJobs, processedTelemetry } from "./telemetry"
+import { admitTelemetry, intakeJobs, intakeSubmission, processedTelemetry } from "./telemetry"
 import { stageIntakeUpload } from "./intake_uploads"
 import { intakeBody, type IntakeUpload } from "../intake-bridge"
 import { NotLoaded } from "./unit"
@@ -307,6 +307,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         ...(kind === "telemetry" || kind === "intake" ? {
           telemetryIntake: (current: string) => ({
             jobs: (linked: string[]) => intakeJobs(store, current, linked),
+            submission: (ids: string[], countActive: boolean) => intakeSubmission(store, ids, countActive),
             ...(kind === "telemetry" ? { accepted: async (batch: Parameters<typeof processedTelemetry>[2]) => {
               if (!telemetry.permit?.allowed || telemetry.permit.owner !== current) throw new Conflict("revision")
               unit.beside(await processedTelemetry(store, telemetry.permit, batch, ticket))
@@ -400,7 +401,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       subscription = subscribed
       last = fleet
       return answer
-    }, signIn ? ["sso"] : [], !signIn)
+    }, { intake: kind === "telemetry" || kind === "intake" }, signIn ? ["sso"] : [], !signIn)
     const attempt = async () => {
       const answer = await run()
       if (!(answer instanceof Response)) {

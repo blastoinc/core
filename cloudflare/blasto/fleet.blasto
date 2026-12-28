@@ -180,6 +180,11 @@ export function recoveryMode(value: string): string {
     return yes(d, "/drained") || yes(d, "/revoked") ? "none" : "automatic";
 }
 
+/// Database maintenance has its own transactions. Durable Object submission still maintains its snapshot.
+export function submissionMaintenance(value: string): boolean {
+    return value === "durable-object";
+}
+
 /// How memory use affects a worker. macOS keeps reclaimable cache in memory, and Blasto Node before this rule
 /// reported that as used. So a high value ranks a Mac behind healthy workers but never takes its jobs away.
 export function ramHealth(value: string): string {
