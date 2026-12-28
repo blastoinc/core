@@ -5,20 +5,20 @@ import { backends, start, unique } from "./fixtures/direct.mjs"
 
 for (const [backend, skip] of backends) test("the job archive moves an eligible batch, on " + backend, { skip }, async t => {
   const { call, ok } = await start(t, backend)
-  const prefix = unique("archive"), project = "default", now = Date.UTC(2026, 7, 2), cutoff = now - 7 * 86_400_000
+  const prefix = unique("archive"), project = "default", current = prefix, now = Date.UTC(2026, 7, 2), cutoff = now - 7 * 86_400_000
   const prereq = prefix + "-prereq", stopped = prefix + "-stopped", raced = prefix + "-race", old = prefix + "-old"
   const dataHash = createHash("sha256").update(prefix).digest("hex")
   const job = (id, status, finished, { updated = finished ?? 0, data } = {}) => ({
     sql: "INSERT INTO core_jobs (project_id, task_id, tenant_id, owner_user_id, status, created_at, updated_at, finished_at, data) " +
       "VALUES (?,?,?,?,?,?,?,?,?)",
-    params: [project, id, "owner", "owner", status, updated, updated, finished,
-      data ?? JSON.stringify({ project, id, task_id: id, status, owner_user_id: "owner", events: [] })],
+    params: [project, id, current, current, status, updated, updated, finished,
+      data ?? JSON.stringify({ project, id, task_id: id, status, owner_user_id: current, events: [] })],
   })
   const query = (sql, params = []) => ok("query", [sql, params])
   const archived = () => query("SELECT task_id, finished_at, revision, data, archived_at FROM core_job_archive " +
     "WHERE project_id=? AND task_id LIKE ? ORDER BY finished_at, task_id", [project, prefix + "%"])
-  const marker = async () => Number((await query("SELECT revision FROM core_changes WHERE project_id=?", [project]))[0].revision)
-  const route = (url, body, token) => call("route", { url, body, token, method: "POST" })
+  const marker = async () => Number((await query("SELECT revision FROM core_changes WHERE project_id=?", [project]))[0]?.revision ?? 0)
+  const route = (url, body, token) => call("route", { url, body, token, current, method: "POST" })
   const api = async (...args) => {
     const response = await route(...args)
     assert.equal(response.status, 200, JSON.stringify(response))
@@ -35,7 +35,7 @@ for (const [backend, skip] of backends) test("the job archive moves an eligible 
     job(prefix + "-active", "review", cutoff - 1000), job(prefix + "-blocked", "blocked", cutoff - 1000),
     ...bulk.map((id, i) => job(id, "completed", cutoff - 900 + i)),
     { sql: "INSERT INTO core_object_chunks (object_hash, part, data) VALUES (?,?,?)", params: [dataHash, 0,
-      JSON.stringify({ project, id: prereq, task_id: prereq, status: "completed", owner_user_id: "owner", events: [], depends_on: [old] })] },
+      JSON.stringify({ project, id: prereq, task_id: prereq, status: "completed", owner_user_id: current, events: [], depends_on: [old] })] },
     { sql: "INSERT INTO core_job_events (project_id, task_id, event_key, created_at, data) VALUES (?,?,?,?,?)",
       params: [project, prereq, "000000000000", cutoff - 1000, JSON.stringify({ message: "kept" })] },
     { sql: "INSERT INTO core_job_dependencies (project_id, task_id, depends_on) VALUES (?,?,?)", params: [project, prereq, old] },
@@ -43,8 +43,9 @@ for (const [backend, skip] of backends) test("the job archive moves an eligible 
       params: [project, prereq, "old-lease", "done", cutoff - 1000] },
   ])
   // A stale candidate makes the first atomic write fail and reload the batch.
+  const before = await marker()
   assert.equal(await ok("archive", { now, change: { project, task: raced, status: "paused" } }), 25)
-  assert.equal(await marker(), 1)
+  assert.equal(await marker(), before + 1)
   const first = await archived()
   assert.deepEqual(first.map(row => row.task_id), [prereq, stopped, old, ...bulk.slice(0, 22)])
   assert.deepEqual([first[0].data, Number(first[0].finished_at), Number(first[0].archived_at)],
@@ -52,7 +53,7 @@ for (const [backend, skip] of backends) test("the job archive moves an eligible 
   assert.equal(Number(first[2].finished_at), cutoff - 998)
   assert.deepEqual(await query("SELECT task_id FROM core_job_live WHERE project_id=? AND task_id=?", [project, prereq]), [])
   assert.equal(await ok("archive", { now }), 2)
-  assert.equal(await marker(), 2)
+  assert.equal(await marker(), before + 2)
   assert.equal(await ok("archive", { now }), 0)
   assert.deepEqual((await query("SELECT task_id FROM core_jobs WHERE project_id=? AND task_id LIKE ? ORDER BY task_id", [project, prefix + "%"]))
     .map(row => row.task_id), [prefix + "-active", prefix + "-blocked", onlyAtBoundary, raced, prefix + "-unknown", waiting])
