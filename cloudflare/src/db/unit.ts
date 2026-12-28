@@ -264,7 +264,7 @@ export class Unit {
 
   private static async load(store: Store, names: string[], shapes: Shape[], tools: Tools) {
     const unit = new Unit(store, tools)
-    const reads = shapes.flatMap(item => item.reads), locks = [...new Set(tools.locks ?? [])]
+    const reads = shapes.flatMap(item => item.reads), locks = [...new Set(tools.locks ?? [])].sort()
     const asked = (read: Read): Statement => ({
       sql: "SELECT " + (read.columns ?? "*") + " FROM " + read.table + (read.where ? " WHERE " + read.where : "") +
         " ORDER BY " + (read.order ?? KEYS[read.table].join(", ")),
@@ -276,20 +276,22 @@ export class Unit {
     const room = Number(ask("storeBatch", store.dialect))
     if (reads.length + locks.length && !(room >= 1)) throw new RangeError("no batch size for " + store.dialect)
     const batches: Statement[][] = [[]]
-    for (const together of [...shapes.map(item => item.reads.map(asked)),
-      locks.map(name => ({ sql: "SELECT revision FROM core_locks WHERE name=?", params: [name] }))]) {
+    // Read the locks first. At READ COMMITTED a lock read after its rows might already include a concurrent write
+    // that the earlier SELECTs did not see.
+    for (const together of [...locks.map(name => [{ sql: "SELECT revision FROM core_locks WHERE name=?", params: [name] }]),
+      ...shapes.map(item => item.reads.map(asked))]) {
       if (batches.at(-1)!.length && batches.at(-1)!.length + together.length > room) batches.push([])
       batches.at(-1)!.push(...together)
     }
     const found: Awaited<ReturnType<Store["atomic"]>> = []
     for (const batch of batches) if (batch.length) found.push(...await store.atomic(batch))
     // A lock nobody has held yet reads as -1 and is created by the commit.
-    locks.forEach((name, index) => unit.locks.set(name, Number(found[reads.length + index].rows[0]?.revision ?? -1)))
+    locks.forEach((name, index) => unit.locks.set(name, Number(found[index].rows[0]?.revision ?? -1)))
 
     // A value that was split into parts is read whole before anything is rebuilt. The stored row keeps its pointer.
     const state: Loaded = { doc: {}, credentials: new Map(), jobs: new Map() }
     const split: { table: string, row: Found, column: string, pointer: string, held?: Map<string, Found> }[] = []
-    let next = 0
+    let next = locks.length
     const rows = shapes.map((item, index) => {
       const under = names[index].startsWith("under:"), whole = new Map<string, Found>()
       if (under) unit.prefixes.add(names[index].slice(6))
@@ -531,10 +533,10 @@ export class Unit {
       return this.extra.length
     }
     statements.push(...this.extra)
-    for (const [name, revision] of this.locks) statements.push(revision < 0
+    const guards = [...this.locks].map(([name, revision]): Statement => revision < 0
       ? { sql: "INSERT INTO core_locks (name, revision) VALUES (?, 1)", params: [name] } : lockGuard(name, revision))
-    await this.store.atomic(statements)
-    return statements.length
+    await this.store.atomic([...guards, ...statements])
+    return guards.length + statements.length
   }
 
   /** Lists keep what they share with what is stored: rows no longer at the front go, and new rows are added at the end. */

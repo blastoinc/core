@@ -5,7 +5,7 @@ import { unitState } from "../fleet_state"
 import type { Env } from "../index"
 import { seal, unseal } from "../vault"
 import { decide, holds } from "../blasto-policy"
-import { Conflict, openStore, retrying, type Store } from "./store"
+import { Conflict, insertIfAbsent, openStore, retrying, type Store } from "./store"
 import { NotLoaded, Unit, type Tools } from "./unit"
 
 /**
@@ -72,9 +72,17 @@ export async function withFleet<T>(env: Env, sections: string[], work: (fleet: F
 }
 
 /** withFleet on a store the caller holds open, for work of a named kind. */
-export async function workOn<T>(store: Store, env: Env, kind: string, work: (fleet: Fleet, unit: Unit) => T | Promise<T>): Promise<T> {
+export async function workOn<T>(store: Store, env: Env, kind: string, work: (fleet: Fleet, unit: Unit) => T | Promise<T>,
+    locks: string[] = []): Promise<T> {
   const names = new Set([...ACCOUNTS, ...seen.get(kind) ?? []])
-  const value = await onStore(store, env, serviceTools(env, store), names, work)
+  const tools = serviceTools(env, store)
+  if (locks.length) {
+    tools.locks = [...new Set(locks)].sort()
+    // Initialise guard rows before reading them so competing first requests conflict on revisions.
+    await retrying(() => store.atomic(tools.locks!.map(name =>
+      insertIfAbsent(store.dialect, "core_locks", ["name"], { name, revision: 0 }))))
+  }
+  const value = await onStore(store, env, tools, names, work)
   learn(kind, names)
   return value
 }
