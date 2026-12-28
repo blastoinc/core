@@ -173,12 +173,12 @@ export function cutoverGate(value: string): string {
     if (!isFlag(m, "/frozen") || !isText(m, "/kind")) { return "frozen"; }
     const frozen = yes(m, "/frozen");
     const path = text(m, "/path");
-    if (text(m, "/kind") !== "request" || (path !== "/api/migration" && !path.startsWith("/api/migration/"))) {
+    if (text(m, "/kind") !== "request" || !path.startsWith("/api/migration/")) {
         return frozen ? "frozen" : "pass";
     }
     if (whole(m, "/configured", 0) < 32) { return "off"; }
     if (!isFlag(m, "/match") || !yes(m, "/match")) { return "denied"; }
-    const step = path === "/api/migration" ? "" : path.slice(15, path.chars());
+    const step = path.slice(15, path.chars());
     const method = text(m, "/method");
     if (method === "GET") { return step === "status" ? "status" : "off"; }
     if (method !== "POST") { return "off"; }
@@ -192,6 +192,19 @@ export function cutoverGate(value: string): string {
 /// UPDATE instead, so both databases report the clash the same way. Answers "" or "two".
 export function storeUpsert(table: string): string {
     return table === "core_trust_leases" || table === "core_outbox" ? "two" : "";
+}
+
+/// The columns of a table that the store keeps itself, separated by spaces. A request that saves a
+/// row never overwrites them: the times of a job, and the lease that says who runs a schedule.
+export function storeKept(table: string): string {
+    if (table === "core_jobs") { return "created_at updated_at finished_at"; }
+    return table === "core_schedules" ? "lease_owner lease_until" : "";
+}
+
+/// Whether deleting a row of a table spends it. A single-use grant has no revision, so the delete
+/// must remove exactly one row, and of two requests that redeem it one fails. Answers "once" or "".
+export function storeOnce(table: string): string {
+    return table === "core_oidc_grants" ? "once" : "";
 }
 
 /// The longest text a column takes on MySQL, or 0 for a column with no limit. `name` is the table,

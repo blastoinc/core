@@ -77,14 +77,18 @@ for (const [backend, skip] of backends) test("request-scoped state on " + backen
     const list = (...items) => [[["queues", "default", "t1", "events"], items.map(n => ({ n }))]]
     await write({ sections: ["doc:queues"], set: list(0, 1) })
     const keys = (await events("t1")).map(([key]) => key)
-    // Only the new event is written, and the job itself is untouched.
-    const revision = Number((await job("default", "t1")).revision)
-    assert.deepEqual(await write({ sections: ["doc:queues"], set: list(0, 1, 2) }), { statements: 1 })
+    // Only the new event is written. The job's own columns stay, and its revision moves on, since it gained an event.
+    const before = await job("default", "t1")
+    assert.deepEqual(await write({ sections: ["doc:queues"], set: list(0, 1, 2) }), { statements: 2 })
     assert.deepEqual(await events("t1"), [[keys[0], 0], [keys[1], 1], [keys[1] + 1, 2]])
     // A window that slides keeps the rows it shares.
-    assert.deepEqual(await write({ sections: ["doc:queues"], set: list(1, 2, 3, 4) }), { statements: 2 })
+    assert.deepEqual(await write({ sections: ["doc:queues"], set: list(1, 2, 3, 4) }), { statements: 3 })
     assert.deepEqual(await events("t1"), [[keys[1], 1], [keys[1] + 1, 2], [keys[1] + 2, 3], [keys[1] + 3, 4]])
-    assert.equal(Number((await job("default", "t1")).revision), revision)
+    const after = await job("default", "t1")
+    assert.deepEqual([after.data, Number(after.revision)], [before.data, Number(before.revision) + 2])
+    // Trimming alone asks nothing of the job.
+    assert.deepEqual(await write({ sections: ["doc:queues"], set: list(3, 4) }), { statements: 1 })
+    assert.equal(Number((await job("default", "t1")).revision), Number(after.revision))
     // 150 events arrive at once: more than one statement holds.
     await write({ sections: ["doc:queues"], set: list(...Array.from({ length: 150 }, (_, n) => n + 100)) })
     assert.deepEqual((await events("t1")).map(([, n]) => n), Array.from({ length: 150 }, (_, n) => n + 100))
@@ -95,7 +99,7 @@ for (const [backend, skip] of backends) test("request-scoped state on " + backen
     // The audit trail of one user grows without touching anyone else's.
     const audit = () => rows("SELECT user_id, kind, data FROM core_audit ORDER BY id")
     const trail = input.doc.trust["u:u1"].audit
-    assert.deepEqual(await write({ sections: ["doc:trust"], set: [[["trust", "u:u1", "audit"], [...trail, { id: "a3" }]]] }), { statements: 1 })
+    assert.deepEqual(await write({ sections: ["doc:trust"], set: [[["trust", "u:u1", "audit"], [...trail, { id: "a3" }]]] }), { statements: 2 })
     assert.deepEqual((await audit()).map(row => [row.user_id, row.kind, JSON.parse(row.data).id ?? JSON.parse(row.data).event]),
       [["u1", "trust", "a1"], ["u1", "trust", "a2"], ["", "sso", "login"], ["u1", "trust", "a3"]])
     assert.deepEqual((await ok("unitRead", { sections: ["doc:trust"] })).doc.trust["u:u1"].audit, [...trail, { id: "a3" }])
@@ -137,6 +141,18 @@ for (const [backend, skip] of backends) test("request-scoped state on " + backen
     await lost({ sections: ["doc:queues"], set: [[path, "y" + big.slice(1)]], between: { sections: ["doc:queues"], set: [[path, big.slice(1) + "z"]] } })
     assert.equal(Number((await job("web", "t1")).revision), revision + 1)
     assert.equal((await ok("unitRead", { sections: ["doc:queues"] })).doc.queues.web.t1.patch, big.slice(1) + "z")
+    // A reader whose value changes between its two reads starts again, and gets one value whole.
+    const read = async between => (await ok("unitRead", { sections: ["doc:queues"], between })).doc.queues.web.t1.patch
+    assert.equal(await read({ sections: ["doc:queues"], set: [[path, "q" + big.slice(1)]] }), "q" + big.slice(1))
+    assert.equal(await read({ sections: ["doc:queues"], set: [[path, "tiny"]] }), "tiny")
+    await write({ sections: ["doc:queues"], set: [[path, big]] })
+    // Parts that are simply gone are a conflict, not a crash.
+    const hash = (await job("web", "t1")).data.split(":")[1]
+    const [second] = await rows("SELECT data FROM core_object_chunks WHERE object_hash=? AND part=1", [hash])
+    await ok("run", ["DELETE FROM core_object_chunks WHERE object_hash=? AND part=1", [hash]])
+    const broken = await call("unitRead", { sections: ["doc:queues"] })
+    assert.deepEqual([broken.status, broken.error, broken.fault], [409, "conflict", "revision"])
+    await ok("run", ["INSERT INTO core_object_chunks (object_hash, part, data) VALUES (?,?,?)", [hash, 1, second.data]])
     await write({ sections: ["doc:queues"], remove: [path] })
     assert.equal(await parts(), stored)
   })
@@ -151,6 +167,20 @@ for (const [backend, skip] of backends) test("request-scoped state on " + backen
     // Different jobs do not get in each other's way.
     await write({ sections: ["doc:queues"], set: status("again"), between: { sections: ["doc:queues"], set: [[["queues", "default", "t9", "status"], "running"]] } })
     assert.deepEqual([(await job("default", "t2")).status, (await job("default", "t9")).status], ["again", "running"])
+    // One request deletes a job while another adds an event to it. The event has nowhere to go, so it loses.
+    await write({ sections: ["doc:queues"], set: [[["queues", "default", "t4"], { status: "running", events: [{ n: 1 }] }]] })
+    const more = [[["queues", "default", "t4", "events"], [{ n: 1 }, { n: 2 }]]], gone = [["queues", "default", "t4"]]
+    await lost({ sections: ["doc:queues"], set: more, between: { sections: ["doc:queues"], remove: gone } })
+    assert.deepEqual(await events("t4"), [])
+    // An event left behind by a job that is gone does not break the queue for everyone.
+    await ok("run", ["INSERT INTO core_job_events (project_id, task_id, event_key, created_at, data) VALUES (?,?,?,?,?)", ["default", "t4", "000000000007", 0, "{}"]])
+    assert.equal((await ok("unitRead", { sections: ["doc:queues"] })).doc.queues.default.t4, undefined)
+    await ok("run", ["DELETE FROM core_job_events WHERE task_id=?", ["t4"]])
+    // Jobs queued together keep their order, and a job queued right after goes behind all of them.
+    const queued = names => ({ sections: ["doc:queues"], set: names.map(name => [["queues", "empty", name], { status: "waiting" }]) })
+    await write(queued(["z1", "z2", "z3"]))
+    await write(queued(["a4"]))
+    assert.deepEqual(Object.keys((await ok("unitRead", { sections: ["doc:queues"] })).doc.queues.empty), ["z1", "z2", "z3", "a4"])
     // A sign-in code is redeemed once.
     const redeem = { sections: ["cred:idp_codes"], put: { idp_codes: {} } }
     await lost({ ...redeem, between: redeem })

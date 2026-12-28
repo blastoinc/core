@@ -34,8 +34,14 @@ const credentials = (unit: Unit, sections: string[]) =>
 
 const operations: Record<string, (store: Store, input: any) => Promise<unknown>> = {
   // One request's state: the loaded fields of the fleet document and the loaded credentials.
-  async unitRead(store, { sections, initial }) {
-    const unit = await Unit.open(store, sections, tools({ initial }))
+  // `between` is another request that commits after the rows are read and before their split values are.
+  async unitRead(store, { sections, initial, between }) {
+    let reads = 0
+    const racing: Store = { ...store, atomic: async statements => {
+      if (between && ++reads === 2) await operations.unitWrite(store, between)
+      return store.atomic(statements)
+    } }
+    const unit = await Unit.open(racing, sections, tools({ initial }))
     return { doc: JSON.parse(unit.doc), credentials: credentials(unit, sections) }
   },
   // Load, change and commit. `set` and `remove` take paths into the fleet document and `put` takes
@@ -128,10 +134,15 @@ const operations: Record<string, (store: Store, input: any) => Promise<unknown>>
   },
 
   // A caller that catches a failed write inside a transaction still gets nothing saved.
-  async caught(store, { name }) {
+  async caught(store, { name, single }) {
     if (!store.transaction) throw new RangeError("this database has no interactive transactions")
     return store.transaction(async tx => {
-      await tx.atomic([{ sql: "INSERT INTO core_meta (k, v) VALUES (?, ?)", params: [name, "half"] }, lockGuard(name, 999)]).catch(() => {})
+      const half = { sql: "INSERT INTO core_meta (k, v) VALUES (?, ?)", params: [name, "half"] }
+      // `single` sends the statements one by one: the first is applied, the second clashes with it.
+      if (single) {
+        await tx.run(half.sql, half.params)
+        await tx.run(half.sql, half.params).catch(() => {})
+      } else await tx.atomic([half, lockGuard(name, 999)]).catch(() => {})
       return "carried on"
     })
   },

@@ -77,14 +77,14 @@
       "A duplicate key is a conflict and is not retried.",
       "Inside a MySQL transaction, a row that a decision depends on is read with a lock or changed with a revision check. A plain read is never the only evidence for a write.",
       "The insert-or-update and insert-if-absent statements name the one unique key a row can clash on. The storeUpsert rule refuses tables with a second unique key, core_trust_leases and core_outbox. They are written with plain inserts and updates, so both databases report a clash the same way.",
-      "On MySQL a second write on a connection that already has one in progress is refused. Inside a transaction, a write that fails leaves the transaction fit only for rollback, even if the caller catches the error.",
+      "On MySQL a second write on a connection that already has one in progress is refused. Inside a transaction, a statement that fails, sent alone or in a group, leaves the transaction fit only for rollback, even if the caller catches the error.",
       "storeAdmit holds the D1 limits. A write that breaks one is refused before anything is sent."
     ],
     "rules": {
       "module": "cloudflare/blasto/storage.blasto",
       "operations": ["storeBackend", "storeFault", "storeRetry", "storeAdmit",
         "storeParts",
-        "storeHome", "storeUpsert", "storeFits", "storeNames", "storeSound", "cutoverGate"
+        "storeHome", "storeUpsert", "storeFits", "storeNames", "storeSound", "cutoverGate", "storeKept", "storeOnce"
       ]
     },
     "tests": ["cloudflare/test/direct_store.test.mjs", "cloudflare/test/direct_concurrency.test.mjs",
@@ -98,9 +98,10 @@
         "A row is updated or deleted only at the revision it was read at. A new row that another request also created is a duplicate key. Either way the whole commit fails as a conflict and nothing is written.",
         "A commit that changes nothing writes nothing.",
         "Job events, the audit trails and recoveries are lists. A commit adds rows at the end and removes rows from the front, and leaves the rest alone.",
-        "A change inside one part of a split value moves the revision of the row that points to it.",
-        "A single-use sign-in code has no revision. Deleting it must remove exactly one row, so it is redeemed once.",
-        "A new job takes the current time and a place behind every job already queued. The times the store keeps for a job and the lease of a schedule are never overwritten by a commit.",
+        "A change inside one part of a split value moves the revision of the row that points to it. So does a new event or dependency of a job, and a new lease or audit entry of a trust record. If that row was changed or deleted in the meantime, the commit fails, and nothing is left without the row it belongs to.",
+          "A split value is read after the row that points to it. If that row changed in between, the read starts again, up to three times, and then fails as a conflict. A row left behind by a record that is gone is not read.",
+        "A single-use sign-in code has no revision. Deleting it must remove exactly one row, so it is redeemed once. The storeOnce rule names the tables this holds for.",
+        "A new job takes the current time and a place behind every job the request read, also one queued a moment earlier. The times the store keeps for a job and the lease of a schedule are never overwritten by a commit. The storeKept rule names those columns.",
         "A file server secret that did not change keeps its stored ciphertext.",
         "A request can name rows in core_locks. Its commit moves each one on, so requests that hold the same name take turns even when they change different rows.",
         "Using state that was not loaded is refused with the name of its section. It never reads as empty."

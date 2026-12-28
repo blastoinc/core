@@ -216,6 +216,8 @@ for (const [backend, skip] of backends) test(backend, { skip }, async t => {
     // Catching the failed write does not save the half that was applied.
     assert.equal((await call("caught", { name })).fault, "revision")
     assert.equal(await meta(name), undefined)
+    assert.equal((await call("caught", { name, single: true })).fault, "duplicate")
+    assert.equal(await meta(name), undefined)
     // A second write started before the first has finished is refused whole.
     const both = await ok("overlap", { name })
     assert.deepEqual(both, ["saved", "a MySQL transaction is already open on this connection"])

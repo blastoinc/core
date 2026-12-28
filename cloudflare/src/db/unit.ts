@@ -1,5 +1,6 @@
+import { ask } from "../blasto-policy"
 import { CHUNKS, EVENT_KEY, homeOf, KEYS, legacyRows, sha256, SPLIT, type Row } from "./legacy"
-import { lockGuard, type SqlValue, type Statement, type Store } from "./store"
+import { Conflict, lockGuard, type SqlValue, type Statement, type Store } from "./store"
 
 // One request's view of Core's state. It loads the sections a route needs from the core_ tables,
 // hands them to the fleet logic in the shape that logic has always used, and on commit writes only
@@ -45,12 +46,18 @@ const LISTS: Record<string, { group: string[], order: string }> = {
   core_recoveries: { group: [], order: "id" },
   core_job_events: { group: ["project_id", "task_id"], order: "event_key" },
 }
-/** Columns the store keeps itself. A commit never overwrites them. */
-const KEPT: Record<string, string[]> = {
-  core_jobs: ["created_at", "updated_at", "finished_at"], core_schedules: ["lease_owner", "lease_until"],
+const answers = new Map<string, string>()
+const rule = (op: string, table: string) => {
+  const name = op + " " + table
+  if (!answers.has(name)) answers.set(name, ask(op, table))
+  return answers.get(name)!
 }
-/** Single-use grants have no revision. Redeeming one deletes its row, and only one request may do that. */
-const ONCE = ["core_oidc_grants"]
+/** The columns the store keeps itself, which a commit never overwrites. The storeKept rule names them. */
+const kept = (table: string) => rule("storeKept", table).split(" ").filter(Boolean)
+/** Whether deleting a row spends it, so the delete must remove exactly one. The storeOnce rule decides. */
+const once = (table: string) => rule("storeOnce", table) === "once"
+/** How often a read starts again when a split value changed under it. */
+const READS = 3
 /** D1 takes at most 100 bound values in a statement, so a longer insert is sent as several. */
 const VALUES = 100
 
@@ -117,8 +124,9 @@ async function shape(name: string): Promise<Shape> {
       build: ([users, leases, audit], state) => {
         const trust: Record<string, any> = {}
         for (const row of users) trust["u:" + row.user_id] = parse(row.data)
-        for (const row of leases) (trust["u:" + row.user_id].leases ??= []).push(parse(row.data))
-        for (const row of audit) (trust["u:" + row.user_id].audit ??= []).push(parse(row.data))
+        // A row whose record is gone belongs to nothing and is left out.
+        for (const row of leases) if (trust["u:" + row.user_id]) (trust["u:" + row.user_id].leases ??= []).push(parse(row.data))
+        for (const row of audit) if (trust["u:" + row.user_id]) (trust["u:" + row.user_id].audit ??= []).push(parse(row.data))
         if (users.length) state.doc.trust = trust
       },
     }
@@ -141,7 +149,8 @@ async function shape(name: string): Promise<Shape> {
       build: ([jobs, events, , projects], state) => {
         const queues: Record<string, Record<string, any>> = Object.fromEntries(projects.map(row => [row.id, {}]))
         for (const row of jobs) (queues[row.project_id] ??= {})[row.task_id] = parse(row.data)
-        for (const row of events) (queues[row.project_id][row.task_id].events ??= []).push(parse(row.data))
+        // An event whose job is gone belongs to nothing and is left out.
+        for (const row of events) if (queues[row.project_id]?.[row.task_id]) (queues[row.project_id][row.task_id].events ??= []).push(parse(row.data))
         state.doc.queues = queues
       },
     }
@@ -226,7 +235,17 @@ export class Unit {
 
   /** Load `sections` in one read. A section with nothing stored reads as empty, not as missing. */
   static async open(store: Store, sections: Iterable<string>, tools: Tools) {
-    const unit = new Unit(store, tools), names = [...new Set(sections)], shapes = await Promise.all(names.map(shape))
+    const names = [...new Set(sections)], shapes = await Promise.all(names.map(shape))
+    // A split value is read after the row that points to it. If that row changed in between, the read starts again.
+    for (let attempt = 1; ; attempt++) {
+      const unit = await Unit.load(store, names, shapes, tools)
+      if (unit) return unit
+      if (attempt >= READS) throw new Conflict("revision")
+    }
+  }
+
+  private static async load(store: Store, names: string[], shapes: Shape[], tools: Tools) {
+    const unit = new Unit(store, tools)
     const reads = shapes.flatMap(item => item.reads), locks = [...new Set(tools.locks ?? [])]
     const found = reads.length + locks.length ? await store.atomic([
       ...reads.map(read => ({
@@ -240,26 +259,33 @@ export class Unit {
     locks.forEach((name, index) => unit.locks.set(name, Number(found[reads.length + index].rows[0]?.revision ?? -1)))
 
     // A value that was split into parts is read whole before anything is rebuilt. The stored row keeps its pointer.
-    const state: Loaded = { doc: {}, credentials: new Map() }, split: { row: Found, column: string, kept?: Map<string, Found> }[] = []
+    const state: Loaded = { doc: {}, credentials: new Map() }
+    const split: { table: string, row: Found, column: string, pointer: string, held?: Map<string, Found> }[] = []
     let next = 0
     const rows = shapes.map((item, index) => {
-      const kept = new Map<string, Found>()
-      unit.stored.set(names[index], kept)
+      const held = new Map<string, Found>()
+      unit.stored.set(names[index], held)
       return item.reads.map(read => found[next++].rows.map(row => {
-        if (!read.extra) kept.set(keyOf(read.table, row), { ...row })
+        if (!read.extra) held.set(keyOf(read.table, row), { ...row })
         for (const column of SPLIT) if (typeof row[column] === "string" && row[column].startsWith(CHUNKS))
-          split.push({ row, column, kept: read.extra ? undefined : kept })
+          split.push({ table: read.table, row, column, pointer: row[column], held: read.extra ? undefined : held })
         return row
       }))
     })
-    const parts = split.length ? await store.atomic(split.map(({ row, column }) =>
-      ({ sql: "SELECT * FROM core_object_chunks WHERE object_hash=? ORDER BY part", params: [row[column].split(":")[1]] }))) : []
-    split.forEach(({ row, column, kept }, index) => {
-      const pieces = parts[index].rows
-      if (pieces.length !== Number(row[column].split(":")[2])) throw new Error("a stored value is missing parts")
-      for (const piece of pieces) kept?.set(keyOf("core_object_chunks", piece), piece)
+    // The parts, and then each pointing row once more. A change to a part moves its row's revision in the same write.
+    const parts = split.length ? await store.atomic([
+      ...split.map(({ pointer }) => ({ sql: "SELECT * FROM core_object_chunks WHERE object_hash=? ORDER BY part", params: [pointer.split(":")[1]] })),
+      ...split.map(({ table, row }) => {
+        const key = where(table, row)
+        return { sql: "SELECT * FROM " + table + " WHERE " + key.sql, params: key.params }
+      }),
+    ]) : []
+    for (const [index, { row, column, pointer, held }] of split.entries()) {
+      const pieces = parts[index].rows, [now] = parts[split.length + index].rows
+      if (!now || now[column] !== pointer || !same(now.revision, row.revision) || pieces.length !== Number(pointer.split(":")[2])) return null
+      for (const piece of pieces) held?.set(keyOf("core_object_chunks", piece), piece)
       row[column] = pieces.map(piece => piece.data).join("")
-    })
+    }
     shapes.forEach((item, index) => item.build(rows[index], state))
 
     // File-server secrets are stored encrypted and used in the clear.
@@ -334,29 +360,34 @@ export class Unit {
     }
 
     const now = Date.now(), deletes: Statement[] = [], updates: Statement[] = [], inserts: { table: string, row: Found }[] = []
-    let fresh = 0
     for (const [section, before] of this.stored) {
       const after = wanted.get(section)!, unchanged = new Set<Row>(), touched = new Set<Row>()
+      // A row that gains or changes something of its own answers for it: its job, its trust record, the row that points to its parts.
+      const touch = (item: Row) => { for (let parent = item.parent; parent; parent = parent.parent) touched.add(parent) }
+      // A new job goes behind every job already queued, also one that another request queued a moment ago.
+      let place = now
+      for (const [id, saved] of before) if (id.startsWith("core_jobs\0")) place = Math.max(place, Number(saved.created_at) + 1)
       for (const [id, item] of after) {
         const { table, row } = item
         if (LISTS[table]) continue
-        const saved = before.get(id), columns = Object.keys(row).filter(column => !KEYS[table].includes(column) && !KEPT[table]?.includes(column))
+        const saved = before.get(id), columns = Object.keys(row).filter(column => !KEYS[table].includes(column) && !kept(table).includes(column))
         if (saved && columns.every(column => same(saved[column], row[column]))) { unchanged.add(item); continue }
-        if (item.parent) touched.add(item.parent)
+        touch(item)
         if (!saved) {
-          // The time of a new job, and its place in the queue behind every earlier one.
-          inserts.push({ table, row: table === "core_jobs" ? { ...row, created_at: now + fresh++, updated_at: now, finished_at: null } : row })
+          inserts.push({ table, row: table === "core_jobs" ? { ...row, created_at: place++, updated_at: now, finished_at: null } : row })
           continue
         }
         const key = where(table, row), revised = "revision" in saved
-        const extra = (KEPT[table]?.includes("updated_at") ? ",updated_at=" + now : "") + (revised ? ",revision=revision+1" : "")
+        const extra = (kept(table).includes("updated_at") ? ",updated_at=" + now : "") + (revised ? ",revision=revision+1" : "")
         updates.push({
           sql: "UPDATE " + table + " SET " + columns.map(column => column + "=?").join(",") + extra + " WHERE " + key.sql + (revised ? " AND revision=?" : ""),
           params: [...columns.map(column => row[column]), ...key.params, ...(revised ? [Number(saved.revision)] : [])],
           requireChanges: revised ? 1 : undefined,
         })
       }
-      // The parts of a split value have no revision of their own. A change to one moves its row's revision on.
+      this.lists(before, after, deletes, inserts, touch)
+      // Parts, events and the like have no revision of their own. A change to one moves the revision of the row
+      // it belongs to, so it fails if that row was changed or deleted in the meantime.
       for (const parent of touched) {
         const saved = before.get(keyOf(parent.table, parent.row))
         if (!saved || !unchanged.has(parent) || !("revision" in saved)) continue
@@ -373,10 +404,9 @@ export class Unit {
         deletes.push({
           sql: "DELETE FROM " + table + " WHERE " + key.sql + (revised ? " AND revision=?" : ""),
           params: [...key.params, ...(revised ? [Number(saved.revision)] : [])],
-          requireChanges: revised || ONCE.includes(table) ? 1 : undefined,
+          requireChanges: revised || once(table) ? 1 : undefined,
         })
       }
-      this.lists(before, after, deletes, inserts)
     }
 
     const statements = [...deletes, ...updates, ...this.inserted(inserts)]
@@ -388,16 +418,18 @@ export class Unit {
   }
 
   /** Lists keep what they share with what is stored: rows no longer at the front go, and new rows are added at the end. */
-  private lists(before: Map<string, Found>, after: Map<string, Row>, deletes: Statement[], inserts: { table: string, row: Found }[]) {
+  private lists(before: Map<string, Found>, after: Map<string, Row>, deletes: Statement[], inserts: { table: string, row: Found }[],
+    touch: (item: Row) => void) {
     for (const [table, { group, order }] of Object.entries(LISTS)) {
       const label = (row: Found) => group.map(column => row[column]).join("\0")
-      const old = new Map<string, Found[]>(), next = new Map<string, Found[]>()
+      const old = new Map<string, Found[]>(), next = new Map<string, Row[]>()
       for (const [id, row] of before) if (id.startsWith(table + "\0")) old.set(label(row), [...old.get(label(row)) ?? [], row])
-      for (const { table: name, row } of after.values()) if (name === table) next.set(label(row), [...next.get(label(row)) ?? [], row])
+      for (const item of after.values()) if (item.table === table) next.set(label(item.row), [...next.get(label(item.row)) ?? [], item])
       for (const name of new Set([...old.keys(), ...next.keys()])) {
-        const saved = old.get(name) ?? [], rows = next.get(name) ?? []
+        const saved = old.get(name) ?? [], items = next.get(name) ?? [], rows = items.map(item => item.row)
         let drop = 0
         while (drop < saved.length && !(saved.length - drop <= rows.length && saved.slice(drop).every((row, index) => same(row.data, rows[index].data)))) drop++
+        if (rows.length > saved.length - drop) touch(items[0])
         if (drop) deletes.push({
           sql: "DELETE FROM " + table + " WHERE " + [...group.map(column => column + "=?"), order + "<=?"].join(" AND "),
           params: [...group.map(column => saved[0][column] as SqlValue), saved[drop - 1][order]],

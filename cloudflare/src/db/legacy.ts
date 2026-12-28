@@ -32,7 +32,8 @@ export type Legacy = {
 /**
  * One row to write. `section` names the piece of state it came from, such as "doc:nodes" or
  * "cred:owner". `sealed` marks a value encrypted with a fresh nonce, which never compares equal.
- * `parent` on a part of a split value is the position of the row that points to it.
+ * `parent` is the row another row belongs to: the row that points to a part of a split value, the
+ * job of an event or a dependency, the trust record of a lease or an audit entry.
  */
 export type Row = { table: string, row: Record<string, SqlValue>, section: string, sealed?: boolean, parent?: Row }
 
@@ -126,7 +127,11 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
   let section = "base"
   /** The keys of stored objects that hold a checkpoint, which is text. */
   const checkpoints = new Set<string>()
-  const add = (table: string, row: Record<string, SqlValue>) => { rows.push({ table, row, section }) }
+  const add = (table: string, row: Record<string, SqlValue>, parent?: Row) => {
+    const item: Row = { table, row, section, parent }
+    rows.push(item)
+    return item
+  }
   const route = (kind: string, key: string) => {
     const home = homeOf(kind + " " + key)
     if (!home) throw new LegacyUnknown(kind, key)
@@ -224,11 +229,11 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
         for (const [id, saved] of entries(value)) {
           if (!record(saved)) { unsound("trust", "doc", "trust/" + id); continue }
           const user_id = id.slice(2), { leases, audit: events } = saved
-          add("core_trust", { user_id, data: J({ ...saved, leases: moved(leases), audit: moved(events) }) })
+          const mine = add("core_trust", { user_id, data: J({ ...saved, leases: moved(leases), audit: moved(events) }) })
           for (const lease of list(leases)) add("core_trust_leases", {
             id: text(lease?.id), user_id, digest: text(lease?.digest), expires_at: ms(lease?.expires_at), revoked: flag(lease?.revoked), data: J(lease),
-          })
-          for (const event of list(events)) add("core_audit", { id: ++audit, user_id, kind: "trust", created_at: at(event?.at) ?? 0, data: J(event) })
+          }, mine)
+          for (const event of list(events)) add("core_audit", { id: ++audit, user_id, kind: "trust", created_at: at(event?.at) ?? 0, data: J(event) }, mine)
         }
         break
       case "schedules":
@@ -273,7 +278,7 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
     if (!record(job)) { unsound("job", "doc", "queues/" + project_id + "/" + task_id); continue }
     const events = Array.isArray(job.events) ? job.events : undefined
     const body = events ? { ...job, events: moved(events) } : job
-    add("core_jobs", {
+    const mine = add("core_jobs", {
       project_id, task_id, tenant_id: tenant, owner_user_id: owner(job), status: text(job.status), node_id: opt(job.node_id),
       lease_id: opt(job.lease_id), lease_expires_at: ms(job.lease_expires_at),
       // The fleet kept no times for a job. Its place in the queue keeps the order, ahead of every new job.
@@ -281,10 +286,10 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
     })
     // The list stays in `data`. These rows only index it.
     for (const needs of new Set(list(job.depends_on).filter(item => typeof item === "string")))
-      add("core_job_dependencies", { project_id, task_id, depends_on: needs })
+      add("core_job_dependencies", { project_id, task_id, depends_on: needs }, mine)
     events?.forEach((event, index) => add("core_job_events", {
       project_id, task_id, lease_id: opt(job.lease_id), event_key: String(index).padStart(EVENT_KEY, "0"), created_at: 0, data: J(event),
-    }))
+    }, mine))
   }
 
   // Workspaces and where each one lives. A home can outlast its workspace, and an old document

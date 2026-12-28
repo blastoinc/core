@@ -65,15 +65,18 @@ export function mysqlStore(binding: MySQLBinding): Store {
       // A failed write may have applied its earlier statements. The transaction can then only be
       // rolled back, even if the caller catches the error and carries on.
       let failed: { error: unknown } | undefined
-      const atomic = async (statements: Statement[]) => {
+      const watched = async <T>(work: Promise<T>) => {
         try {
-          return await each(statements)
+          return await work
         } catch (error) {
           failed ??= { error }
           throw error
         }
       }
-      const value = await fn({ ...store, atomic, transaction: undefined })
+      const value = await fn({
+        ...store, transaction: undefined, atomic: statements => watched(each(statements)),
+        run: (sql, params) => watched(send(sql, params)), query: async (sql, params) => (await watched(send(sql, params))).rows,
+      })
       if (failed) throw failed.error
       await send("COMMIT")
       return value
