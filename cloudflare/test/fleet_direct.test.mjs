@@ -1,0 +1,90 @@
+// The fleet logic itself, running on one request's state from the direct store instead of the
+// Durable Object's SQLite. It reads whole tables, so on MySQL it runs on its own.
+import assert from "node:assert/strict"
+import test from "node:test"
+import { backends, start } from "./fixtures/direct.mjs"
+import { source, TABLES } from "./fixtures/legacy_source.mjs"
+
+for (const [backend, skip] of backends) test("the fleet logic on request-scoped state, " + backend, { skip }, async t => {
+  const { ok, call } = await start(t, backend), input = source()
+  for (const table of [...TABLES, "core_locks"]) await ok("run", ["DELETE FROM " + table])
+  await ok("legacyWrite", { source: input })
+  const rows = (sql, params = []) => ok("query", [sql, params])
+  const fleet = (sections, ...calls) => ok("fleet", { sections, calls })
+  const node = async id => JSON.parse((await rows("SELECT data FROM core_nodes WHERE id=?", [id]))[0].data)
+
+  await t.test("it reads what the tables hold", async () => {
+    const { results: [projects, owner, files], statements } = await fleet(["doc:projects", "doc:nodes", "doc:file_secrets", "cred:owner"],
+      ["projects"], ["get", "owner"], ["fileAccess"])
+    assert.deepEqual(projects, input.doc.projects)
+    assert.deepEqual(owner, input.credentials.owner)
+    assert.deepEqual(files, { nodes: input.doc.nodes, secrets: { n3: "file-token" } })
+    // Reading writes nothing.
+    assert.equal(statements, 0)
+  })
+
+  await t.test("it names the state it was not given", async () => {
+    for (const [sections, method, section] of [
+      [[], ["projects"], "doc:projects"], [["doc:projects"], ["ensureProject", "fresh"], "doc:queues"],
+      [[], ["get", "owner"], "cred:owner"], [[], ["expireContextPreviews"], "under:memory_import_preview"],
+      [[], ["loadConnections"], "under:connectors"],
+    ]) {
+      const answer = await call("fleet", { sections, calls: [method] })
+      assert.deepEqual([answer.status, answer.error, answer.section], [400, "not_loaded", section], method[0])
+    }
+    // Nothing was written by a request that stopped there.
+    assert.equal((await rows("SELECT COUNT(*) AS n FROM core_projects WHERE id='fresh'"))[0].n, 0)
+  })
+
+  await t.test("it writes only what it changed", async () => {
+    const other = (await rows("SELECT revision FROM core_nodes WHERE id='n2'"))[0].revision
+    assert.equal((await fleet(["doc:nodes"], ["saveFileNodes", { n1: { retry_at: 5 } }])).statements, 1)
+    assert.deepEqual(await node("n1"), { ...input.doc.nodes.n1, retry_at: 5 })
+    assert.equal((await rows("SELECT revision FROM core_nodes WHERE id='n2'"))[0].revision, other)
+    // The same change again is no change.
+    assert.equal((await fleet(["doc:nodes"], ["saveFileNodes", { n1: { retry_at: 5 } }])).statements, 0)
+    assert.equal((await fleet(["doc:projects", "doc:queues"], ["ensureProject", "fresh"])).statements, 1)
+    assert.equal((await rows("SELECT COUNT(*) AS n FROM core_projects WHERE id='fresh'"))[0].n, 1)
+    assert.equal((await fleet(["doc:projects", "doc:queues"], ["ensureProject", "fresh"])).statements, 0)
+  })
+
+  await t.test("a lease that ran out is released", async () => {
+    const before = (await rows("SELECT status, lease_id FROM core_jobs WHERE project_id='default' AND task_id='t1'"))[0]
+    assert.deepEqual([before.status, before.lease_id], ["running", "l1"])
+    await fleet(["doc:nodes", "doc:queues", "doc:recoveries", "doc:reservations", "doc:trust", "doc:schedules"], ["expireStaleLeases"])
+    const [after] = await rows("SELECT status, lease_id, lease_expires_at, data FROM core_jobs WHERE project_id='default' AND task_id='t1'")
+    assert.deepEqual([after.status, after.lease_id, after.lease_expires_at], ["waiting", null, null])
+    // The job itself says which lease it lost, as it does on the Durable Object.
+    assert.deepEqual(JSON.parse(after.data).lost_lease, { lease_id: "l1", node_id: "n1", at: 1700000100 })
+    // The job that was not running is untouched.
+    assert.equal((await rows("SELECT status FROM core_jobs WHERE project_id='default' AND task_id='t2'"))[0].status, "waiting")
+  })
+
+  await t.test("previews that ran out are removed", async () => {
+    const preview = (id, expires_at) => ["memory_import_preview:" + id, { expires_at, facts: [id] }]
+    const put = Object.fromEntries([preview("old", "2020-01-01T00:00:00.000Z"), preview("soon", "2999-01-01T00:00:00.000Z"), preview("later", "2999-06-01T00:00:00.000Z")])
+    await ok("unitWrite", { sections: Object.keys(put).map(key => "cred:" + key), put })
+    const stored = async () => (await rows("SELECT original_key FROM core_context WHERE original_key LIKE 'memory_import_preview:%' ORDER BY original_key")).map(row => row.original_key)
+    assert.ok((await stored()).includes("memory_import_preview:old"))
+    const { results: [next] } = await fleet(["under:memory_import_preview"], ["expireContextPreviews"])
+    assert.ok(!(await stored()).includes("memory_import_preview:old"))
+    assert.ok((await stored()).includes("memory_import_preview:soon") && (await stored()).includes("memory_import_preview:later"))
+    // A key that does not exist yet can be saved under a prefix that was loaded.
+    assert.equal((await fleet(["under:memory_import_preview"], ["put", "memory_import_preview:new", { expires_at: "2999-02-01T00:00:00.000Z" }])).statements, 1)
+    assert.ok((await stored()).includes("memory_import_preview:new"))
+    // The answer is when the next one runs out.
+    assert.ok(next > Date.now() && next <= Date.parse("2999-01-01T00:00:00.000Z"), String(next))
+  })
+
+  await t.test("of two requests that change the same node, one loses", async () => {
+    const mine = { sections: ["doc:nodes"], calls: [["saveFileNodes", { n1: { retry_at: 7 } }]] }
+    const answer = await call("fleet", { ...mine, between: { sections: ["doc:nodes"], calls: [["saveFileNodes", { n1: { retry_at: 9 } }]] } })
+    assert.deepEqual([answer.status, answer.error, answer.fault], [409, "conflict", "revision"])
+    assert.equal((await node("n1")).retry_at, 9)
+  })
+
+  await t.test("changes made together that fail leave nothing behind", async () => {
+    const undone = await ok("unitAtomic", { sections: ["doc:paused", "cred:preferred_language"], put: { preferred_language: "en" }, set: [[["paused"], true]] })
+    assert.deepEqual(undone, { threw: true, doc: { paused: false }, credentials: { preferred_language: "es" }, statements: 0 })
+  })
+})

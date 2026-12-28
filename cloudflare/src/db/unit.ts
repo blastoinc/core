@@ -169,6 +169,14 @@ async function shape(name: string): Promise<Shape> {
     } }
     default: throw unknown()
   }
+  // Every saved value whose key is `id` or starts with `id` and a colon, such as all AI keys.
+  if (kind === "under") {
+    const mine = (table: string) => one(table, "original_key=? OR substr(original_key,1,?)=?", [id, id.length + 1, id + ":"])
+    return { reads: [mine("core_secrets"), mine("core_context")], build: ([secrets, context], state) => {
+      for (const row of secrets) state.credentials.set(row.original_key, parse(row.value))
+      for (const row of context) state.credentials.set(row.original_key, parse(row.data))
+    } }
+  }
   if (kind !== "cred") throw unknown()
   const [home, ...args] = homeOf("cred " + id).split(" ")
   switch (home) {
@@ -223,6 +231,8 @@ async function shape(name: string): Promise<Shape> {
 export class Unit {
   /** The rows of each loaded section as they are stored, by table and key. */
   private stored = new Map<string, Map<string, Found>>()
+  /** Loaded with `under:`. Every key below one of these counts as loaded, also one that does not exist yet. */
+  private prefixes = new Set<string>()
   private current = "{}"
   private credentials = new Map<string, unknown>()
   /** Stored file-server secrets by what they hold, so an unchanged one is not encrypted again. */
@@ -263,9 +273,12 @@ export class Unit {
     const split: { table: string, row: Found, column: string, pointer: string, held?: Map<string, Found> }[] = []
     let next = 0
     const rows = shapes.map((item, index) => {
-      const held = new Map<string, Found>()
-      unit.stored.set(names[index], held)
+      const under = names[index].startsWith("under:"), whole = new Map<string, Found>()
+      if (under) unit.prefixes.add(names[index].slice(6))
+      else unit.stored.set(names[index], whole)
       return item.reads.map(read => found[next++].rows.map(row => {
+        // Under a prefix each key is a section of its own, as it is when loaded alone.
+        const held = under ? unit.section("cred:" + row.original_key) : whole
         if (!read.extra) held.set(keyOf(read.table, row), { ...row })
         for (const column of SPLIT) if (typeof row[column] === "string" && row[column].startsWith(CHUNKS))
           split.push({ table: read.table, row, column, pointer: row[column], held: read.extra ? undefined : held })
@@ -301,7 +314,40 @@ export class Unit {
     return unit
   }
 
-  has(section: string) { return this.stored.has(section) }
+  has(section: string) { return this.stored.has(section) || (section.startsWith("under:") && this.prefixes.has(section.slice(6))) }
+
+  private section(name: string) {
+    let held = this.stored.get(name)
+    if (!held) this.stored.set(name, held = new Map())
+    return held
+  }
+
+  /** Whether a credentials key was loaded, alone or under a prefix. */
+  private holds(id: string) {
+    if (this.stored.has("cred:" + id)) return true
+    for (const name of this.prefixes) if (id === name || id.startsWith(name + ":")) return !!this.section("cred:" + id)
+    return false
+  }
+
+  /** The saved values whose key starts with `name` and a colon, in key order. `own` adds the key `name` itself. */
+  list(name: string, own = false) {
+    if (![...this.prefixes].some(loaded => loaded === name || name.startsWith(loaded + ":"))) throw new NotLoaded("under:" + name)
+    return [...this.credentials].filter(([id, value]) => value !== null && value !== undefined && (id.startsWith(name + ":") || own && id === name))
+      .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([id, value]) => ({ id, value: structuredClone(value) }))
+  }
+
+  /** Make changes that are kept together or not at all. If `change` throws, the state is as it was before. */
+  atomic<T>(change: () => T): T {
+    const doc = this.current, changed = this.changed, credentials = new Map(this.credentials)
+    try {
+      return change()
+    } catch (error) {
+      this.current = doc
+      this.changed = changed
+      this.credentials = credentials
+      throw error
+    }
+  }
 
   /** The loaded fields of the fleet document, as JSON. */
   get doc() { return this.current }
@@ -325,12 +371,12 @@ export class Unit {
 
   /** A credentials value, or null when nothing is saved under the key. */
   get(id: string): any {
-    if (!this.stored.has("cred:" + id)) throw new NotLoaded("cred:" + id)
+    if (!this.holds(id)) throw new NotLoaded("cred:" + id)
     const value = this.credentials.get(id)
     return value === undefined || value === null ? null : structuredClone(value)
   }
   put(id: string, value: unknown) {
-    if (!this.stored.has("cred:" + id)) throw new NotLoaded("cred:" + id)
+    if (!this.holds(id)) throw new NotLoaded("cred:" + id)
     this.credentials.set(id, value === undefined ? null : structuredClone(value))
     this.changed = true
   }

@@ -1,3 +1,5 @@
+import type { Unit } from "./db/unit"
+
 /**
  * Where the fleet logic keeps its state. Today that is the Durable Object's SQLite. Once Core
  * serves from the selected database, each request gets a state of its own, loaded from the tables.
@@ -23,6 +25,12 @@ export interface FleetState {
   atomic<T>(change: () => T): T
   /** Let no other request start until this has finished. */
   alone<T>(work: () => Promise<T>): Promise<T>
+  /**
+   * Only for a state that holds part of the document: wrap it so that a field that was not loaded
+   * is refused, not read as empty. Such a state is already in its current shape, so the fleet
+   * logic skips what it does to bring an old document up to date.
+   */
+  partial?<T extends Record<string, any>>(doc: T): T
 }
 
 /** The parts of a long text for one row each. Both halves of a character stay together. */
@@ -65,5 +73,37 @@ export function durableState(sql: SqlStorage, ctx: () => DurableObjectState): Fl
     },
     atomic: change => ctx().storage.transactionSync(change),
     alone: work => ctx().blockConcurrencyWhile(work),
+  }
+}
+
+/**
+ * One request's state, loaded from the tables of the selected database. Nothing is written until
+ * the request commits its unit, and then all of it or none.
+ */
+export function unitState(unit: Unit): FleetState {
+  return {
+    exists: () => true,
+    create() {},
+    document: () => unit.doc,
+    replace(text) { unit.doc = text },
+    get: id => unit.get(id),
+    put(id, value) { unit.put(id, value) },
+    remove(ids) { for (const id of ids) unit.delete(id) },
+    list: (name, own) => unit.list(name, own).map(({ id, value }) => ({ id, data: JSON.stringify(value) })),
+    expire(name, now) {
+      // Times are ISO text, which sorts by time.
+      let next: string | undefined
+      for (const { id, value } of unit.list(name)) {
+        const expiry = (value as { expires_at?: unknown })?.expires_at
+        if (typeof expiry !== "string") continue
+        if (expiry <= now) unit.delete(id)
+        else if (next === undefined || expiry < next) next = expiry
+      }
+      return Date.parse(String(next))
+    },
+    atomic: change => unit.atomic(change),
+    // Requests do not wait for each other here. The commit decides which of two that clash is kept.
+    alone: work => work(),
+    partial: doc => unit.guarded(doc),
   }
 }

@@ -510,7 +510,8 @@ export class Fleet {
       this.state.create()
       this.ready = true
     }
-    for (const { id } of this.state.list("ai_key:intake")) this.clearKey(id)
+    // Old intake keys are cleared as part of bringing an old installation up to date.
+    if (!this.state.partial) for (const { id } of this.state.list("ai_key:intake")) this.clearKey(id)
   }
 
   // Volatile node liveness and live job output stay in memory; SQLite is updated at most once a minute.
@@ -1129,6 +1130,7 @@ export class Fleet {
 
   private read() {
     const before = !this.ready ? "" : this.state.document()
+    if (this.state.partial) return { before, s: this.state.partial(JSON.parse(before)) as Data }
     const s: Data = before
       ? JSON.parse(before)
       : { nodes: {}, jobs: {}, tokens: {}, config: structuredClone(defaults), config_version: 1, paused: false }

@@ -8,6 +8,8 @@ import {
   Conflict, StorageUnavailable, type SqlValue, type Statement, type Store, type StoreEnv,
 } from "./store"
 import { NotLoaded, Unit, type Tools } from "./unit"
+import { Fleet } from "../fleet"
+import { unitState } from "../fleet_state"
 
 type Row = Record<string, SqlValue>
 // A statement as the tests write it: plain SQL, or one of the portable builders.
@@ -32,7 +34,52 @@ const tools = (extra: Partial<Tools> = {}): Tools => ({ tenant: "acme", seal, op
 const credentials = (unit: Unit, sections: string[]) =>
   Object.fromEntries(sections.filter(name => name.startsWith("cred:")).map(name => [name.slice(5), unit.get(name.slice(5))]))
 
+// Arguments and answers of the fleet logic that JSON cannot carry.
+const revive = (value: any) => value && typeof value === "object" && Array.isArray(value.$map) ? new Map(value.$map) : value
+const plain = async (value: any) => value instanceof Response ? { status: value.status, body: await value.json() }
+  : value instanceof Map ? { $map: [...value] } : value ?? null
+
 const operations: Record<string, (store: Store, input: any) => Promise<unknown>> = {
+  // Changes made together that then fail: none of them may be left in the unit.
+  async unitAtomic(store, { sections, put = {}, set = [] }) {
+    const unit = await Unit.open(store, sections, tools())
+    let threw = false
+    try {
+      unit.atomic(() => {
+        for (const [key, value] of Object.entries(put)) unit.put(key, value)
+        const doc = JSON.parse(unit.doc)
+        for (const [[field, ...path], value] of set as [string[], unknown][]) {
+          let at = doc
+          for (const name of [field, ...path].slice(0, -1)) at = at[name]
+          at[[field, ...path].at(-1)!] = value
+        }
+        unit.doc = JSON.stringify(doc)
+        throw new Error("stop")
+      })
+    } catch {
+      threw = true
+    }
+    return { threw, doc: JSON.parse(unit.doc), credentials: credentials(unit, sections), statements: await unit.commit() }
+  },
+
+  // The real fleet logic on one request's state. Each call names a method and its arguments. A call
+  // that throws is answered with its message, and the request still commits what the others changed.
+  async fleet(store, { sections, initial, env = {}, calls, between }) {
+    const unit = await Unit.open(store, sections, tools({ initial }))
+    const fleet: any = new Fleet(undefined as never, env, undefined as never, unitState(unit))
+    const results = []
+    for (const [method, ...args] of calls) {
+      try {
+        results.push(await plain(await fleet[method](...args.map(revive))))
+      } catch (error) {
+        if (error instanceof NotLoaded) throw error
+        results.push({ threw: String((error as Error)?.message ?? error) })
+      }
+    }
+    if (between) await operations.fleet(store, between)
+    return { results, statements: await unit.commit() }
+  },
+
   // One request's state: the loaded fields of the fleet document and the loaded credentials.
   // `between` is another request that commits after the rows are read and before their split values are.
   async unitRead(store, { sections, initial, between }) {

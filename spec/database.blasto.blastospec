@@ -88,11 +88,11 @@
       ]
     },
     "tests": ["cloudflare/test/direct_store.test.mjs", "cloudflare/test/direct_concurrency.test.mjs",
-      "cloudflare/test/migrate_direct.test.mjs", "cloudflare/test/unit_direct.test.mjs", "cloudflare/test/cutover.test.mjs"
+      "cloudflare/test/migrate_direct.test.mjs", "cloudflare/test/unit_direct.test.mjs", "cloudflare/test/fleet_direct.test.mjs", "cloudflare/test/cutover.test.mjs"
     ],
     "unit": {
       "module": "cloudflare/src/db/unit.ts",
-      "status": "Built and tested on both databases. Routes do not use it yet: they still run in the Durable Object.",
+      "status": "Built and tested on both databases. The fleet logic runs on it through cloudflare/src/fleet_state.ts, and its first methods are tested there. Routes do not use it yet: they still run in the Durable Object.",
       "rule": "One request loads the sections of state it needs in one read, in the shape the fleet logic has always used, and commits the rows that changed in one atomic write. The section names and the row for every record come from the same mapping as the move, so the two cannot drift apart.",
       "rows": [
         "A row is updated or deleted only at the revision it was read at. A new row that another request also created is a duplicate key. Either way the whole commit fails as a conflict and nothing is written.",
@@ -104,7 +104,10 @@
         "A new job takes the current time and a place behind every job the request read, also one queued a moment earlier. The times the store keeps for a job and the lease of a schedule are never overwritten by a commit. The storeKept rule names those columns.",
         "A file server secret that did not change keeps its stored ciphertext.",
         "A request can name rows in core_locks. Its commit moves each one on, so requests that hold the same name take turns even when they change different rows.",
-        "Using state that was not loaded is refused with the name of its section. It never reads as empty."
+        "Using state that was not loaded is refused with the name of its section. It never reads as empty.",
+          "A section named under: and a prefix loads every saved value whose key is that prefix or starts with it and a colon, such as all AI keys. A key below it that does not exist yet can be saved.",
+          "The fleet logic reaches its state only through the FleetState interface. The Durable Object's SQLite is one implementation and a request's unit is the other, so the same rules run on both. Changes the fleet logic makes together are kept together: if one fails, the unit is as it was before.",
+          "State in the database is already in its current shape. The fixes the fleet logic applies to an old document on every read run once, in the move, and not on a unit."
       ],
       "limits": "A section is a whole table or one key. Loading a single project, job or user comes with the routes that need it. A commit is one atomic write, so on D1 it holds at most 100 statements, and a larger one is refused before anything is sent."
     },
