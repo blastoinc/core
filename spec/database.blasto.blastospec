@@ -84,7 +84,7 @@
       "module": "cloudflare/blasto/storage.blasto",
       "operations": ["storeBackend", "storeFault", "storeRetry", "storeAdmit",
         "storeParts",
-        "storeHome", "storeUpsert", "storeFits", "storeNames", "storeSound", "cutoverGate", "storeKept", "storeOnce", "storeBatch", "storeValues", "cutoverFrom", "storeWiden", "storeOutside", "storeServes", "storeRoute", "cutoverMark"
+        "storeHome", "storeUpsert", "storeFits", "storeNames", "storeSound", "cutoverGate", "storeKept", "storeOnce", "storeBatch", "storeValues", "cutoverFrom", "storeWiden", "storeOutside", "storeServes", "storeRoute", "cutoverMark", "outboxTake", "outboxLease"
       ]
     },
     "tests": ["cloudflare/test/direct_store.test.mjs", "cloudflare/test/direct_concurrency.test.mjs",
@@ -159,8 +159,8 @@
     },
     "serving": {
       "summary": "Which store answers a request. One Worker release holds both ways, and a variable and the mark of a passed check choose between them.",
-      "status": "Built and tested on both databases for the first routes: issuing a worker token, registering a worker, a worker's heartbeat, submitting tasks and reading one job without waiting. Every other route answers 503 in this mode until it has moved. Queues, schedules, live updates and the hourly work are not built yet.",
-      "modules": ["cloudflare/src/db/serve.ts", "cloudflare/src/db/direct.ts", "cloudflare/src/background.ts"],
+      "status": "Built and tested on both databases for the first routes: issuing a worker token, registering a worker, a worker's heartbeat, a worker claiming and completing a job, submitting tasks and reading one job without waiting. Every other route answers 503 in this mode until it has moved, including the one a worker reads its secrets from. The outbox is worked by the request and by the cron trigger. Queue consumers, schedules, live updates and the hourly work are not built yet.",
+      "modules": ["cloudflare/src/db/serve.ts", "cloudflare/src/db/direct.ts", "cloudflare/src/db/outbox.ts", "cloudflare/src/background.ts"],
       "variable": "BLASTO_SERVE_FROM: unset or durable_object serves from the Durable Object, database serves from the selected database. Any other value answers 503.",
       "rules": [
         "The storeServes rule decides. The database is served only when BLASTO_SERVE_FROM is database, the mark of a passed check is in core_meta and, while a Durable Object is bound, that object is still frozen by the freeze the mark names. Otherwise every request answers 503 with {\"error\":\"storage_unavailable\"} and Retry-After. Core never falls back to the Durable Object by itself.",
@@ -170,7 +170,10 @@
         "The license and the machine it is bound to are kept in core_licenses. The machine a worker registers on is written in the same atomic write as its registration, so a registration that fails leaves it as it was. A change that others should see adds one to the project's row in core_changes after the commit.",
         "The license is checked once for a request. Running the request again, because it needed more state or lost a race, uses that verdict and does not ask Blasto Admin again.",
         "The text an agent is writing is kept in core_job_live. A worker's heartbeat replaces it for the jobs that worker runs, and a heartbeat without text removes it. A reader of the job gets it only for the job's current lease.",
-        "The Worker has a cron trigger for every minute. While the Durable Object serves, the trigger does nothing and the object's alarm keeps doing the timed work. When the database serves, the trigger gives back the jobs of workers that stopped reporting, removes context previews that ran out and removes text in core_job_live whose lease is gone. When the database may not be served, it does nothing.",
+        "Work that follows a change and reaches outside Core is queued in core_outbox in the same atomic write as the change: the email that tells an owner a task is done, and the renewal of a user's OAuth tokens after a worker took their task. A request that is run again or fails queues nothing. One renewal waits for a user at a time.",
+        "The outboxTake rule decides what happens to a row and outboxLease how long its taker has: 60 seconds. A taker changes the row only as it was read, so of several one does the work. Work that is done is deleted. Work that fails is taken again after its lease, and after five tries the row is marked dead and kept. An email is sent at least once: it can be sent again when Core stops between sending it and deleting its row.",
+        "A renewal reads the accounts, asks the providers without holding a write open, and then saves the answer only for accounts whose refresh token is still the one it read.",
+        "The Worker has a cron trigger for every minute. While the Durable Object serves, the trigger does nothing and the object's alarm keeps doing the timed work. When the database serves, the trigger gives back the jobs of workers that stopped reporting, removes context previews that ran out, removes text in core_job_live whose lease is gone and does the outbox work that is due. When the database may not be served, it does nothing.",
         "A deployment without a Durable Object binding and without BLASTO_SERVE_FROM set to database answers 503."
       ]
     }

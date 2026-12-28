@@ -54,7 +54,7 @@ test("every fleet method that waits on another service is one the database refus
     else if (current) methods.get(current).body += line + "\n"
   }
   // These wait only on encryption, hashing and Core's own state.
-  const inside = ["encrypt", "loadConnections", "keySettings", "prepareWorkersAI", "saveConnections", "schedule"]
+  const inside = ["encrypt", "loadConnections", "keySettings", "prepareWorkersAI", "saveConnections", "oauthRenewed", "schedule"]
   const outside = name => api.holds("storeOutside", name)
   const waiting = [...methods].filter(([, method]) => method.waits).map(([name]) => name)
   assert.ok(waiting.length >= 17, String(waiting))

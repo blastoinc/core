@@ -215,8 +215,8 @@ export function storeServes(value: string): string {
 
 /// Which of Core's routes the database answers yet. They move to the database in groups, and one
 /// that has not moved is refused with 503, never sent to the Durable Object. The first group is
-/// the start of a job's life, and the answer names the route: "token" for a new worker token,
-/// "register" and "heartbeat" for a worker, "submit" for a new task and "job" for reading a job.
+/// the life of a job, and the answer names the route: "token" for a new worker token, "register",
+/// "heartbeat", "claim" and "complete" for a worker, "submit" for a new task and "job" for reading a job.
 /// `/waits` says the caller asked to wait for the job to change, which has not moved. The steps
 /// of the move itself stay with the Durable Object and answer "move". Everything else, and
 /// missing facts, answer "later".
@@ -237,7 +237,30 @@ export function storeRoute(value: string): string {
     if (group === "tasks") { return parts.length === 4 && name === "submit" ? "submit" : "later"; }
     if (group !== "nodes") { return "later"; }
     if (parts.length === 4) { return name === "tokens" ? "token" : name === "register" ? "register" : "later"; }
-    return parts.length === 5 && (parts[4] ?? "") === "heartbeat" ? "heartbeat" : "later";
+    if (parts.length !== 5) { return "later"; }
+    const step = parts[4] ?? "";
+    return step === "heartbeat" || step === "claim" || step === "complete" ? step : "later";
+}
+
+/// What happens to a row of the outbox: work that follows a change and reaches outside Core, such
+/// as an email. `/status` is the row's status, `/attempts` how often it was tried, `/due` whether
+/// its time has come and `/leased` whether someone who took it may still be at work. A row that
+/// is waiting and free is taken ("take") up to five times. After that it is "dead" and kept for
+/// a person to look at. A row that is not due or still leased answers "wait", and anything else,
+/// with missing facts, "skip".
+export function outboxTake(value: string): string {
+    const m = parsed(value);
+    if (text(m, "/status") !== "pending" || !isWhole(m, "/attempts") || !isFlag(m, "/due") || !isFlag(m, "/leased")) { return "skip"; }
+    const attempts = whole(m, "/attempts", 0 - 1);
+    if (attempts < 0) { return "skip"; }
+    if (!yes(m, "/due") || yes(m, "/leased")) { return "wait"; }
+    return attempts >= 5 ? "dead" : "take";
+}
+
+/// How long, in seconds, whoever took a row of the outbox has before another may take it. The
+/// topics Core knows are "email" and "oauth". An unknown topic has no time, so it is never taken.
+export function outboxLease(topic: string): string {
+    return topic === "email" || topic === "oauth" ? "60" : "";
 }
 
 /// Whether a finished check of the move lets the database be marked as holding Core's data. Every

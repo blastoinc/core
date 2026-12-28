@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, cutoverMark } from "./storage.blasto";
+import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, cutoverMark, outboxTake, outboxLease } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -889,11 +889,34 @@ test(storeServes("{\"\":\"o5\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/nodes/tokens\",\"/waits\":\"f\"}") === "token");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/nodes/register\",\"/waits\":\"f\"}") === "register");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s23:/api/nodes/n1/heartbeat\",\"/waits\":\"f\"}") === "heartbeat");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/nodes/n1/claim\",\"/waits\":\"f\"}") === "claim");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/nodes/n1/complete\",\"/waits\":\"f\"}") === "complete");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/nodes/n1/claim\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/n1/revoke\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/nodes/n1/claim/x\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s18:/api/nodes/secrets\",\"/waits\":\"f\"}") === "later");
+test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i0\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
+test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i4\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
+test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i5\",\"/due\":\"t\",\"/leased\":\"f\"}") === "dead");
+test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i9\",\"/due\":\"t\",\"/leased\":\"f\"}") === "dead");
+test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i0\",\"/due\":\"f\",\"/leased\":\"f\"}") === "wait");
+test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i0\",\"/due\":\"t\",\"/leased\":\"t\"}") === "wait");
+test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i5\",\"/due\":\"t\",\"/leased\":\"t\"}") === "wait");
+test(outboxTake("{\"\":\"o4\",\"/status\":\"s4:dead\",\"/attempts\":\"i0\",\"/due\":\"t\",\"/leased\":\"f\"}") === "skip");
+test(outboxTake("{\"\":\"o4\",\"/status\":\"s0:\",\"/attempts\":\"i0\",\"/due\":\"t\",\"/leased\":\"f\"}") === "skip");
+test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i-1\",\"/due\":\"t\",\"/leased\":\"f\"}") === "skip");
+test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"s1:3\",\"/due\":\"t\",\"/leased\":\"f\"}") === "skip");
+test(outboxTake("{\"\":\"o3\",\"/status\":\"s7:pending\",\"/attempts\":\"i0\",\"/due\":\"t\"}") === "skip");
+test(outboxTake("{\"\":\"o3\",\"/status\":\"s7:pending\",\"/attempts\":\"i0\",\"/leased\":\"f\"}") === "skip");
+test(outboxTake("{\"\":\"o3\",\"/attempts\":\"i0\",\"/due\":\"t\",\"/leased\":\"f\"}") === "skip");
+test(outboxLease("email") === "60");
+test(outboxLease("oauth") === "60");
+test(outboxLease("") === "");
+test(outboxLease("Email") === "");
+test(outboxLease("telemetry") === "");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/tasks/submit\",\"/waits\":\"f\"}") === "submit");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"f\"}") === "job");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"t\"}") === "later");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/nodes/n1/claim\",\"/waits\":\"f\"}") === "later");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/nodes/n1/complete\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s25:/api/nodes/n1/heartbeat/x\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/nodes//heartbeat\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/container\",\"/waits\":\"f\"}") === "later");
@@ -2425,6 +2448,8 @@ function main(op: string, value: string): void {
     if (op === "storeOutside") { console.log(storeOutside(value)); }
     if (op === "storeServes") { console.log(storeServes(value)); }
     if (op === "storeRoute") { console.log(storeRoute(value)); }
+    if (op === "outboxTake") { console.log(outboxTake(value)); }
+    if (op === "outboxLease") { console.log(outboxLease(value)); }
     if (op === "cutoverMark") { console.log(cutoverMark(value)); }
     if (op === "cutoverFrom") { console.log(cutoverFrom(value)); }
     if (op === "turnstileMode") { console.log(turnstileMode(value)); }

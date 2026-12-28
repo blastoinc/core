@@ -1,6 +1,7 @@
 // A Worker that exposes the direct store to the contract tests in test/direct_*.test.mjs. It opens
 // one store per request and closes it afterwards, the way the service does. Nothing imports it, so it
 // is never part of a deployed bundle.
+import { drain, queued } from "./outbox"
 import { ask, decide } from "../blasto-policy"
 import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown } from "./legacy"
 import {
@@ -84,6 +85,25 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
     }, kind)
     return { status: response?.status ?? 0, body: response ? await response.json() : null, tries }
   },
+
+  // Work for the outbox, queued as a request queues it beside its change, and the pass that does it.
+  async outboxQueue(store, { effect, key }) {
+    const { id, statement } = queued(store.dialect, effect, key)
+    await store.atomic([statement])
+    return id
+  },
+  outboxDrain: (_, { ids }, env) => drain(env as Env, ids),
+  // A saved OAuth account as a provider's callback leaves it, or a change to its grant, and what is saved now.
+  oauthSave: (_, { user = "owner", provider, grant }, env) => withFleet(env as Env, [], async fleet => {
+    const vault = fleet.connections("", user)
+    const id = vault.accounts.find(account => account.provider === provider)?.id ?? vault.save({ provider, token: grant.access_token }, undefined, true).id
+    const account = vault.accounts.find(account => account.id === id)!
+    account.oauth = grant
+    account.env[Object.keys(account.env)[0]] = grant.access_token
+    await (fleet as unknown as { saveConnections(vault: unknown): Promise<void> }).saveConnections(vault)
+  }),
+  oauthSaved: (_, { user = "owner" }, env) => withFleet(env as Env, [], fleet =>
+    fleet.connections("", user).accounts.map(account => ({ provider: account.provider, env: account.env, oauth: account.oauth }))),
 
   // The saved provider accounts that a request's fleet logic knows.
   async accounts(_, { current = "owner" }, env) {

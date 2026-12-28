@@ -768,9 +768,24 @@ export class Fleet {
   }
 
   private async renewOAuth(origin: string, current: string) {
-    const vault = this.connections("", current)
-    const before = new Map(vault.accounts.map(a => [a.id, a.oauth?.refresh_token]))
-    if (!(await vault.refresh(this.env, origin, this.githubApp()))) return
+    const due = this.oauthDue(current)
+    if (await due.refresh(origin)) await this.oauthRenewed(due, current)
+  }
+
+  /**
+   * The first half of a renewal: the accounts of `current` as they are saved now, and the call to
+   * the providers. `refresh` reads and saves no state, so it may run after this instance is gone.
+   */
+  oauthDue(current: string) {
+    const vault = this.connections("", current), app = this.githubApp(), env = this.env
+    return {
+      vault, before: new Map(vault.accounts.map(a => [a.id, a.oauth?.refresh_token])),
+      refresh: (origin: string) => vault.refresh(env, origin, app),
+    }
+  }
+
+  /** The second half: save what the providers answered, for the accounts that did not change in the meantime. */
+  async oauthRenewed({ vault, before }: Pick<ReturnType<Fleet["oauthDue"]>, "vault" | "before">, current: string) {
     // Reload after the network calls so concurrent vault edits survive.
     const latest = this.connections("", current)
     for (const account of latest.accounts) {
