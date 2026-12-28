@@ -134,9 +134,9 @@ jobs:
         run: |
           npm ci
           node --test test/database.test.mjs
-      - name: Verify file and telemetry rows on D1 and MySQL
+      - name: Verify files, checkpoints and telemetry on D1 and MySQL
         working-directory: cloudflare
-        run: node --test --test-concurrency=1 test/local_objects_direct.test.mjs test/telemetry_direct.test.mjs
+        run: node --test --test-concurrency=1 test/checkpoint_access_direct.test.mjs test/local_objects_direct.test.mjs test/telemetry_direct.test.mjs
       - name: Run the direct store contract on D1 and MySQL
         working-directory: cloudflare
         run: node --test test/direct_store.test.mjs test/direct_concurrency.test.mjs test/migrate_direct.test.mjs
