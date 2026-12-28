@@ -41,6 +41,8 @@ import type { GitHubRepoConnection, GitHubRepoHooks } from "../github_repos"
 
 type Refusal = { error?: StorageUnavailable }
 const jobWaits = new DirectJobWaits(poll => Number(decide("dashboardTiming", { route: "job", poll })))
+const CONNECTION_LIST_SECTIONS = ["cred:owner", "cred:users", "cred:user_preferences", "cred:preferred_language",
+  "cred:mfa_sessions", "cred:mfa_policy", "cred:gh_app"]
 type OAuthReceipt<Pending> = { key: string; pending: Pending }
 type DeferredRequest = {
   effects: ReturnType<typeof requestEffects>
@@ -165,8 +167,11 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     const ticket = crypto.randomUUID()
     const signIn = holds("storeAuthRuntime", kind)
     const connectorSettings = kind === "connector-local"
+    // The list reads the same caller and GitHub settings on a cold Worker. Load them in one pass.
+    const connectionList = connectorSettings && request.method === "GET" && path === "/api/connections"
+    const stateKind = connectionList ? "route:connections-list" : "route:" + kind
     const modelCalls = kind === "ai-app" || kind === "ai-worker" ? databaseModelCalls(store, env, request.signal) : undefined
-    const run = () => workOn(store, env, "route:" + kind, async (fleet, unit) => {
+    const run = () => workOn(store, env, stateKind, async (fleet, unit) => {
       refusal.error = undefined
       github.refresh = undefined
       const projects = new Set<string>(), staged = new Map<string, unknown>(), waiting: string[] = []
@@ -401,7 +406,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       subscription = subscribed
       last = fleet
       return answer
-    }, { intake: kind === "telemetry" || kind === "intake" }, signIn ? ["sso"] : [], !signIn)
+    }, { intake: kind === "telemetry" || kind === "intake" }, signIn ? ["sso"] : [], !signIn, connectionList ? CONNECTION_LIST_SECTIONS : [])
     const attempt = async () => {
       const answer = await run()
       if (!(answer instanceof Response)) {
