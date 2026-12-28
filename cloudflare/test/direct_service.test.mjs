@@ -140,9 +140,14 @@ async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings,
   const sender = async name => {
     const send = await request(name)
     return async (path, { method = "GET", body, token = "admin-token", headers = {} } = {}) => {
-      const response = await send(path, { method, body: body && JSON.stringify(body),
-        signal: httpDispatch ? AbortSignal.timeout(30_000) : undefined,
-        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", ...headers } })
+      const signal = httpDispatch ? AbortSignal.timeout(30_000) : undefined
+      // Use an independent loopback connection for each routed request.
+      const response = await send(path, { method, body: body && JSON.stringify(body), signal,
+        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json",
+          ...(httpDispatch && { Connection: "close" }), ...headers } }).catch(error => {
+        if (signal?.aborted) throw new Error(method + " " + path.split("?")[0] + " timed out", { cause: error })
+        throw error
+      })
       return { status: response.status, retry: response.headers.get("Retry-After"), body: await response.json().catch(() => null) }
     }
   }
@@ -885,7 +890,7 @@ for (const [backend, skip] of backends) test("connector settings use the selecte
     assert.equal(custom.custom[0].account_label, "Updated REST")
     assert.doesNotMatch(JSON.stringify(custom), /custom-settings-token/)
     assert.deepEqual(await ok(late, "/api/connectors/custom", { headers: bob }), emptyCustom)
-    await ok(late, path, writes("DELETE"))
+    await ok(late, path, { method: "DELETE" })
     assert.deepEqual(await ok(database, "/api/connectors/custom"), emptyCustom)
 
     const snapshot = await ok(database, "/api/connectors/apple/device-bridge", writes("POST", { snapshot: { events: [] } }))
