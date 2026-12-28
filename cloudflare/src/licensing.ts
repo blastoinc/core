@@ -111,7 +111,11 @@ const filled = (value: unknown) => typeof value === "string" && !!value.trim()
 export class Licensing {
   private pending = Promise.resolve()
   private periodic?: Promise<State>
-  constructor(private env: Env, private storage: DurableObjectStorage) {}
+  /**
+   * `once` is for an instance that lives for one request: the first periodic check is its verdict
+   * for the rest of that request, so running the request again does not ask Blasto Admin again.
+   */
+  constructor(private env: Env, private storage: DurableObjectStorage, private once = false) {}
 
   private get url() {
     return (this.env.ADMIN_PUBLIC_URL || this.env.BLASTO_ADMIN_URL || "https://admin.blasto.dev").replace(/\/+$/, "")
@@ -136,7 +140,7 @@ export class Licensing {
     // Requests that arrive during a check-in share it. In a queue, each would wait for its own Admin timeout.
     if (!this.periodic) {
       const check = this.pending.then(() => this.check(this.url, undefined, true))
-      const done = () => { if (this.periodic === check) this.periodic = undefined }
+      const done = () => { if (!this.once && this.periodic === check) this.periodic = undefined }
       this.periodic = check
       this.pending = check.then(done, done)
     }

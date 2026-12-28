@@ -102,6 +102,8 @@ test("Worker router protects administrative mail operations and permits public r
   const state = Object.assign(Object.create(ForemanState.prototype), {
     env: { CORE_API_TOKEN: "test-admin", ...licenseEnv }, ctx: { storage: licenseStorage() }, fleet, initialize() {},
     access: { identify: (digest, bearer) => bearer ? { user: { id: "owner" }, kind: "service" } : null, authorize() {} },
+    // Core is not frozen and these are not migration calls.
+    cutover: { inFlight: 0, answer: async () => null, held: () => null },
   })
   const call = (path, method, token) => state.fetch(new Request("https://core.example.org/api/" + path, {
     method, headers: token ? { Authorization: "Bearer " + token } : {},
