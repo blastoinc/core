@@ -1,7 +1,8 @@
 import { equal, hash, type Owner, type Session } from "../auth"
+import { decide } from "../blasto-policy"
 import { introspectIndexed, type Client, type IntrospectionReads, type VerificationKey } from "../idp"
 import type { Env } from "../index"
-import { OWNER_ID, fillOwnerApps, ownerUser, type User } from "../rbac"
+import { CORE_ROLES, OWNER_ID, fillOwnerApps, ownerUser, type User } from "../rbac"
 import { CHUNKS } from "./legacy"
 import { Conflict, marks, retrying, StorageUnavailable, type SqlValue, type Store } from "./store"
 
@@ -77,8 +78,14 @@ function identityReads(store: Store): IntrospectionReads {
       if (!session) return null
       const saved = record<{ user?: User }>(row.user_data)?.user
       const owner = record<Owner>(row.owner_data)
-      const user = session.user_id === OWNER_ID ? owner && ownerUser(owner, saved)
-        : Number(row.user_active) === 1 && saved?.active ? (saved.core_role === "owner" ? fillOwnerApps(saved) : saved) : null
+      const role = saved?.core_role
+      const source = decide("indexedIntrospectionUser", {
+        canonical_owner: session.user_id === OWNER_ID, owner_present: !!owner,
+        indexed_active: Number(row.user_active), saved_active: !!saved?.active,
+        core_role: typeof role === "string" && Object.hasOwn(CORE_ROLES, role) ? role : "",
+      })
+      const user = source === "canonical-owner" ? owner && ownerUser(owner, saved)
+        : source === "fill-owner-apps" ? saved && fillOwnerApps(saved) : source === "saved" ? saved : null
       if (!user) return null
       return { session, user, owner, policy: record(row.mfa_policy),
         theme: record<{ theme_preference?: string }>(row.preferences)?.theme_preference ?? undefined }

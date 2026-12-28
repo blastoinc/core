@@ -35,6 +35,16 @@ export function idpManages(path: string): boolean {
     return false;
 }
 
+/// Choose the live account for indexed introspection. The canonical owner has its own record.
+/// Another account must be enabled in both the index and the saved user. Only a Core owner receives app defaults.
+export function indexedIntrospectionUser(value: string): string {
+    const m = parsed(value);
+    if (!isFlag(m, "/canonical_owner")) { return ""; }
+    if (yes(m, "/canonical_owner")) { return yes(m, "/owner_present") ? "canonical-owner" : ""; }
+    if (whole(m, "/indexed_active", 0) !== 1 || !yes(m, "/saved_active")) { return ""; }
+    return text(m, "/core_role") === "owner" ? "fill-owner-apps" : "saved";
+}
+
 export function loopbackPort(uri: string, host: string): boolean {
     const start = "http://" + host + ":";
     if (!uri.startsWith(start) || !uri.endsWith("/auth/callback")) { return false; }
