@@ -173,7 +173,7 @@ for (const [backend, skip] of backends) test("GitHub pulls preserve job metadata
   const post = (body, token) => ({ method: "POST", body, token })
   const api = async (send, path, input, status = 200) => {
     const answer = await send(path, input)
-    assert.equal(answer.status, status, path)
+    assert.equal(answer.status, status, JSON.stringify({ path, body: answer.body, providerCalls: requests.length }))
     return answer.body
   }
   await api(object, "/api/projects/default", { method: "PUT", body: { repos: [repo] } })
@@ -753,6 +753,7 @@ for (const [backend, skip] of backends) test("Hub dispatch commits approval and 
   try {
     await Promise.race([refreshEntered.promise, first.then(answer => { throw Error(JSON.stringify(answer)) })])
     await expect(late, base + "refresh", refresh, 409)
+    await expect(late, "/api/connectors/accounts/" + account.id, { method: "PATCH", body: { account_label: "Renamed fixture" } })
   } finally {
     releaseRefresh.resolve()
   }
@@ -760,6 +761,7 @@ for (const [backend, skip] of backends) test("Hub dispatch commits approval and 
   assert.equal(updated.status, 200)
   assert.doesNotMatch(JSON.stringify(updated.body), /hub-access|hub-refresh/)
   assert.deepEqual(refreshes, ["hub-refresh-1"])
+  assert.equal((await expect(late, "/api/connectors/accounts")).accounts.at(0).account_label, "Renamed fixture")
 
   const messages = await expect(late, "/api/connectors/mail/messages?account_id=" + account.id)
   assert.deepEqual(messages.items.map(message => message.id), ["letter"])
@@ -786,7 +788,7 @@ for (const [backend, skip] of backends) test("shared connector grants recheck th
   const post = (body = {}, token) => ({ method: "POST", body, token })
   async function expect(send, path, request, status = 200) {
     const answer = await send(path, request)
-    assert.equal(answer.status, status, JSON.stringify([path, answer.body]))
+    assert.equal(answer.status, status, JSON.stringify({ path, body: answer.body, providerCalls: sent.length, historyBeforeDispatch }))
     return answer.body
   }
   const recipient = "connector-recipient"

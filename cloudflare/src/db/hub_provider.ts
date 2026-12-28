@@ -45,17 +45,17 @@ export async function withHubProvider<T>(env: Env, target: HubProviderTarget, wo
       pulse = pulse.then(extend).catch(() => { lost = true })
       await pulse
       if (lost) throw new Conflict("revision")
-      let expected = target.version
+      let expected = target
       const keep = async (credentials?: Record<string, unknown>) => {
         if (lost) throw new Conflict("revision")
-        const version = await withFleet(env, [], async (fleet, unit) => {
-          const version = await new Hub(fleet, env, target.user).keepProviderAccount({ ...target, version: expected }, credentials)
+        const saved = await withFleet(env, [], async (fleet, unit) => {
+          const version = await new Hub(fleet, env, target.user).keepProviderAccount(expected, credentials)
           unit.beside([{ sql: "UPDATE core_auth_flows SET revision=revision+1 WHERE kind=? AND id=? AND data=? AND expires_at>?",
             params: [...key, Date.now()], requireChanges: 1 }, ...githubRepoOwnerInvalidation(target.user)])
           return version
         }, "hub:provider-save")
-        if (version) expected = version
-        remember(version)
+        if (saved) expected = saved
+        remember(saved?.version)
       }
       return await work({ save: keep, remove: () => keep() })
     } finally {

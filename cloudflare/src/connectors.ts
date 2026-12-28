@@ -43,6 +43,7 @@ export interface HubProviderTarget {
   kind: "accounts" | "custom" | "saved"
   id: string
   version: string
+  credentialVersion: string
 }
 
 export interface HubProviderWrites {
@@ -708,17 +709,25 @@ export class Hub {
 
   async keepProviderAccount(target: HubProviderTarget, credentials?: Data) {
     if (target.kind === "saved") throw new RequestEffectChanged()
-    if (await this.providerVersion(target) !== target.version) throw new RequestEffectChanged()
+    await this.load()
     const records = this.db[target.kind]
-    if (credentials) records[target.id].credentials = credentials
+    const account = records[target.id]
+    if (!account || await this.credentialVersion(account) !== target.credentialVersion) throw new RequestEffectChanged()
+    if (credentials) account.credentials = credentials
     else delete records[target.id]
     await this.save()
-    return credentials ? hash(JSON.stringify(records[target.id])) : undefined
+    return credentials ? this.providerTarget(account, target.kind) : undefined
+  }
+
+  private credentialVersion({ account_label, updated_at, ...credential }: Account) {
+    // A label edit can reorder fields while an OAuth provider rotates a single-use refresh token.
+    return hash(JSON.stringify(credential, (_, value) => value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value))
   }
 
   private async providerTarget(a: Account, kind: HubProviderTarget["kind"] = a.type ? "custom" : "accounts"): Promise<HubProviderTarget> {
     return { user: this.current, kind, id: a.id,
-      version: await hash(JSON.stringify(a)) }
+      version: await hash(JSON.stringify(a)), credentialVersion: await this.credentialVersion(a) }
   }
 
   private async dispatchProvider<T>(a: Account, evidence: unknown, work: (writes: HubProviderWrites) => Promise<T>,
