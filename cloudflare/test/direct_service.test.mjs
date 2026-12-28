@@ -263,6 +263,92 @@ for (const [backend, skip] of backends) test("remote session frames survive acro
   assert.equal((await sql("SELECT session_id FROM core_remote_frames WHERE session_id=?", [id])).length, 0)
 })
 
+for (const [backend, skip] of backends) test("database 1Password writes and fills use reauthorized provider effects on " + backend, { skip }, async t => {
+  const connector = "/api/connectors/1password", workspace = "password-a", worker = "desktop-agent"
+  const connect = "https://connect.fixture.test", adapter = "https://adapter.fixture.test"
+  const connectToken = "fixture-connect-token", serviceToken = "fixture-service-token", password = "fixture-password"
+  let vaultChecks = 0, resolves = 0, change
+  const outbound = async request => {
+    const url = new URL(request.url)
+    if (![connect, adapter].includes(url.origin)) return
+    assert.equal(request.headers.get("Authorization"), "Bearer " + (url.origin === connect ? connectToken : serviceToken))
+    if (url.pathname === "/v1/vaults") {
+      vaultChecks++
+      return Response.json([{ id: "v", name: "Fixture" }])
+    }
+    assert.equal(url.pathname, "/v1/vaults/v/items/i")
+    resolves++
+    if (change) {
+      const apply = change
+      change = undefined
+      await apply()
+    }
+    return Response.json({ id: "i", title: "Fixture", urls: ["https://app.fixture.test"], username: "fixture", password })
+  }
+  const { object, database, late, run, sql } = await pair(t, backend, {
+    ttl: "120", outbound, extraBindings: { ONEPASSWORD_ADAPTER_URL: adapter,
+      BLASTO_MASTER_KEY: "local-remote-state-key", BLASTO_WORKER_KEY: "local-remote-worker-key" },
+  })
+  for (const table of [...TABLES, "core_remote_frames", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const create = await object("/api/remote-sessions", { method: "POST",
+    body: { workspace, worker, url: "https://app.fixture.test" } })
+  assert.equal(create.status, 200, JSON.stringify(create.body))
+  assert.equal((await run("--skip-backup")).code, 0)
+  const session = "/api/remote-sessions/" + create.body.session.id
+  const path = (base, name = workspace) => base + "?workspace=" + name
+  const configure = (body, token) => database(path(connector + "/configure"), { method: "POST", body, token })
+  const control = body => late(path(session), { method: "PATCH", body })
+  const remove = () => late(path(connector), { method: "DELETE" })
+  const fill = (name = workspace) => database(path(session + "/fill-credential", name), { method: "POST",
+    body: { provider: "1password", vault_id: "v", item_id: "i", fields: ["password"] } })
+  const pending = () => database(path(session + "/pending"), { method: "POST", body: { worker } })
+  const connectConfig = { mode: "connect", connect_url: connect, connect_token: connectToken }
+
+  const denied = await configure(connectConfig, "no-owner-bearer")
+  assert.equal(denied.status, 401, JSON.stringify(denied.body))
+  assert.equal(vaultChecks, 0)
+  const confirmed = await configure(connectConfig)
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body))
+  assert.equal(confirmed.body.configured, true)
+  assert.equal(confirmed.body.vault_count, 1)
+  assert.equal(vaultChecks, 1)
+  assert.equal((await fill("password-b")).status, 404)
+  assert.equal(resolves, 0)
+
+  const fetched = await fill()
+  assert.equal(fetched.status, 200, JSON.stringify(fetched.body))
+  assert.deepEqual(fetched.body, { ok: true, masked: true })
+  const sealedWorkspace = await sql("SELECT value FROM core_secrets WHERE kind='remote'")
+  assert.equal(sealedWorkspace.length, 1)
+  assert.equal(JSON.stringify(sealedWorkspace).includes(connectToken), false)
+  assert.equal(JSON.stringify(sealedWorkspace).includes(password), false)
+  const [command] = (await pending()).body.commands
+  assert.equal(command.masked, true)
+  assert.ok(command.sealed)
+  assert.equal(resolves, 1)
+  assert.equal("values" in command, false)
+
+  change = async () => {
+    assert.equal((await control({ url: "https://other.fixture.test" })).status, 200)
+  }
+  assert.equal((await fill()).status, 409)
+  assert.deepEqual((await pending()).body.commands, [])
+  assert.equal((await control({ url: "https://app.fixture.test" })).status, 200)
+
+  const service = await configure({ mode: "service_account", service_account_token: serviceToken })
+  assert.equal(service.status, 200, JSON.stringify(service.body))
+  assert.equal(vaultChecks, 2)
+  change = async () => assert.equal((await remove()).status, 200)
+  assert.equal((await fill()).status, 409)
+  assert.deepEqual((await pending()).body.commands, [])
+  assert.equal(resolves, 3)
+  assert.equal((await fill()).status, 400)
+  assert.equal(resolves, 3)
+  const secrets = await sql("SELECT value FROM core_secrets WHERE kind='remote'")
+  const exposed = JSON.stringify([confirmed.body, fetched.body, service.body, command, secrets])
+  for (const secret of [connectToken, serviceToken, password]) assert.equal(exposed.includes(secret), false)
+})
+
 for (const [backend, skip] of backends) test("workspace execution commits before dispatch on " + backend, { skip }, async t => {
   let query, calls = 0
   const workspaceExecutor = async request => {

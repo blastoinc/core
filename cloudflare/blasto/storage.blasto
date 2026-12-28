@@ -253,6 +253,8 @@ export function storeRoute(value: string): string {
         const rollout = rolloutRouteFields(method + " " + path.stripPrefix("/api/updates/"));
         if ((rollout.get("route") ?? "") !== "") { return "worker-updates"; }
     }
+    if ((method === "POST" && path === "/api/connectors/1password/configure") ||
+        (method === "DELETE" && path === "/api/connectors/1password")) { return "remote"; }
     if (group === "remote-sessions") {
         if (parts.length === 3 && (method === "GET" || method === "POST")) { return "remote"; }
         if (!alnum(name, "_.-")) { return "later"; }

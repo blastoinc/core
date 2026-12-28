@@ -1263,6 +1263,10 @@ test(secretItem("{\"\":\"o4\",\"/kind\":\"s4:note\",\"/label\":\"s1:x\",\"/domai
 test(secretItem("{\"\":\"o4\",\"/kind\":\"s4:note\",\"/label\":\"s1:x\",\"/domains\":\"a0\",\"/urls\":\"z\"}") === false);
 test(secretItem("{\"\":\"o4\",\"/kind\":\"s4:note\",\"/label\":\"s129:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"/domains\":\"a0\",\"/urls\":\"a0\"}") === true);
 test(onePasswordRoute("GET items") === true);
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s35:/api/connectors/1password/configure\",\"/waits\":\"f\"}") === "remote");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s6:DELETE\",\"/path\":\"s25:/api/connectors/1password\",\"/waits\":\"f\"}") === "remote");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s41:/api/connectors/1password/configure/extra\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s6:DELETE\",\"/path\":\"s32:/api/connectors/1password/vaults\",\"/waits\":\"f\"}") === "later");
 test(onePasswordRoute("POST items") === false);
 test(onePasswordRoute("DELETE 1password") === true);
 test(onePasswordRead("{\"\":\"o4\",\"/vault\":\"s0:\",\"/item\":\"s0:\",\"/mode\":\"s2:op\",\"/service_token\":\"f\"}") === true);

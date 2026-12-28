@@ -1,10 +1,12 @@
 import type { Fleet } from "./fleet"
 import type { Env } from "./index"
+import { hash } from "./auth"
 import { allows, ask, decide } from "./blasto-policy"
 import { check, host, matches, seal, unseal, totp, vault, type Data } from "./secrets_vault"
 import { Connector } from "./onepassword"
 import { bridge } from "./webauthn_bridge"
 import { StorageUnavailable } from "./db/store"
+import type { requestEffects } from "./db/request_effects"
 
 export interface RemoteFrames {
   read(id: string, now: number): Promise<Data | undefined>
@@ -64,6 +66,7 @@ export class Remote {
     private env: Env,
     private storeId: string,
     private frameRows?: RemoteFrames,
+    private effect?: ReturnType<typeof requestEffects>["run"],
   ) {}
   async handle(url: URL, method: string, b: Data, current = "owner") {
     const path = url.pathname.slice(5),
@@ -86,14 +89,17 @@ export class Remote {
       if (method === "GET" && path === "secrets" && Object.keys(q).every((k) => k === "project"))
         r = { secrets: [...(r.secrets ?? []), ...this.fleet.connections("", current).list()] }
     } else if (path.startsWith("connectors")) {
-      const op = path.split("/").pop()!
-      r = await new Connector(op === "configure" ? b : state.config, this.env.ONEPASSWORD_ADAPTER_URL).handle(
+      const op = path.split("/").pop()!, adapter = this.env.ONEPASSWORD_ADAPTER_URL
+      const verify = op === "configure" ? (probe: () => Promise<number>) =>
+        this.outside("onepassword-configure", [context, state.config, b, adapter], probe) : undefined
+      r = await new Connector(op === "configure" ? b : state.config, adapter).handle(
         state,
         method,
         op,
         b,
         q,
         now,
+        verify,
       )
     } else
       r = await this.sessions(
@@ -117,6 +123,10 @@ export class Remote {
     }
     return Response.json({ ok: true, ...r }, { headers: { "Cache-Control": "no-store" } })
   }
+  private async outside<T>(step: string, inputs: unknown, perform: () => Promise<T>) {
+    return this.effect ? this.effect(step, await hash(JSON.stringify(inputs)), perform) : perform()
+  }
+
   private async sessions(
     state: Data,
     method: string,
@@ -251,9 +261,12 @@ export class Remote {
       if (s.controller === "paused") return fail(409)
       const { provider, item_id, vault_id, fields = ["username", "password"] } = b
       check(allows("remoteFill", { provider, kind: state.items[item_id]?.kind, fields }))
-      if (this.frameRows && provider === "1password") throw new StorageUnavailable("1Password lookup has not moved to the database")
-      const item =
-        provider === "1password" ? await connector.resolve(vault_id, item_id) : state.items[item_id]
+      const item = provider === "1password"
+        ? await this.outside("onepassword-fill",
+          [context, id, s.worker, s.controller, s.url, s.mode, s.window_id, s.active_window_id, s.updated_at,
+            state.config, this.env.ONEPASSWORD_ADAPTER_URL, vault_id, item_id, fields],
+          () => connector.resolve(vault_id, item_id))
+        : state.items[item_id]
       check(!s.url || !(item.domains?.length || item.urls?.length) || matches(item, s.url))
       const values = await Promise.all(fields.map((k: string) => (k === "totp" ? totp(item.totp_secret) : item[k])))
       check(values.every(Boolean))

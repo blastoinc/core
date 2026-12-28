@@ -139,7 +139,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
         propagateStorageErrors: true,
-        ...(kind === "remote" ? { remote: new Remote(fleet, env, remoteId, remoteFrames(store, unit)) } : {}),
+        ...(kind === "remote" ? { remote: new Remote(fleet, env, remoteId, remoteFrames(store, unit), effects!.run) } : {}),
         ...(["browser", "browser-stream"].includes(kind) ? { browser: new BrowserSessions(fleet) } : {}),
         ...(kind === "stack-update" ? { stack: new StackUpdates(fleet) } : {}),
         ...(kind === "update-read" ? { updater: new Updater(env, fleet, effects!.run) } : {}),
@@ -223,7 +223,7 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   if (down) return storageFailure(down)
   if (kind === "later" || kind === "move") return storageFailure(new StorageUnavailable(request.method + " " + url.pathname + " is not answered from the database yet"))
   try {
-    if (["update-read", "update-write", "component-write"].includes(kind)) {
+    if (["update-read", "update-write", "component-write", "remote"].includes(kind)) {
       const effects = requestEffects()
       return await effects.respond(() => respond(request.clone(), env, exec, kind, undefined, effects))
     }
