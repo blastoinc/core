@@ -88,16 +88,23 @@ for (const [backend, skip] of backends) test("verified frozen reverse projection
   await run("INSERT INTO core_job_dependencies (project_id,task_id,depends_on) VALUES ('default','archive-large','t1')")
   const objectHash = createHash("sha256").update("unowned checkpoint fixture").digest("hex")
   const unowned = `chunks:${objectHash}:2`
-  const rawParts = ['{\n  "record": ', '{ "old": true }\n}\n']
+  const rawParts = ['{\n  "record": ', '{ "object_key": "historic.json" }, "storage": { "objects": "local", "prefix": "legacy/" }\n}\n']
   await run("INSERT INTO core_object_chunks (object_hash,part,data) VALUES (?,0,?),(?,1,?)",
     [objectHash, rawParts[0], objectHash, rawParts[1]])
-  await run("INSERT INTO core_checkpoints (id,owner_user_id,scope_id,created_at,data) VALUES (?,?,?,?,?)",
-    ["history-only", "", "legacy", 1, unowned])
+  await run("INSERT INTO core_checkpoints (id,owner_user_id,scope_id,created_at,object_key,data) VALUES (?,?,?,?,?,?)",
+    ["history-only", "", "legacy", 1, "historic.json", unowned])
   await refusal({ freeze }, "has an unmapped record in core_checkpoints")
   await run("CREATE TABLE foreman_checkpoints (id VARCHAR(128) PRIMARY KEY, data TEXT NOT NULL)")
   const legacy = { id: "checkpoint-history", data: ' { "historic":  true } \n' }
   await run("INSERT INTO foreman_checkpoints (id,data) VALUES (?,?)", [legacy.id, legacy.data])
   await refusal({ freeze }, "has legacy checkpoint history without a restore mapping")
+
+  // Forward projection hashes checkpoint text as UTF-8, even when every character fits in one Latin-1 byte.
+  const name = "legacy/historic.json", contents = "café"
+  const localHash = createHash("sha256").update("object:" + name).digest("hex")
+  await run("INSERT INTO core_objects (object_key,backend,size_bytes,sha256,created_at) VALUES (?,'local',?,?,1)",
+    [name, Buffer.byteLength(contents), createHash("sha256").update(contents).digest("hex")])
+  await run("INSERT INTO core_object_chunks (object_hash,part,data) VALUES (?,0,?)", [localHash, contents])
 
   const frameId = "fixture-frame", frameHash = createHash("sha256").update("remote-frame:" + frameId).digest("hex")
   await run("INSERT INTO core_object_chunks (object_hash,part,data) VALUES (?,0,?)", [frameHash, '{"image":"fixture"}'])
@@ -114,6 +121,7 @@ for (const [backend, skip] of backends) test("verified frozen reverse projection
   assert.deepEqual(plan.sidecar.foreman_checkpoints, [legacy])
   assert.deepEqual(plan.sidecar.core_checkpoints.map(({ id, owner_user_id, data }) => ({ id, owner_user_id, data })),
     [{ id: "history-only", owner_user_id: "", data: unowned }])
+  assert.deepEqual(await ok("query", ["SELECT checkpoint_id FROM core_checkpoint_heads WHERE checkpoint_id=?", ["history-only"]]), [])
   assert.deepEqual(plan.sidecar.core_object_chunks.map(row => row.data), [...rawParts, '{"image":"fixture"}'])
   assert.deepEqual(plan.sidecar.core_remote_frames.map(row => row.session_id), [frameId])
   assert.deepEqual(plan.sidecar.core_rate_limits.map(row => row.count), [3])
@@ -128,5 +136,6 @@ for (const [backend, skip] of backends) test("verified frozen reverse projection
 
   await run("DELETE FROM foreman_checkpoints WHERE id='checkpoint-history'")
   await run("DELETE FROM core_checkpoints WHERE id='history-only'")
-  await run("DELETE FROM core_object_chunks WHERE object_hash IN (?,?)", [objectHash, frameHash])
+  await run("DELETE FROM core_objects WHERE object_key=?", [name])
+  await run("DELETE FROM core_object_chunks WHERE object_hash IN (?,?,?)", [objectHash, frameHash, localHash])
 })

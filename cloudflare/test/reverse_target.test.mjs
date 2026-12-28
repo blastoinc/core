@@ -5,7 +5,7 @@ import { alias } from "./fixtures/sql.mjs"
 import { Miniflare } from "./licensed.mjs"
 
 function local(t) {
-  const script = buildSync({ entryPoints: ["test/fixtures/reverse_target.ts"], alias, external: ["cloudflare:workers"],
+  const script = buildSync({ entryPoints: ["test-fixtures/reverse_target.ts"], alias, external: ["cloudflare:workers"],
     bundle: true, format: "esm", write: false }).outputFiles[0].text
   const mf = new Miniflare({ script, compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
     durableObjects: { TARGET: { className: "ReverseTargetFixture", useSQLite: true } }, d1Databases: ["DB"] })

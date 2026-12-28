@@ -34,6 +34,12 @@ export type Legacy = {
 export type LegacyCheckpoint = { id: string; source: string; storage: Config;
   record: { id: string; scope_id: string; saved_at: number; object_key?: string } }
 
+export function localCheckpointObjectKey(storage: Config | undefined, key: unknown) {
+  if (storage?.objects !== "local" || typeof key !== "string" || !key) return
+  const prefix = text(storage.prefix).replace(/\/$/, "")
+  return (prefix && prefix + "/") + key
+}
+
 /**
  * One row to write. `section` names the piece of state it came from, such as "doc:nodes" or
  * "cred:owner". `sealed` marks a value encrypted with a fresh nonce, which never compares equal.
@@ -137,11 +143,12 @@ function hex(digest: ArrayBuffer) {
  * `skipped`. Throws LegacyUnknown for a document field, credentials key, storage key or table
  * that has no home.
  */
-export async function legacyRows(source: Legacy, seal: (value: unknown) => Promise<unknown>, tables: string[] = []) {
+export async function legacyRows(source: Legacy, seal: (value: unknown) => Promise<unknown>, tables: string[] = [],
+    historicalTextObjects: Iterable<string> = []) {
   const rows: Row[] = [], skipped: string[] = [], doc = source.doc ?? {}, tenant = source.tenant || "owner"
   let section = "base"
   /** The keys of stored objects that hold a checkpoint, which is text. */
-  const checkpoints = new Set<string>()
+  const checkpoints = new Set(historicalTextObjects)
   const heads = new Set<string>()
   const add = (table: string, row: Record<string, SqlValue>, parent?: Row) => {
     const item: Row = { table, row, section, parent }
@@ -460,8 +467,8 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
   for (const { id, record, storage } of source.checkpointHistory ?? []) {
     if (!heads.has(id)) add("core_checkpoints", { id, owner_user_id: "", scope_id: record.scope_id,
       created_at: ms(record.saved_at) ?? 0, object_key: opt(record.object_key), data: J({ id, record, storage }) })
-    const prefix = text(storage.prefix).replace(/\/$/, "")
-    if (record.object_key && storage.objects === "local") checkpoints.add((prefix && prefix + "/") + record.object_key)
+    const key = localCheckpointObjectKey(storage, record.object_key)
+    if (key) checkpoints.add(key)
   }
   const kv = source.kv ?? {}, objects = new Map<string, [number, string][]>()
   const stored = Object.keys(kv).filter(key => route("kv", key)[0] === "object")

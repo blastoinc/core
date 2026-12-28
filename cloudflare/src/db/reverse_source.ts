@@ -1,22 +1,16 @@
 import { equal } from "../auth"
-import { decide } from "../blasto-policy"
+import { allows, decide } from "../blasto-policy"
 import type { Env } from "../index"
 import { b64 } from "../vault"
 import { serviceTools } from "./request"
 import type { ReverseFreeze } from "./reverse"
 import { freezeDirect, inspectDirectFreeze, type ForwardIdentity } from "./reverse_freeze"
-import { planFrozenReverse } from "./reverse_plan"
+import { planFrozenReverse, reverseDigestEvidence } from "./reverse_plan"
+import { reverseNumber, reversePacket, reverseProofEvidence, ReverseTransportError, reverseWidth } from "./reverse_transport"
 import { openStore, StorageUnavailable, type Store } from "./store"
 
 const reply = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } })
 const invalid = () => reply({ error: "invalid_request" }, 400)
-const named = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 191
-const stamp = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) > 0
-
-function identity(value: unknown): value is ForwardIdentity {
-  const candidate = value as Partial<ForwardIdentity> | undefined
-  return named(candidate?.object_id) && stamp(candidate.frozen_at)
-}
 
 async function selectors(request: Request, url: URL): Promise<Record<string, unknown> | undefined> {
   if (request.method === "GET") {
@@ -24,6 +18,7 @@ async function selectors(request: Request, url: URL): Promise<Record<string, unk
     return { backend: q.get("backend"), id: q.get("id") ?? undefined,
       expected: { object_id: q.get("object_id"), frozen_at: Number(q.get("forward_frozen_at")) } }
   }
+  const max = Number(decide("reverseRequestSize", { kind: "control" }))
   const reader = request.body?.getReader()
   if (!reader) return
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
@@ -33,7 +28,7 @@ async function selectors(request: Request, url: URL): Promise<Record<string, unk
       const { done, value } = await reader.read()
       if (done) break
       bytes += value.byteLength
-      if (bytes > 4096) { await reader.cancel(); return }
+      if (bytes > max) { await reader.cancel(); return }
       input += decoder.decode(value, { stream: true })
     }
     const data: unknown = JSON.parse(input + decoder.decode())
@@ -43,9 +38,12 @@ async function selectors(request: Request, url: URL): Promise<Record<string, unk
 }
 
 function saltFrom(value: unknown): Uint8Array<ArrayBuffer> | undefined {
-  if (typeof value !== "string" || !/^[A-Za-z0-9+/]{22}==$/.test(value)) return
-  const bytes = Uint8Array.from(atob(value), char => char.charCodeAt(0))
-  if (bytes.length === 16 && b64(bytes) === value) return bytes
+  try {
+    const bytes = reversePacket(value, 16)
+    if (b64(bytes) === value) return bytes
+  } catch (error) {
+    if (!(error instanceof ReverseTransportError)) throw error
+  }
 }
 
 /** Verify the actual original object for every call, independent of the cached serving decision. */
@@ -56,12 +54,14 @@ async function original(env: Env, expected: ForwardIdentity) {
   const state = await namespace.get(id).moved().catch(error => {
     throw new StorageUnavailable("cannot check the original Durable Object freeze", error)
   })
-  if (!state.frozen || state.frozen_at !== expected.frozen_at) throw new StorageUnavailable("original Durable Object freeze changed")
+  if (!allows("reverseTransportInput", { kind: "frozen-target", phase: state.frozen ? "frozen" : "open",
+    same_object: true, same_time: state.frozen_at === expected.frozen_at })) throw new StorageUnavailable("original Durable Object freeze changed")
 }
 
 async function requireFrozen(store: Store, expected: ForwardIdentity, freeze: ReverseFreeze) {
   const held = await inspectDirectFreeze(store, expected, freeze.id)
-  if (held.state !== "frozen" || held.frozen_at !== freeze.frozen_at || held.object_id !== freeze.object_id)
+  if (!allows("reverseTransportInput", { kind: "frozen-target", phase: held.state,
+    same_object: held.object_id === freeze.object_id, same_time: "frozen_at" in held && held.frozen_at === freeze.frozen_at }))
     throw new StorageUnavailable("direct database freeze changed")
 }
 
@@ -76,33 +76,32 @@ export async function reverseSource(request: Request, env: Env) {
   if (Reflect.get(env, "CORE_JOBS") || Reflect.get(env, "CORE_TELEMETRY"))
     throw new StorageUnavailable("queue consumers do not participate in this rollback build")
 
-  const data = await selectors(request, url), expected = data?.expected
+  const data = await selectors(request, url), expected = data?.expected as ForwardIdentity
   const backend = data?.backend
-  if (!data || (backend !== "d1" && backend !== "mysql") || !identity(expected)) return invalid()
+  if (!data || !allows("reverseProof", reverseProofEvidence("source-freeze", backend, expected, undefined))) return invalid()
 
   const store = await openStore(env)
   try {
     if (backend !== store.dialect) throw new StorageUnavailable("reverse source database does not match the requested backend")
     await original(env, expected)
     if (step === "reverse-freeze") {
-      const id = data.id
-      if (request.method === "GET") {
-        if (id !== undefined && !named(id)) return invalid()
-        return reply(await inspectDirectFreeze(store, expected, id))
-      }
-      if (!named(id)) return invalid()
-      return reply(await freezeDirect(store, expected, id))
+      const id = data.id, inspect = request.method === "GET"
+      if (!allows("reverseTransportInput", { kind: "freeze-attempt", optional: inspect, present: id !== undefined,
+        width: reverseWidth(id) })) return invalid()
+      return reply(inspect ? await inspectDirectFreeze(store, expected, id as string | undefined)
+        : await freezeDirect(store, expected, id as string))
     }
 
-    const freeze = data.freeze as ReverseFreeze | undefined
-    if (!identity(freeze) || !named(freeze.id) || freeze.object_id !== expected.object_id) return invalid()
+    const freeze = data.freeze as ReverseFreeze
+    if (!allows("reverseProof", reverseProofEvidence("source", backend, expected, freeze))) return invalid()
     const page = step === "reverse-page", { index, plan_id } = data, salt = page ? saltFrom(data.salt) : undefined
-    if (page && (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0 ||
-        typeof plan_id !== "string" || !/^[a-f0-9]{64}$/.test(plan_id) || !salt)) return invalid()
+    if (page && !allows("reverseTransportInput", { kind: "source-page", index: reverseNumber(index),
+      digest: reverseDigestEvidence(plan_id), salt: salt?.length })) return invalid()
     await requireFrozen(store, expected, freeze)
     const plan = await planFrozenReverse(store, freeze, serviceTools(env, store), secret, salt)
     const { id, salt: actualSalt, manifest } = plan.envelope
-    if (page && (plan_id !== id || Number(index) >= plan.pageCount)) return invalid()
+    if (page && !allows("reverseTransportInput", { kind: "page", index: reverseNumber(index),
+      count: plan.pageCount, same_plan: plan_id === id })) return invalid()
     const ciphertext = page ? await plan.page(Number(index)) : undefined
     await original(env, expected)
     await requireFrozen(store, expected, freeze)

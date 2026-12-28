@@ -1,5 +1,5 @@
 import { allows, holds } from "../blasto-policy"
-import { CHUNKS, KEYS, legacyRows, limits, LISTS, sha256, type Legacy, type Row } from "./legacy"
+import { CHUNKS, KEYS, legacyRows, limits, LISTS, localCheckpointObjectKey, sha256, type Legacy, type LegacyCheckpoint, type Row } from "./legacy"
 import { MOVED, REVERSE_FREEZE } from "./serve"
 import { marks, StorageUnavailable, type SqlValue, type Store } from "./store"
 import { Unit, type Tools } from "./unit"
@@ -232,7 +232,8 @@ async function legacyExtras(store: Store, source: Legacy, frozenAt: number) {
   return { workers, jobs, events, pending, kv, live: { at: frozenAt, synced, partials } }
 }
 
-async function checkpointSidecar(store: Store, preserveHistory: boolean, legacyHistory: boolean): Promise<ReverseSidecar> {
+async function checkpointSidecar(store: Store, preserveHistory: boolean, legacyHistory: boolean,
+    historicalTextObjects: Set<string>): Promise<ReverseSidecar> {
   const sidecar: ReverseSidecar = { legacyCheckpoints: [], unownedCheckpoints: [], unownedCheckpointParts: [],
     auxiliary: new Map(), auxiliaryParts: [] }
   if (!preserveHistory) return sidecar
@@ -245,11 +246,17 @@ async function checkpointSidecar(store: Store, preserveHistory: boolean, legacyH
   for await (const row of ordered(store, "core_checkpoints", ["id"], unowned)) {
     if (!text(row.id) || typeof row.data !== "string") throw refuse("contains an unreadable unowned checkpoint")
     sidecar.unownedCheckpoints.push(row)
-    if (row.data.startsWith(CHUNKS)) for (const part of await splitParts(store, row.data, "checkpoint")) {
+    const parts = row.data.startsWith(CHUNKS) ? await splitParts(store, row.data, "checkpoint") : []
+    for (const part of parts) {
       const key = JSON.stringify([part.object_hash, part.part])
       if (partsSeen.has(key)) throw refuse("has shared unowned checkpoint parts")
       partsSeen.add(key)
       sidecar.unownedCheckpointParts.push(part)
+    }
+    if (row.object_key) {
+      const checkpoint = json(parts.length ? parts.map(part => part.data).join("") : row.data) as Partial<LegacyCheckpoint> | null
+      const key = localCheckpointObjectKey(checkpoint?.storage, checkpoint?.record?.object_key)
+      if (key) historicalTextObjects.add(key)
     }
   }
   return sidecar
@@ -364,9 +371,10 @@ export async function readFrozenLegacySnapshot(store: Store, freeze: ReverseFree
     const source: Legacy = { tenant: tools.tenant, object_id: freeze.object_id, ...await credentialsAndFleet(store, tools) }
     if (archive) await mergeArchives(store, source.doc)
     Object.assign(source, await legacyExtras(store, source, freeze.frozen_at))
-    const sidecar = await checkpointSidecar(store, preserveHistory, legacyHistory)
+    const historicalTextObjects = new Set<string>()
+    const sidecar = await checkpointSidecar(store, preserveHistory, legacyHistory, historicalTextObjects)
     await addAuxiliarySidecars(store, sidecar, auxiliary)
-    const { rows } = await legacyRows(source, value => tools.seal(value))
+    const { rows } = await legacyRows(source, value => tools.seal(value), [], historicalTextObjects)
     const checks = await compareProjection(store, rows, tools, archive, sidecar)
     if (preserveHistory && legacyHistory) await verifyLegacyHistory(store, sidecar.legacyCheckpoints)
     if ((await checkFrozenReverse(store, freeze)).evidence !== before.evidence) throw refuse("changed freeze generation during the read")

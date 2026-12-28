@@ -1,7 +1,7 @@
 // Where data may be stored. src/storage.ts talks to the object stores.
 import {
     parsed, text, yes, given, isText, isRecord, isNull, isWhole, whole, amount, isNumber, units, listHas, alnum, madeOf,
-    lowerNumeric, isAlnum, numeric, trimmed, onlyFields, nonEmpty, isFlag
+    lowerNumeric, isAlnum, numeric, trimmed, onlyFields, nonEmpty, isFlag, within
 } from "./facts.blasto";
 
 export function ephemeral(): string { return "git_checkout sdk_cache build_cache browser_runtime scratch_tmp"; }
@@ -193,6 +193,221 @@ export function reverseAuxiliary(value: string): boolean {
     if (table === "core_containers") { return ["running", "stopped", "failed"].includes(status); }
     if (table === "core_outbox") { return status === "dead"; }
     return table === "core_rate_limits" || table === "core_remote_frames";
+}
+
+/// Validate the stored reverse gate against the independently verified forward markers.
+/// The bridge compares the object identities without giving their values to the policy.
+export function reverseGateValidity(value: string): string {
+    const m = parsed(value);
+    const forward = whole(m, "/forward_at", 0);
+    if (text(m, "/forward_state") !== "verified" || !within(m, "/object_width", 1, 191) ||
+        forward <= 0 || !yes(m, "/legacy_matches") || !yes(m, "/expected_matches")) { return "bad-forward"; }
+    if (!yes(m, "/gate_present")) { return "open"; }
+    const phase = text(m, "/gate_state");
+    if (!yes(m, "/gate_object_matches") || !yes(m, "/gate_dialect_matches") ||
+        whole(m, "/gate_forward_at", 0) !== forward) { return "bad-gate"; }
+    if (phase === "open") { return phase; }
+    if (!within(m, "/attempt_width", 1, 191)) { return "bad-gate"; }
+    if (phase === "draining" && whole(m, "/started_at", 0) >= forward) { return phase; }
+    if (phase === "frozen" && whole(m, "/frozen_at", 0) >= forward && whole(m, "/gate_count", -1) === 0) { return phase; }
+    return "bad-gate";
+}
+
+/// Select the next phase after checking the attempt and the count of in-flight activities.
+export function reverseFreezeStep(value: string): string {
+    const m = parsed(value);
+    const phase = text(m, "/phase");
+    if (phase !== "open" && phase !== "draining" && phase !== "frozen") { return "invalid"; }
+    const intent = text(m, "/intent");
+    const now = whole(m, "/now", 0);
+    if (intent === "freeze") {
+        const forward = whole(m, "/forward_at", 0);
+        if (forward <= 0 || now < forward) { return "before-forward"; }
+        if (phase === "open") { return "begin"; }
+    } else if (intent !== "inspect") { return "invalid"; }
+    if (phase !== "open" && (intent === "freeze" || yes(m, "/named_attempt")) && !yes(m, "/same_attempt")) {
+        return "conflict";
+    }
+    if (!given(m, "/in_flight")) { return "count"; }
+    const active = whole(m, "/in_flight", -1);
+    if (active < 0) { return "invalid"; }
+    if (phase === "frozen") { return active === 0 ? "existing" : "unexpected-activity"; }
+    if (intent === "inspect" || active > 0) { return "wait"; }
+    const started = whole(m, "/started_at", 0);
+    if (started <= 0 || now < started) { return "before-drain"; }
+    return "finish";
+}
+
+/// Check the public shape and time ordering of a reverse proof from non-secret evidence.
+export function reverseProof(value: string): boolean {
+    const m = parsed(value);
+    const backend = text(m, "/backend");
+    const kind = text(m, "/kind");
+    const expected = whole(m, "/expected_at", 0);
+    if ((backend !== "mysql" && backend !== "d1") || !within(m, "/expected_width", 1, 191) || expected <= 0) {
+        return false;
+    }
+    if (kind === "source-freeze") { return true; }
+    const frozen = whole(m, "/frozen_at", 0);
+    if (!within(m, "/attempt_width", 1, 191) || !yes(m, "/same_object") || frozen <= 0) { return false; }
+    return kind === "source" || (kind === "target" && frozen >= expected);
+}
+
+export function reverseDigest(digest: string): boolean {
+    return digest.chars() === 64 && madeOf(digest, "0123456789abcdef");
+}
+
+/// Size and selector checks for reverse import. Ciphertext and object identities stay in the bridge.
+export function reverseTransportInput(value: string): boolean {
+    const m = parsed(value);
+    const kind = text(m, "/kind");
+    if (kind === "freeze-attempt") {
+        return (yes(m, "/optional") && !yes(m, "/present")) || within(m, "/width", 1, 191);
+    }
+    if (kind === "target") { return yes(m, "/same_object") && yes(m, "/same_time"); }
+    if (kind === "frozen-target") {
+        return text(m, "/phase") === "frozen" && yes(m, "/same_object") && yes(m, "/same_time");
+    }
+    if (kind === "held-target") {
+        return yes(m, "/frozen") && yes(m, "/same_object") && whole(m, "/in_flight", -1) === 0 &&
+            whole(m, "/frozen_at", 0) > 0;
+    }
+    const index = whole(m, "/index", -1);
+    const digest = reverseDigest(text(m, "/digest"));
+    if (kind === "source-page") { return index >= 0 && digest && whole(m, "/salt", -1) === 16; }
+    if (kind === "stage") { return index >= 0 && digest; }
+    if (kind === "apply") { return index > 0 && digest && reverseDigest(text(m, "/last")); }
+    if (kind === "page") { return index >= 0 && index < whole(m, "/count", 0) && yes(m, "/same_plan"); }
+    const length = whole(m, "/length", 0);
+    const max = whole(m, "/max", 0);
+    if (kind === "salt") { return length === 16; }
+    if (kind === "decoded") { return length > 0 && length <= max; }
+    if (kind === "encoded") { return length > 0 && max > 0 && length % 4 === 0 && length <= ((max + 2) / 3) * 4; }
+    return false;
+}
+
+/// The bound for a streamed request, or the result of checking its declared byte count.
+export function reverseRequestSize(value: string): string {
+    const m = parsed(value);
+    const kind = text(m, "/kind");
+    const max = whole(m, "/max", 0);
+    if (kind === "control") { return "4096"; }
+    if (kind === "stage" && max > 0) { return ((((max + 2) / 3) * 8) + 4096).toString(); }
+    if (kind !== "header") { return "invalid"; }
+    if (!yes(m, "/present")) { return "ready"; }
+    const declared = whole(m, "/bytes", -1);
+    if (!yes(m, "/decimal") || declared < 0) { return "invalid"; }
+    return declared > max ? "large" : "ready";
+}
+
+/// The unique key columns and accepted field types of each reverse destination.
+/// s and e are nonempty and empty text, i is an integer, n is null, and * admits any present value.
+export function reverseRowLayout(table: string): string {
+    if (table === "fleet" || table === "cutover_live") { return "part|part:i data:se"; }
+    if (table === "credentials" || table === "foreman_checkpoints") { return "id|id:se data:se"; }
+    if (table === "workers") { return "id|id:se seen:sen data:se"; }
+    if (table === "jobs") { return "id|id:se worker:sen data:se"; }
+    if (table === "events") { return "id|id:i job:se data:se"; }
+    if (table === "pending") { return "id|id:se worker:se kind:se data:se"; }
+    if (table === "kv") { return "key|key:se value:*"; }
+    if (table === "core_checkpoints") {
+        return "id|id:se owner_user_id:e scope_id:se created_at:i object_key:sen data:se";
+    }
+    if (table === "core_object_chunks") { return "object_hash part|object_hash:se part:i data:se"; }
+    if (table === "core_telemetry") {
+        return "id|id:se owner_user_id:se received_at:i status:se lease_owner:sen lease_until:in payload:se";
+    }
+    if (table === "core_rate_limits") { return "bucket window_start|bucket:se window_start:i count:i"; }
+    if (table === "core_remote_frames") { return "session_id|session_id:se seq:i updated_at:i data:se"; }
+    if (table === "core_containers") {
+        return "node_id|node_id:se status:se lease_owner:sen lease_until:in updated_at:i last_error:sen revision:i";
+    }
+    if (table === "core_outbox") {
+        return "id|id:se topic:se dedupe_key:se status:se due_at:i lease_owner:sen lease_until:in attempts:i payload:se";
+    }
+    return "";
+}
+
+/// Accept only complete rows without duplicate keys, and preserve order in split SQLite records.
+export function reversePageRows(value: string): boolean {
+    const m = parsed(value);
+    const table = text(m, "/table");
+    if (reverseRowLayout(table) === "" || whole(m, "/malformed", -1) !== 0 || whole(m, "/duplicates", -1) !== 0) {
+        return false;
+    }
+    return (table !== "fleet" && table !== "cutover_live") || whole(m, "/out_of_order", -1) === 0;
+}
+
+/// Permit the old object to stage, verify or apply only the receipt it still holds.
+export function reverseTargetStep(value: string): string {
+    const m = parsed(value);
+    const kind = text(m, "/kind");
+    const matches = yes(m, "/same_receipt");
+    const held = yes(m, "/same_freeze");
+    const exists = yes(m, "/present");
+    const applied = yes(m, "/applied");
+    if (kind === "forward") { return held ? "blocked" : "ready"; }
+    if (kind === "receipt") { return exists && matches ? "ready" : "invalid"; }
+    if (kind === "verification") { return applied ? "applied" : yes(m, "/verified") ? "reset" : "replay"; }
+    if (kind === "stage") {
+        if (!held) { return "invalid"; }
+        if (!matches) { return "conflict"; }
+        return yes(m, "/duplicate") ? "duplicate" : "stage";
+    }
+    if (kind === "complete") {
+        const count = whole(m, "/pages", 0);
+        if (held && count > 0 && whole(m, "/next", -1) === count && whole(m, "/saved_pages", -1) === count &&
+            !yes(m, "/orphan_parts")) { return "ready"; }
+        return "invalid";
+    }
+    if (kind === "verify") { return held && matches ? "ready" : "invalid"; }
+    if (kind === "apply") { return held && exists && matches ? applied ? "duplicate" : "apply" : "invalid"; }
+    return "invalid";
+}
+
+/// The table order is part of the authenticated reverse plan.
+export function reversePlanTables(kind: string): string {
+    if (kind === "legacy") { return "fleet credentials workers jobs events pending cutover_live kv"; }
+    if (kind === "sidecar") {
+        return "foreman_checkpoints core_checkpoints core_object_chunks core_telemetry core_rate_limits core_remote_frames core_containers core_outbox";
+    }
+    return "";
+}
+
+/// A manifest describes contiguous page spans and a receipt can advance only to the next page.
+export function reversePlanStep(value: string): string {
+    const m = parsed(value);
+    const kind = text(m, "/kind");
+    const digest = text(m, "/digest");
+    if (kind === "digest") { return reverseDigest(digest) ? "ready" : "invalid"; }
+    if (kind === "manifest") {
+        const forward = whole(m, "/forward_at", 0);
+        if (whole(m, "/version", 0) === 1 && forward > 0 && forward <= whole(m, "/frozen_at", 0) &&
+            yes(m, "/same_attempt") && yes(m, "/same_object") && yes(m, "/same_time") &&
+            yes(m, "/checks") && yes(m, "/pages")) { return "ready"; }
+        return "invalid";
+    }
+    if (kind === "span") {
+        const prior = whole(m, "/prior", -1);
+        const order = whole(m, "/order", -1);
+        const from = order > prior ? 0 : whole(m, "/next", -1);
+        if (order >= 0 && order >= prior && from >= 0 && whole(m, "/from", -1) === from &&
+            within(m, "/count", 1, whole(m, "/limit", 0)) && reverseDigest(digest)) {
+            return order > prior ? "new-table" : "ready";
+        }
+        return "invalid";
+    }
+    if (kind === "tables") { return yes(m, "/fleet") && yes(m, "/live") ? "ready" : "invalid"; }
+    if (kind === "rows") {
+        return whole(m, "/actual", -1) === whole(m, "/count", 0) && yes(m, "/records") ? "ready" : "invalid";
+    }
+    if (kind !== "page") { return "invalid"; }
+    const index = whole(m, "/index", -1);
+    const next = whole(m, "/next", -1);
+    const count = whole(m, "/count", -1);
+    if (!yes(m, "/present") || index < 0 || index >= count || index > next || next > count) { return "invalid"; }
+    if (yes(m, "/received") && (!yes(m, "/same_plan") || !yes(m, "/same_last"))) { return "invalid"; }
+    return index < next ? "duplicate" : "apply";
 }
 
 /// The most statements Core puts in one batch of reads, on either database. It is the number

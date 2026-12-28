@@ -1,3 +1,4 @@
+import { allows, ask, decide } from "../blasto-policy"
 import { limits } from "./legacy"
 import type { ReverseFreeze } from "./reverse"
 import { replaceLegacy, type LegacyImportPage } from "./reverse_apply"
@@ -13,47 +14,27 @@ type Packet = { salt: ArrayBuffer; bytes: number; sha256: string }
 const absent = () => new StorageUnavailable("invalid or incomplete staged reverse import")
 const same = (left?: ReverseReceipt, right?: ReverseReceipt) => left?.plan_id === right?.plan_id &&
   left?.next_page === right?.next_page && left?.last_sha256 === right?.last_sha256
-const text = (value: unknown) => typeof value === "string"
-const integer = (value: unknown) => Number.isSafeInteger(value)
-const object = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value)
-
-type Shape = { keys: string[]; fields: Record<string, (value: unknown) => boolean> }
-const nullableText = (value: unknown) => value === null || text(value)
-const nullableInteger = (value: unknown) => value === null || integer(value)
-const shape: Record<ReverseDestination["table"], Shape> = {
-  fleet: { keys: ["part"], fields: { part: integer, data: text } },
-  credentials: { keys: ["id"], fields: { id: text, data: text } },
-  workers: { keys: ["id"], fields: { id: text, seen: nullableText, data: text } },
-  jobs: { keys: ["id"], fields: { id: text, worker: nullableText, data: text } },
-  events: { keys: ["id"], fields: { id: integer, job: text, data: text } },
-  pending: { keys: ["id"], fields: { id: text, worker: text, kind: text, data: text } },
-  cutover_live: { keys: ["part"], fields: { part: integer, data: text } },
-  kv: { keys: ["key"], fields: { key: text, value: () => true } },
-  foreman_checkpoints: { keys: ["id"], fields: { id: text, data: text } },
-  core_checkpoints: { keys: ["id"], fields: { id: text, owner_user_id: value => value === "", scope_id: text,
-    created_at: integer, object_key: nullableText, data: text } },
-  core_object_chunks: { keys: ["object_hash", "part"], fields: { object_hash: text, part: integer, data: text } },
-  core_telemetry: { keys: ["id"], fields: { id: text, owner_user_id: text, received_at: integer, status: text,
-    lease_owner: nullableText, lease_until: nullableInteger, payload: text } },
-  core_rate_limits: { keys: ["bucket", "window_start"], fields: { bucket: text, window_start: integer, count: integer } },
-  core_remote_frames: { keys: ["session_id"], fields: { session_id: text, seq: integer, updated_at: integer, data: text } },
-  core_containers: { keys: ["node_id"], fields: { node_id: text, status: text, lease_owner: nullableText,
-    lease_until: nullableInteger, updated_at: integer, last_error: nullableText, revision: integer } },
-  core_outbox: { keys: ["id"], fields: { id: text, topic: text, dedupe_key: text, status: text, due_at: integer,
-    lease_owner: nullableText, lease_until: nullableInteger, attempts: integer, payload: text } },
-}
+const fieldKind = (value: unknown) => value === null ? "n" : typeof value === "string" ? value ? "s" : "e"
+  : Number.isSafeInteger(value) ? "i" : "?"
 
 function keysFor(table: ReverseDestination["table"], from: number, rows: ImportRow[], seen: Set<string>) {
-  const { keys, fields } = shape[table]
-  const columns = Object.entries(fields)
+  const layout = ask("reverseRowLayout", table)
+  if (!layout) throw absent()
+  const [keyList, fieldList] = layout.split("|")
+  const keys = keyList.split(" "), fields = fieldList.split(" ").map(field => field.split(":"))
+  let malformed = 0, duplicates = 0, out_of_order = 0
   for (const [index, row] of rows.entries()) {
-    if (Object.keys(row).length !== columns.length || !columns.every(([name, valid]) => Object.hasOwn(row, name) && valid(row[name])))
-      throw absent()
-    if ((table === "fleet" || table === "cutover_live") && row.part !== from + index) throw absent()
+    if (Object.keys(row).length !== fields.length || fields.some(([name, kinds]) =>
+      !Object.hasOwn(row, name) || (kinds !== "*" && !kinds.includes(fieldKind(row[name]))))) {
+      malformed++
+      continue
+    }
+    if (row.part !== from + index) out_of_order++
     const key = JSON.stringify(keys.map(name => row[name]))
-    if (seen.has(key)) throw absent()
+    if (seen.has(key)) duplicates++
     seen.add(key)
   }
+  if (!allows("reversePageRows", { table, malformed, duplicates, out_of_order })) throw absent()
 }
 
 /** Encrypted staging owned by the old Durable Object. It has no public route or live-table writes. */
@@ -62,8 +43,8 @@ export class ReverseImportTarget {
 
   private held(expected: ReverseFreeze) {
     const target = this.status()
-    if (!target.frozen || target.in_flight !== 0 || target.object_id !== expected.object_id ||
-        !Number.isSafeInteger(target.frozen_at) || target.frozen_at <= 0) throw absent()
+    if (!allows("reverseTransportInput", { kind: "held-target", frozen: target.frozen,
+      in_flight: target.in_flight, same_object: target.object_id === expected.object_id, frozen_at: target.frozen_at })) throw absent()
     return target.frozen_at
   }
 
@@ -93,7 +74,7 @@ export class ReverseImportTarget {
 
   /** Leave the source and destination frozen until a reverse coordinator authorizes the handoff. */
   blocksForward(frozenAt: number) {
-    return this.saved()?.forward_frozen_at === frozenAt
+    return decide("reverseTargetStep", { kind: "forward", same_freeze: this.saved()?.forward_frozen_at === frozenAt }) === "blocked"
   }
 
   private write(page: number, bytes: Uint8Array<ArrayBuffer>) {
@@ -104,7 +85,7 @@ export class ReverseImportTarget {
   }
 
   private read(page: number, size: number) {
-    if (!Number.isSafeInteger(size) || size <= 0 || size > reversePacketLimit()) throw absent()
+    if (!allows("reverseTransportInput", { kind: "decoded", length: size, max: reversePacketLimit() })) throw absent()
     const { part } = limits(), count = Math.ceil(size / part)
     const parts = this.storage.sql.exec<{ part: number; data: ArrayBuffer }>(
       "SELECT part,data FROM reverse_import_parts WHERE page=? ORDER BY part LIMIT ?", page, count + 1).toArray()
@@ -123,8 +104,10 @@ export class ReverseImportTarget {
       ciphertext: Uint8Array<ArrayBuffer>, confirm?: () => Promise<void>): Promise<ReverseReceipt> {
     const frozenAt = this.held(expected), saved = this.saved()
     // Copy mutable call inputs before asynchronous authentication so only validated bytes can be written.
-    if (envelope.manifest.length > reversePacketLimit() || ciphertext.length > reversePacketLimit() ||
-        envelope.salt.length !== 16) throw absent()
+    const max = reversePacketLimit()
+    if (!allows("reverseTransportInput", { kind: "decoded", length: envelope.manifest.length, max }) ||
+        !allows("reverseTransportInput", { kind: "decoded", length: ciphertext.length, max }) ||
+        !allows("reverseTransportInput", { kind: "salt", length: envelope.salt.length })) throw absent()
     envelope = { id: envelope.id, salt: envelope.salt.slice(), manifest: envelope.manifest.slice() }
     ciphertext = ciphertext.slice()
     const plan = await openReverseImport(envelope, secret, expected)
@@ -133,10 +116,13 @@ export class ReverseImportTarget {
     if (page.action === "apply") keysFor(page.target.table, page.from, page.rows, new Set())
     await confirm?.()
     return this.storage.transactionSync(() => {
-      if (this.held(expected) !== frozenAt) throw absent()
+      const same_freeze = this.held(expected) === frozenAt
       const current = this.saved()
-      if (!same(saved, current)) throw new Conflict("revision")
-      if (page.action === "duplicate") return page.receipt
+      const action = decide("reverseTargetStep", { kind: "stage", same_freeze,
+        same_receipt: same(saved, current), duplicate: page.action === "duplicate" })
+      if (action === "conflict") throw new Conflict("revision")
+      if (action === "duplicate") return page.receipt
+      if (action !== "stage") throw absent()
       const { sql } = this.storage
       if (!current) {
         this.initialize()
@@ -160,12 +146,16 @@ export class ReverseImportTarget {
       manifest: this.read(-1, saved.manifest_bytes) }
     const plan = await openReverseImport(envelope, secret, expected)
     const count = plan.manifest.pages.length
-    if (plan.manifest.forward_frozen_at !== frozenAt || saved.forward_frozen_at !== frozenAt || saved.next_page !== count ||
-        sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM reverse_import_pages").one().count !== count ||
-        sql.exec("SELECT 1 FROM reverse_import_parts p WHERE p.page <> -1 AND NOT EXISTS " +
-          "(SELECT 1 FROM reverse_import_pages WHERE page=p.page) LIMIT 1").toArray().length) throw absent()
-    if (saved.verified && !saved.applied) this.storage.transactionSync(() => {
-      if (this.held(expected) !== frozenAt || !same(saved, this.saved())) throw absent()
+    const saved_pages = sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM reverse_import_pages").one().count
+    const orphans = sql.exec("SELECT 1 FROM reverse_import_parts p WHERE p.page <> -1 AND NOT EXISTS " +
+      "(SELECT 1 FROM reverse_import_pages WHERE page=p.page) LIMIT 1").toArray()
+    if (decide("reverseTargetStep", { kind: "complete", pages: count, next: saved.next_page, saved_pages,
+      same_freeze: plan.manifest.forward_frozen_at === frozenAt && saved.forward_frozen_at === frozenAt,
+      orphan_parts: orphans.length !== 0 }) !== "ready") throw absent()
+    const replay = decide("reverseTargetStep", { kind: "verification", verified: !!saved.verified, applied: !!saved.applied })
+    if (replay === "reset") this.storage.transactionSync(() => {
+      if (decide("reverseTargetStep", { kind: "verify", same_freeze: this.held(expected) === frozenAt,
+        same_receipt: same(saved, this.saved()) }) !== "ready") throw absent()
       sql.exec("UPDATE reverse_import_state SET verified=0 WHERE id=1 AND applied=0")
     })
 
@@ -181,7 +171,7 @@ export class ReverseImportTarget {
         seen.clear()
       }
       keysFor(table, page.from, page.rows, seen)
-      if (collect && !saved.applied && page.target.kind === "legacy") collect({ table: page.target.table, rows: page.rows })
+      if (collect && replay !== "applied" && page.target.kind === "legacy") collect({ table: page.target.table, rows: page.rows })
       receipt = page.receipt
     }
     if (!receipt || !same(receipt, saved)) throw absent()
@@ -193,7 +183,8 @@ export class ReverseImportTarget {
     const { frozenAt, receipt } = await this.checked(expected, secret)
     await confirm?.()
     this.storage.transactionSync(() => {
-      if (this.held(expected) !== frozenAt || !same(receipt, this.saved())) throw absent()
+      if (decide("reverseTargetStep", { kind: "verify", same_freeze: this.held(expected) === frozenAt,
+        same_receipt: same(receipt, this.saved()) }) !== "ready") throw absent()
       this.storage.sql.exec("UPDATE reverse_import_state SET verified=1 WHERE id=1")
     })
     return receipt
@@ -201,15 +192,18 @@ export class ReverseImportTarget {
 
   /** Apply the exact requested receipt once. This entry point is internal and leaves the Durable Object frozen. */
   async apply(expected: ReverseFreeze, secret: string, ready: ReverseReceipt, confirm?: () => Promise<void>) {
-    if (!ready || !same(ready, this.saved())) throw absent()
+    if (decide("reverseTargetStep", { kind: "receipt", present: !!ready, same_receipt: same(ready, this.saved()) }) !== "ready")
+      throw absent()
     const pages: LegacyImportPage[] = []
     const { frozenAt, receipt } = await this.checked(expected, secret, page => pages.push(page))
     if (!same(ready, receipt)) throw absent()
     await confirm?.()
     return this.storage.transactionSync(() => {
       const current = this.saved()
-      if (this.held(expected) !== frozenAt || !current || !same(receipt, current)) throw absent()
-      if (current.applied) return { action: "duplicate" as const, receipt }
+      const action = decide("reverseTargetStep", { kind: "apply", same_freeze: this.held(expected) === frozenAt,
+        present: !!current, same_receipt: same(receipt, current), applied: !!current?.applied })
+      if (action === "duplicate") return { action: "duplicate" as const, receipt }
+      if (action !== "apply") throw absent()
       replaceLegacy(this.storage, pages, frozenAt)
       this.storage.sql.exec("UPDATE reverse_import_state SET verified=1,applied=1 WHERE id=1")
       return { action: "applied" as const, receipt }

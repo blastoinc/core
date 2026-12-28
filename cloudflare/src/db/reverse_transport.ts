@@ -1,5 +1,6 @@
+import { allows, decide } from "../blasto-policy"
 import type { ReverseFreeze } from "./reverse"
-import { reversePacketLimit, type ReverseEnvelope, type ReverseReceipt } from "./reverse_plan"
+import { reverseDigestEvidence, reversePacketLimit, type ReverseEnvelope, type ReverseReceipt } from "./reverse_plan"
 
 export type ReverseStep = "reverse-stage" | "reverse-verify" | "reverse-apply"
 type Proof = { backend: "d1" | "mysql"; expected: Omit<ReverseFreeze, "id">; freeze: ReverseFreeze }
@@ -14,16 +15,23 @@ const bad = () => new ReverseTransportError(400, "invalid_reverse_request")
 const large = () => new ReverseTransportError(413, "reverse_request_too_large")
 const targetChanged = () => new ReverseTransportError(409, "reverse_freeze_changed")
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value)
-const id = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 191
-const digest = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)
-const integer = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
-const base64Limit = (byteCount: number) => Math.ceil(byteCount / 3) * 4
+export const reverseWidth = (value: unknown) => typeof value === "string" ? value.length : -1
+export const reverseNumber = (value: unknown) => typeof value === "number" ? value : undefined
+
+export function reverseProofEvidence(kind: string, backend: unknown, expected: unknown, freeze: unknown) {
+  const a = object(expected) ? expected : {}, b = object(freeze) ? freeze : {}
+  return { kind, backend: typeof backend === "string" ? backend.slice(0, 6) : undefined,
+    expected_width: reverseWidth(a.object_id), expected_at: reverseNumber(a.frozen_at),
+    attempt_width: reverseWidth(b.id), frozen_at: reverseNumber(b.frozen_at), same_object: a.object_id === b.object_id }
+}
 
 async function parse(request: Request, max: number): Promise<unknown> {
   const declared = request.headers.get("Content-Length")
-  if (declared !== null && (!/^\d+$/.test(declared) || !Number.isSafeInteger(Number(declared)))) throw bad()
-  if (declared !== null && Number(declared) > max) throw large()
+  const check = decide("reverseRequestSize", { kind: "header", max, present: declared !== null,
+    decimal: declared !== null && /^\d+$/.test(declared), bytes: Number(declared) })
+  if (check === "large") throw large()
+  if (check !== "ready") throw bad()
   const reader = request.body?.getReader()
   if (!reader) throw bad()
   let bytes = new Uint8Array(declared === null ? Math.min(4096, max) : Number(declared))
@@ -54,45 +62,47 @@ async function parse(request: Request, max: number): Promise<unknown> {
   try { return JSON.parse(decoder.decode(bytes.subarray(0, length))) } catch { throw bad() }
 }
 
-function packet(value: unknown, max: number) {
-  if (typeof value !== "string" || !value.length || value.length > base64Limit(max) || value.length % 4 !== 0) throw bad()
+export function reversePacket(value: unknown, max: number) {
+  if (!allows("reverseTransportInput", { kind: "encoded", max, length: reverseWidth(value) })) throw bad()
   let raw: string
-  try { raw = atob(value) } catch { throw bad() }
-  if (!raw.length || raw.length > max) throw bad()
+  try { raw = atob(value as string) } catch { throw bad() }
+  if (!allows("reverseTransportInput", { kind: "decoded", max, length: raw.length })) throw bad()
   return Uint8Array.from(raw, char => char.charCodeAt(0))
 }
 
 function proof(value: unknown): Proof {
   if (!object(value)) throw bad()
   const { backend, expected, freeze } = value
-  if ((backend !== "d1" && backend !== "mysql") || !object(expected) || !object(freeze) ||
-      !id(expected.object_id) || !integer(expected.frozen_at) || expected.frozen_at === 0 ||
-      !id(freeze.id) || !id(freeze.object_id) || freeze.object_id !== expected.object_id ||
-      !integer(freeze.frozen_at) || freeze.frozen_at < expected.frozen_at) throw bad()
-  return { backend, expected: { object_id: expected.object_id, frozen_at: expected.frozen_at },
-    freeze: { id: freeze.id, object_id: freeze.object_id, frozen_at: freeze.frozen_at } }
+  if (!allows("reverseProof", reverseProofEvidence("target", backend, expected, freeze))) throw bad()
+  const a = expected as Proof["expected"], b = freeze as Proof["freeze"]
+  return { backend: backend as Proof["backend"], expected: { object_id: a.object_id, frozen_at: a.frozen_at },
+    freeze: { id: b.id, object_id: b.object_id, frozen_at: b.frozen_at } }
 }
 
 export async function readReverseRequest(request: Request, step: ReverseStep, target: Proof["expected"]): Promise<Operation> {
   const packetLimit = reversePacketLimit()
   // Staging carries the manifest and one page. Control calls carry only small receipts and freeze identities.
-  const value = await parse(request, step === "reverse-stage" ? base64Limit(packetLimit) * 2 + 4096 : 4096)
+  const max = Number(decide("reverseRequestSize", { kind: step === "reverse-stage" ? "stage" : "control", max: packetLimit }))
+  const value = await parse(request, max)
   const common = proof(value)
-  if (common.expected.object_id !== target.object_id || common.expected.frozen_at !== target.frozen_at) throw targetChanged()
+  if (!allows("reverseTransportInput", { kind: "target",
+    same_object: common.expected.object_id === target.object_id, same_time: common.expected.frozen_at === target.frozen_at })) throw targetChanged()
   const fields = value as Record<string, unknown>
   if (step === "reverse-stage") {
     const { envelope, index, ciphertext } = fields
-    if (!object(envelope) || !digest(envelope.id) || !integer(index)) throw bad()
-    const salt = packet(envelope.salt, 16)
-    if (salt.length !== 16) throw bad()
-    return { ...common, step, envelope: { id: envelope.id, salt, manifest: packet(envelope.manifest, packetLimit) },
-      index, ciphertext: packet(ciphertext, packetLimit) }
+    if (!object(envelope) || !allows("reverseTransportInput", { kind: "stage",
+      digest: reverseDigestEvidence(envelope.id), index: reverseNumber(index) })) throw bad()
+    const salt = reversePacket(envelope.salt, 16)
+    if (!allows("reverseTransportInput", { kind: "salt", length: salt.length })) throw bad()
+    return { ...common, step, envelope: { id: envelope.id as string, salt, manifest: reversePacket(envelope.manifest, packetLimit) },
+      index: index as number, ciphertext: reversePacket(ciphertext, packetLimit) }
   }
   if (step === "reverse-apply") {
     const { receipt } = fields
-    if (!object(receipt) || !digest(receipt.plan_id) || !integer(receipt.next_page) || receipt.next_page === 0 ||
-        !digest(receipt.last_sha256)) throw bad()
-    return { ...common, step, receipt: { plan_id: receipt.plan_id, next_page: receipt.next_page, last_sha256: receipt.last_sha256 } }
+    if (!object(receipt) || !allows("reverseTransportInput", { kind: "apply", digest: reverseDigestEvidence(receipt.plan_id),
+      index: reverseNumber(receipt.next_page), last: reverseDigestEvidence(receipt.last_sha256) })) throw bad()
+    const { plan_id, next_page, last_sha256 } = receipt as ReverseReceipt
+    return { ...common, step, receipt: { plan_id, next_page, last_sha256 } }
   }
   return { ...common, step }
 }

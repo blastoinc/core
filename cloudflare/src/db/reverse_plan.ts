@@ -1,4 +1,4 @@
-import { decide } from "../blasto-policy"
+import { ask, decide } from "../blasto-policy"
 import { chunks } from "../fleet_state"
 import { limits, sha256 } from "./legacy"
 import { readFrozenLegacySnapshot, reverseAuxiliaryTables, type ReverseFreeze, type ReverseSnapshot } from "./reverse"
@@ -21,7 +21,9 @@ const utf8 = (text: string) => encoder.encode(text) as Uint8Array<ArrayBuffer>
 const info = "blasto-core-cutover-reverse-v1"
 const nonceLength = 12, tagLength = 16
 export const reversePacketLimit = () => limits().file + nonceLength + tagLength
-const digest = (value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)
+export const reverseDigestEvidence = (value: unknown) =>
+  typeof value === "string" ? value.slice(0, 65).replace(/[^a-f0-9]/g, "?") : undefined
+const number = (value: unknown) => typeof value === "number" ? value : undefined
 const invalid = () => new StorageUnavailable("invalid frozen reverse import plan")
 
 function* numbered(text: string) {
@@ -42,11 +44,14 @@ function* collections({ source, sidecar }: ReverseSnapshot): Generator<[Target, 
     cutover_live: numbered(JSON.stringify({ partials: source.live?.partials ?? {}, synced: source.live?.synced ?? {} })),
     kv: named(source.kv ?? {}, "kv"),
   }
-  for (const table of legacyTables) yield [{ kind: "legacy", table }, legacy[table]]
-  yield [{ kind: "sidecar", table: "foreman_checkpoints" }, sidecar.legacyCheckpoints]
-  yield [{ kind: "sidecar", table: "core_checkpoints" }, sidecar.unownedCheckpoints]
-  yield [{ kind: "sidecar", table: "core_object_chunks" }, [...sidecar.unownedCheckpointParts, ...sidecar.auxiliaryParts]]
-  for (const table of reverseAuxiliaryTables) yield [{ kind: "sidecar", table }, sidecar.auxiliary.get(table) ?? []]
+  for (const table of ask("reversePlanTables", "legacy").split(" ") as typeof legacyTables[number][])
+    yield [{ kind: "legacy", table }, legacy[table]]
+  const retained: Record<string, Iterable<ImportRow>> = {
+    foreman_checkpoints: sidecar.legacyCheckpoints, core_checkpoints: sidecar.unownedCheckpoints,
+    core_object_chunks: [...sidecar.unownedCheckpointParts, ...sidecar.auxiliaryParts], ...Object.fromEntries(sidecar.auxiliary),
+  }
+  for (const table of ask("reversePlanTables", "sidecar").split(" ") as typeof sidecarTables[number][])
+    yield [{ kind: "sidecar", table }, retained[table] ?? []]
 }
 
 function* plaintext(snapshot: ReverseSnapshot) {
@@ -141,30 +146,37 @@ function parsed(bytes: Uint8Array): unknown {
 
 function manifestFor(value: unknown, expected: ReverseFreeze): Manifest {
   const manifest = value as Manifest
-  if (!expected?.id || !expected.object_id || !Number.isSafeInteger(expected.frozen_at) || expected.frozen_at <= 0 ||
-      manifest?.version !== 1 || manifest.freeze?.id !== expected.id || manifest.freeze.object_id !== expected.object_id ||
-      manifest.freeze.frozen_at !== expected.frozen_at || !Number.isSafeInteger(manifest.forward_frozen_at) ||
-      manifest.forward_frozen_at <= 0 || manifest.forward_frozen_at > expected.frozen_at ||
-      !Array.isArray(manifest.checks) || !Array.isArray(manifest.pages)) throw invalid()
+  if (decide("reversePlanStep", { kind: "manifest", version: number(manifest?.version),
+    forward_at: number(manifest?.forward_frozen_at), frozen_at: number(expected?.frozen_at),
+    same_attempt: !!expected?.id && manifest?.freeze?.id === expected.id,
+    same_object: !!expected?.object_id && manifest?.freeze?.object_id === expected.object_id,
+    same_time: manifest?.freeze?.frozen_at === expected?.frozen_at,
+    checks: Array.isArray(manifest?.checks), pages: Array.isArray(manifest?.pages) }) !== "ready") throw invalid()
+  const orderOf = new Map(["legacy", "sidecar"].flatMap(kind => ask("reversePlanTables", kind).split(" ")
+    .map(table => kind + ":" + table)).map((key, order) => [key, order]))
+  const { rows: limit } = limits()
   let prior = -1, from = 0
-  const present = new Set<number>()
+  const present = new Set<string>()
   for (const page of manifest.pages) {
-    const order = page?.kind === "legacy" ? legacyTables.indexOf(page.table)
-      : page?.kind === "sidecar" && sidecarTables.includes(page.table) ? legacyTables.length + sidecarTables.indexOf(page.table) : -1
-    if (order > prior) from = 0
-    if (order < 0 || order < prior || page.from !== from || !Number.isSafeInteger(page.count) || page.count < 1 ||
-        page.count > limits().rows || !digest(page.sha256)) throw invalid()
+    const table = typeof page?.kind === "string" && typeof page?.table === "string"
+      ? page.kind + ":" + page.table : ""
+    const order = orderOf.get(table) ?? -1
+    const step = decide("reversePlanStep", { kind: "span", order, prior, next: from, from: number(page?.from),
+      count: number(page?.count), limit, digest: reverseDigestEvidence(page?.sha256) })
+    if (step === "new-table") from = 0
+    else if (step !== "ready") throw invalid()
     prior = order
-    present.add(order)
+    present.add(table)
     from += page.count
   }
-  if (!present.has(legacyTables.indexOf("fleet")) || !present.has(legacyTables.indexOf("cutover_live"))) throw invalid()
+  if (decide("reversePlanStep", { kind: "tables", fleet: present.has("legacy:fleet"),
+    live: present.has("legacy:cutover_live") }) !== "ready") throw invalid()
   return manifest
 }
 
 /** Verify the manifest and prepare each page together with the receipt a future writer must commit atomically. */
 export async function openReverseImport(envelope: ReverseEnvelope, secret: string, expected: ReverseFreeze) {
-  if (!digest(envelope.id)) throw invalid()
+  if (decide("reversePlanStep", { kind: "digest", digest: reverseDigestEvidence(envelope.id) }) !== "ready") throw invalid()
   const key = await keyFor(secret, envelope.salt), id = envelope.id
   const bytes = await decrypt(key, envelope.manifest, aad(id, "manifest"))
   if (await sha256(bytes) !== id) throw invalid()
@@ -172,19 +184,22 @@ export async function openReverseImport(envelope: ReverseEnvelope, secret: strin
   return {
     manifest: structuredClone(manifest),
     async page(index: number, ciphertext: Uint8Array<ArrayBuffer>, receipt?: ReverseReceipt, salt?: Uint8Array<ArrayBuffer>) {
-      const page = Number.isSafeInteger(index) && index >= 0 ? manifest.pages[index] : undefined
+      const page = manifest.pages[index]
       const next = receipt ? receipt.next_page : 0
-      if (!page || index > next || !Number.isSafeInteger(next) || next < 0 || next > manifest.pages.length ||
-          receipt && (receipt.plan_id !== id || receipt.last_sha256 !== (next ? manifest.pages[next - 1].sha256 : null)))
-        throw invalid()
+      const action = decide("reversePlanStep", { kind: "page", index: number(index), next: number(next), count: manifest.pages.length,
+        present: !!page, received: !!receipt, same_plan: receipt?.plan_id === id,
+        same_last: receipt?.last_sha256 === (next ? manifest.pages[next - 1]?.sha256 : null) })
+      if (action !== "duplicate" && action !== "apply") throw invalid()
       const pageKey = salt && (salt.length !== envelope.salt.length || salt.some((byte, i) => byte !== envelope.salt[i]))
         ? await keyFor(secret, salt) : key
       const bytes = await decrypt(pageKey, ciphertext, aad(id, index))
       if (await sha256(bytes) !== page.sha256) throw invalid()
       const rows = parsed(bytes)
-      if (!Array.isArray(rows) || rows.length !== page.count || rows.some(row => row == null || typeof row !== "object" || Array.isArray(row)))
+      const list = Array.isArray(rows) ? rows : undefined
+      if (decide("reversePlanStep", { kind: "rows", actual: list?.length, count: page.count,
+        records: list?.every(row => row != null && typeof row === "object" && !Array.isArray(row)) }) !== "ready")
         throw invalid()
-      if (index < next) return { action: "duplicate" as const,
+      if (action === "duplicate") return { action: "duplicate" as const,
         receipt: { plan_id: id, next_page: next, last_sha256: receipt!.last_sha256 } }
       return { action: "apply" as const, target: page, from: page.from, rows: rows as ImportRow[],
         receipt: { plan_id: id, next_page: index + 1, last_sha256: page.sha256 } }

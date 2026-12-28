@@ -458,7 +458,8 @@ for (const [backend, skip] of backends) test("reverse draining stops new direct 
     "VALUES ('default', 'guarded-task', 'orphan', 'Old live text', 1)")
   await orphan()
   await tick()
-  assert.equal(Number((await gate()).revision), Number(first.revision) + 1)
+  // Successful admission adds a ticket while leaving the open gate generation alone.
+  assert.deepEqual(await gate(), first)
   assert.deepEqual(await sql("SELECT task_id FROM core_job_live"), [])
   assert.deepEqual(await active(), [])
 

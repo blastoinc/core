@@ -1,8 +1,8 @@
 import { DurableObject } from "cloudflare:workers"
-import { Cutover } from "../../src/cutover"
-import { limits } from "../../src/db/legacy"
-import type { ReverseSnapshot } from "../../src/db/reverse"
-import { sealReverseSnapshot } from "../../src/db/reverse_plan"
+import { Cutover } from "../src/cutover"
+import { limits } from "../src/db/legacy"
+import type { ReverseSnapshot } from "../src/db/reverse"
+import { sealReverseSnapshot } from "../src/db/reverse_plan"
 
 type Env = { TARGET: DurableObjectNamespace; DB: D1Database }
 const secret = "reverse-target-test-key".padEnd(40, "x")
