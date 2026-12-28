@@ -16,24 +16,41 @@ const machine = "ab".repeat(32)
 
 // Miniflare keeps one Hyperdrive proxy for each binding name, whichever Worker has it, and closes only the last
 // one made. So on MySQL each Worker here gets a name of its own, and this entry hands it to Core as HYPERDRIVE.
-const renamed = `
+const fixtureEntry = (mysql, legacyReopen) => `
   import worker, { ForemanState as Base } from "./index.js"
   export * from "./index.js"
   const known = new WeakMap()
   const named = env => {
+    if (!${mysql}) return env
     if (!known.has(env)) known.set(env, { ...env, HYPERDRIVE: env[Object.keys(env).find(key => key.startsWith("HYPERDRIVE_"))] })
     return known.get(env)
   }
-  export class ForemanState extends Base { constructor(ctx, env) { super(ctx, named(env)) } }
+  export class ForemanState extends Base {
+    constructor(ctx, env) { super(ctx, named(env)) }
+    ${legacyReopen ? `
+    async fixtureLegacyThaw() {
+      // A prior DO-serving release can clear the forward hold. Only the fixture changes this control row.
+      const storage = this.ctx.storage
+      storage.transactionSync(() => {
+        const saved = JSON.parse(storage.sql.exec("SELECT data FROM credentials WHERE id='cutover'").one().data)
+        if (saved.frozen !== true) throw new Error("expected the restored original to stay frozen")
+        storage.sql.exec("UPDATE credentials SET data=? WHERE id='cutover'", JSON.stringify({ ...saved, frozen: false }))
+      })
+      await storage.deleteAlarm()
+      return this.ctx.id.toString()
+    }
+    ` : ""}
+  }
   export default {
     fetch: (request, env, ctx) => worker.fetch(request, named(env), ctx),
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-async function pair(t, backend, { ttl = "1", admin, mail, holdMail } = {}) {
+async function pair(t, backend, { ttl = "1", admin, mail, holdMail, legacyReopen = false } = {}) {
   const mysql = backend === "mysql"
   const shared = name => ({
-    name, modules: [...(mysql ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
+    name, modules: [...(mysql || legacyReopen ? [{ type: "ESModule", path: "entry.js", contents: fixtureEntry(mysql, legacyReopen) }] : []),
+      ...modules(bundle())],
     compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
     d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
     outboundService: async request => {
@@ -52,7 +69,7 @@ async function pair(t, backend, { ttl = "1", admin, mail, holdMail } = {}) {
   const bindings = { ...licenseEnv, CORE_API_TOKEN: "admin-token", BLASTO_DATABASE: mysql ? "hyperdrive_mysql" : "d1",
     CORE_MIGRATION_SECRET: secret, LEASE_TTL: ttl, ...(mail ? { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
       CLOUDFLARE_EMAIL_API_TOKEN: "mail-token", EMAIL_FROM: "core@example.test" } : {}) }
-  const mf = new Miniflare({ workers: [
+  const runtimeOptions = { workers: [
     { ...shared("object"), bindings, durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } },
     { ...shared("database"), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
       durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
@@ -62,7 +79,8 @@ async function pair(t, backend, { ttl = "1", admin, mail, holdMail } = {}) {
     // A deployment that names a store Core does not know.
     { ...shared("unknown"), bindings: { ...bindings, BLASTO_SERVE_FROM: "d1" },
       durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
-  ] })
+  ] }
+  const mf = new Miniflare(runtimeOptions)
   t.after(() => mf.dispose())
   let sql
   if (mysql) {
@@ -94,11 +112,19 @@ async function pair(t, backend, { ttl = "1", admin, mail, holdMail } = {}) {
   }
   const tick = async (name = "database") => (await mf.getWorker(name)).scheduled({ cron: "* * * * *" })
   const mark = async () => (await sql("SELECT v FROM core_meta WHERE k='moved'")).map(row => JSON.parse(row.v))
-  return { object, database, unknown, late, stale, call, run, sql, tick, mark }
+  const reopenLegacy = async () => {
+    const namespace = await mf.getDurableObjectNamespace("CORE_STATE", "object")
+    const id = namespace.idFromName("default")
+    assert.equal(await namespace.get(id).fixtureLegacyThaw(), id.toString())
+    // Reopen the persisted SQLite file so the request cannot reuse the restore instance's memory.
+    await mf.setOptions(runtimeOptions)
+    return { object: await sender("object"), database: await sender("database") }
+  }
+  return { object, database, unknown, late, stale, call, run, sql, tick, mark, reopenLegacy }
 }
 
 for (const [backend, skip] of backends) test("reverse copy restores a verified database write on " + backend, { skip }, async t => {
-  const { object, database, call, run, sql } = await pair(t, backend, { ttl: "120" })
+  const { object, database, call, run, sql, reopenLegacy } = await pair(t, backend, { ttl: "120", legacyReopen: true })
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_job_archive", "core_outbox",
     "core_telemetry", "core_rate_limits", "core_remote_frames", "core_containers"]) await sql("DELETE FROM " + table)
   await sql("DROP TABLE IF EXISTS foreman_checkpoints")
@@ -120,6 +146,13 @@ for (const [backend, skip] of backends) test("reverse copy restores a verified d
   assert.equal((await database("/api/jobs/" + task.id)).status, 503)
   assert.equal((await object("/api/jobs/" + task.id)).status, 503)
   assert.equal((await call("POST", "unfreeze", {})).status, 409)
+
+  const reopened = await reopenLegacy()
+  const restored = await reopened.object("/api/jobs/" + task.id)
+  assert.deepEqual([restored.status, restored.body?.task_id, restored.body?.prompt], [200, task.id, task.prompt])
+  const earlier = await reopened.object("/api/jobs/before-reverse")
+  assert.deepEqual([earlier.status, earlier.body?.prompt], [200, "Present in both stores"])
+  assert.deepEqual(await reopened.database("/api/jobs/" + task.id), { status: 503, retry: "5", body: unavailable })
 })
 
 for (const [backend, skip] of backends) test("the Worker answers from the database once the move is checked, on " + backend, { skip }, async t => {
