@@ -25,6 +25,8 @@ for (const mode of ["broker", "direct"])
         BLASTO_OAUTH_MODE: mode,
         BLASTO_OAUTH_GOOGLE_CLIENT_ID: "client",
         BLASTO_OAUTH_GOOGLE_CLIENT_SECRET: "test-confidential",
+        BLASTO_OAUTH_TIKTOK_CLIENT_ID: "key",
+        BLASTO_OAUTH_TIKTOK_CLIENT_SECRET: "test-confidential",
       },
       outboundService: async (req) => {
         calls.push([req.url, await req.text()])
@@ -89,6 +91,18 @@ for (const mode of ["broker", "direct"])
       await api(route + "?account_id=" + account_id)
     await api("oauth/google/revoke", { account_id })
     assert.equal((await api("accounts")).accounts.length, 0)
+    // TikTok calls the client ID a client key.
+    const tiktok = await api("oauth/tiktok/start", {})
+    const asked = new URL(tiktok.authorize_url).searchParams
+    assert.deepEqual([asked.get("client_key"), asked.get("client_id")], [mode === "broker" ? null : "key", null])
+    const creator = (await api("oauth/tiktok/callback", { code: "code", state: tiktok.state })).account
+    await api("oauth/tiktok/refresh", { account_id: creator.id })
+    for (const [at, kind] of [[-2, "authorization_code"], [-1, "refresh_token"]]) {
+      const form = Object.fromEntries(new URLSearchParams(calls.at(at)[1]))
+      assert.deepEqual([calls.at(at)[0], form.grant_type, form.client_key, form.client_secret, form.client_id],
+        ["https://open.tiktokapis.com/v2/oauth/token/", kind, "key", "test-confidential", undefined])
+    }
+    await api("oauth/tiktok/revoke", { account_id: creator.id })
     for (const url of [
       "http://127.1",
       "https://[::1]",

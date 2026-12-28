@@ -221,10 +221,10 @@ def request(method, url, headers, body=None, seen=None):
         conn.close()
 
 
-def sign_in(url, form, http):
+def sign_in(url, form, http, headers=None):
     """Ask a sign-in server for an access token."""
     try:
-        reply = http("POST", url, {"Content-Type": "application/x-www-form-urlencoded"}, urlencode(form).encode())
+        reply = http("POST", url, {"Content-Type": "application/x-www-form-urlencoded"} | (headers or {}), urlencode(form).encode())
     except HttpError as e:
         raise HttpError(e.status, step="exchange") from None
     token = reply.get("access_token") if isinstance(reply, dict) else None
@@ -557,6 +557,13 @@ def verify_cloudflare(a, token, http):
     raise ConnectorError(advice)
 
 
+def signed(sign, *given):
+    try:
+        return sign(*given)
+    except Exception:
+        raise ConnectorError("hub_private_key_invalid") from None
+
+
 def operation(a, route, method, d, http):
     p = a["provider"]
     c = a["credentials"]
@@ -564,12 +571,12 @@ def operation(a, route, method, d, http):
         return mailbox(a, route, method, d, http)
     token = next((x for x in map(c.get, ("access_token", "token", "api_key")) if isinstance(x, str) and x), "")
     action = "profile" if route == "test" else d.get("action") if route == "actions/invoke" else None
-    keys = [str(c.get(k) or "") for k in secrets_of(p) if k != "service_account_json"]
+    keys = [str(c.get(k) or "") for k in secrets_of(p) if k not in ("service_account_json", "private_key")]
     account, key_file = signing.service_account(c.get("service_account_json"))
     scheme = re.match(r"(bearer|bot|flyv1)\s", token, re.I)
     plan = rules.plan(dict(
         provider=p, auth_mode=a["auth_mode"], profile=action == "profile", settings=a.get("settings"), has=c, token=bool(token),
-        broken=any(re.search(r"[^\x20-\x7e]", x) for x in [token, *keys]), key_file=key_file,
+        broken=any(re.search(r"[^\x20-\x7e]", x) for x in [token, *keys]), key_file=key_file, pem="PRIVATE KEY" in str(c.get("private_key")),
         personal=token.startswith("pk_"), pair=":" in token, scheme=scheme[1].lower() if scheme else "",
         tenant=os.getenv("BLASTO_OAUTH_" + p.upper() + "_TENANT", ""), company=bool(d.get("company")),
         base=os.getenv("ORIGIN_API_URL", "").rstrip("/") if p == "origin" else "",
@@ -584,10 +591,15 @@ def operation(a, route, method, d, http):
     if plan["strip"]:
         token = token[len(plan["strip"]):].strip()
     exchanged = False
-    if plan["exchange"] == "client_credentials":
-        token = sign_in(plan["address"], dict(
-            grant_type="client_credentials", client_id=a["settings"]["client_id"], client_secret=c["client_secret"],
-            scope=plan["scope"]), http)
+    if plan["exchange"] in ("client_credentials", "refresh_token"):
+        ident, headers = dict(client_id=a["settings"]["client_id"], client_secret=c["client_secret"]), {}
+        if plan.get("style") == "basic":
+            headers["Authorization"] = "Basic " + base64.b64encode(":".join(ident.values()).encode()).decode()
+            ident = {}
+        more = dict(scope=plan["scope"], audience=plan.get("audience"),
+                    refresh_token=c["refresh_token"] if plan["exchange"] == "refresh_token" else "")
+        token = sign_in(plan["address"], dict(grant_type=plan["exchange"], **ident) | {k: v for k, v in more.items() if v},
+                        http, headers)
         exchanged = True
     if plan["exchange"] == "service_account":
         try:
@@ -597,6 +609,14 @@ def operation(a, route, method, d, http):
         token = sign_in(plan["address"], dict(
             grant_type="urn:ietf:params:oauth:grant-type:jwt-bearer", assertion=assertion), http)
         exchanged = True
+    if plan["exchange"] == "apple":
+        # Signed here, so Apple has not accepted it yet.
+        token = signed(signing.apple_token, c["private_key"], a["settings"]["key_id"], plan["issuer"],
+                       plan.get("audience"), plan.get("bundle"))
+        if plan.get("note"):
+            return Note(plan["note"]) if route == "test" else {}
+    if plan.get("signed_in"):
+        return {"signed_in": exchanged}
     filled = {str(k): str(v) for k, v in c.items()} | dict(token=token)
     h = {
         "Content-Type": "application/json",
@@ -605,7 +625,9 @@ def operation(a, route, method, d, http):
         **{k: re.sub(r"{(\w+)}", lambda m: filled[m[1]], v) for k, v in plan["headers"].items()},
     }
     if plan["basic"]:
-        h["Authorization"] = "Basic " + base64.b64encode(f"{plan['basic']}:{filled[plan['secret']]}".encode()).decode()
+        # Some services want the key as the user name. The plan then holds the whole pair and names no secret.
+        pair = f"{plan['basic']}:{filled[plan['secret']]}" if plan["secret"] else plan["basic"].replace("{token}", token)
+        h["Authorization"] = "Basic " + base64.b64encode(pair.encode()).decode()
     ops = CATALOG[p].get("operations", {})
     body = d.get("input", {})
     if route in ("actions/invoke", "test"):
@@ -616,6 +638,8 @@ def operation(a, route, method, d, http):
             method, url = url.split()
         if plan["query"]:
             body = {"query": plan["query"]}
+        elif "body" in plan:
+            body = plan["body"]
         elif p == "dropbox":
             body = None
     else:
@@ -730,8 +754,12 @@ def operation(a, route, method, d, http):
     if plan["from"] and plan["to"]:
         url = url.replace(plan["from"], plan["to"])
     url = re.sub(r"{(\w+)}", sub, url)
+    if plan.get("key"):
+        url += ("&" if "?" in url else "?") + urlencode({plan["key"]: token})
     if plan["exchange"] == "aws":
-        h |= signing.aws_headers(url, "sts", plan["region"], c)
+        h |= signing.aws_headers(url, plan.get("service", "sts"), plan["region"], c)
+    if plan["exchange"] == "cloudkit":
+        h |= signed(signing.cloudkit_headers, url, a["settings"]["key_id"], c["private_key"])
     try:
         result = http(
             method, url, h, json.dumps(body).encode() if method != "GET" else None
@@ -915,7 +943,7 @@ class Hub:
         style = o.get("style")
         basic = style in ("basic", "basic_form")
         if not basic:
-            payload.update(client_id=key)
+            payload[o.get("client", "client_id")] = key  # TikTok calls it a client key.
             if secret:
                 payload.update(client_secret=secret)
         try:
@@ -1256,8 +1284,8 @@ class Hub:
                 params.update(return_url=callback, client_state=state)
             else:
                 url = o["authorize"]
+                params[o.get("client", "client_id")] = key
                 params.update(
-                    client_id=key,
                     response_type="code",
                     state=state,
                     redirect_uri=callback,

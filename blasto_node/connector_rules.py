@@ -17,6 +17,29 @@ DETAILS = {
     "quickbooks": ["realm_id"],
     "bitbucket": ["username"],
     "railway": ["token_type"],
+    "sendgrid": ["region"],
+    "woocommerce": ["site", "consumer_key"],
+    "freshdesk": ["subdomain"],
+    "cloudinary": ["cloud_name", "key_id"],
+    "mux": ["key_id"],
+    "paypal": ["client_id", "environment"],
+    "plaid": ["client_id", "environment"],
+    "ups": ["client_id", "environment"],
+    "fedex": ["client_id", "environment"],
+    "usps": ["client_id", "environment"],
+    "amazon": ["client_id", "region"],
+    "auth0": ["domain", "client_id"],
+    "r2": ["r2_account_id", "bucket", "region"],
+    "appstore": ["issuer_id", "key_id", "bundle_id"],
+    "apns": ["team_id", "key_id", "bundle_id"],
+    "cloudkit": ["container", "key_id", "environment"],
+}
+# Where each service gives a token for a client ID and secret, live and for tests.
+SIGN_IN = {
+    "paypal": ("https://api-m.paypal.com/v1/oauth2/token", "https://api-m.sandbox.paypal.com/v1/oauth2/token"),
+    "ups": ("https://onlinetools.ups.com/security/v1/oauth/token", "https://wwwcie.ups.com/security/v1/oauth/token"),
+    "fedex": ("https://apis.fedex.com/oauth/token", "https://apis-sandbox.fedex.com/oauth/token"),
+    "usps": ("https://apis.usps.com/oauth2/v3/token", "https://apis-tem.usps.com/oauth2/v3/token"),
 }
 DATADOG = ["datadoghq.com", "us3.datadoghq.com", "us5.datadoghq.com", "datadoghq.eu", "ap1.datadoghq.com",
            "ap2.datadoghq.com", "uk1.datadoghq.com", "ddog-gov.com", "us2.ddog-gov.com"]
@@ -32,10 +55,7 @@ def label(value):
     return value if re.fullmatch(LABEL, value) else ""
 
 
-def jira_site(value):
-    host = host_of(value)
-    if label(host):
-        return "https://" + host + ".atlassian.net"
+def public_host(host):
     if "." not in host or not re.fullmatch("[a-z0-9.-]+", host) or host.endswith((".localhost", ".internal", ".local")):
         return ""
     try:
@@ -43,7 +63,23 @@ def jira_site(value):
             return ""
     except OSError:
         pass  # A name, not a number.
-    return "https://" + host
+    return host
+
+
+def jira_site(value):
+    host = host_of(value)
+    if label(host):
+        return "https://" + host + ".atlassian.net"
+    return "https://" + host if public_host(host) else ""
+
+
+def woo_site(value):
+    """The address of a store, which can be in a folder of a site. Pages of its dashboard are cut off."""
+    host = host_of(value)
+    address = re.split("[?#]", re.sub("^https?://", "", value, flags=re.I))[0]
+    path = re.split("/wp-(?:admin|json|login[.]php)(?:/|$)", "/" + address.partition("/")[2])[0].rstrip("/")
+    plain = "//" not in address and ".." not in path and re.fullmatch("[a-zA-Z0-9._/-]*", path)
+    return "https://" + host + path if public_host(host) and plain else ""
 
 
 def shopify_domain(value):
@@ -75,16 +111,28 @@ def detail(provider, name, given):
     if name == "region" and provider == "aws":
         return label(value.lower()) if "-" in value else ""
     if name == "region":
-        return matching("us|eu", value.lower())
+        return matching({"amazon": "na|eu|fe", "r2": "global|eu|us|fedramp"}.get(provider, "us|eu"), value.lower())
+    if name == "client_id" and provider != "azure":
+        return matching("[a-zA-Z0-9._-]+")
     if name == "site":
-        return jira_site(value) if provider == "jira" else datadog_site(value)
+        return {"jira": jira_site, "woocommerce": woo_site}.get(provider, datadog_site)(value)
     if name == "realm_id":
         return matching("[0-9]{1,32}", re.sub("[ -]", "", value))
     if name == "tenant_id":
         return matching(r"(?!.*\.\.)[a-zA-Z0-9][a-zA-Z0-9.-]{0,127}")
     return {
-        "domain": lambda: shopify_domain(value),
-        "subdomain": lambda: label(host_of(value).removesuffix(".zendesk.com")),
+        "domain": lambda: shopify_domain(value) if provider == "shopify" else public_host(host_of(value)),
+        "environment": lambda: matching("production|development" if provider == "cloudkit" else "production|sandbox", value.lower()),
+        "r2_account_id": lambda: matching("[a-f0-9]{32}", value.lower()),
+        "bucket": lambda: label(value),
+        "issuer_id": lambda: matching("[a-zA-Z0-9-]+"),
+        "team_id": lambda: matching("[a-zA-Z0-9]+"),
+        "bundle_id": lambda: matching("[a-zA-Z0-9.-]+"),
+        "container": lambda: matching(r"iCloud[.](?!.*\.\.)[a-zA-Z0-9._-]+"),
+        "subdomain": lambda: label(host_of(value).removesuffix("." + provider + ".com")),
+        "cloud_name": lambda: matching("[a-zA-Z0-9_-]+"),
+        "consumer_key": lambda: matching("[a-zA-Z0-9_-]+"),
+        "key_id": lambda: matching("[a-zA-Z0-9_-]+"),
         "token_type": lambda: matching("account|workspace|project"),
         "account_sid": lambda: matching("AC[a-zA-Z0-9]{32}"),
         "api_key_sid": lambda: matching("SK[a-zA-Z0-9]{32}"),
@@ -146,14 +194,38 @@ def plan(e):
                        address="https://login.microsoftonline.com/" + saved["tenant_id"] + "/oauth2/v2.0/token")
         elif not token:
             return refusal(missing)
-    elif provider == "gcp" and pasted:
+    elif provider == "r2":
+        if missing := absent("r2_account_id access_key_id secret_access_key"):
+            return refusal(missing)
+        # Buckets that must stay in one place have an address of their own. A key for one bucket cannot list the others.
+        place = saved.get("region") or "global"
+        host = saved["r2_account_id"] + ("" if place == "global" else "." + place) + ".r2.cloudflarestorage.com"
+        bucket = saved.get("bucket", "")
+        out.update(profile=f"GET https://{host}/" + (bucket + "?list-type=2&max-keys=1" if bucket else ""), exchange="aws",
+                   headers={}, region="auto", service="s3")
+    elif provider in ("appstore", "apns", "cloudkit"):
+        names = {"appstore": "issuer_id key_id bundle_id", "apns": "team_id key_id bundle_id", "cloudkit": "container key_id"}
+        if missing := absent(names[provider] + " private_key"):
+            return refusal(missing)
+        if not e.get("pem"):
+            return refusal(advice="hub_private_key_invalid")
+        if provider == "cloudkit":
+            place = saved.get("environment") or "production"
+            out.update(exchange="cloudkit", headers={}, profile="GET https://api.apple-cloudkit.com/database/1/"
+                       + saved["container"] + "/" + place + "/public/users/caller")
+        elif provider == "appstore":
+            out.update(exchange="apple", issuer=saved["issuer_id"], audience="appstoreconnect-v1", bundle=saved["bundle_id"])
+        else:
+            # Apple checks this key only with a real notification, so a test signs and sends nothing.
+            out.update(exchange="apple", issuer=saved["team_id"], note="hub_note_push_key")
+    elif provider in ("gcp", "firebase") and pasted:
         if has.get("service_account_json"):
             # The file must name an account and hold a private key.
             file = e.get("key_file")
             if not isinstance(file, dict) or not all(file.get(k) for k in ("client_email", "private_key", "pem")):
                 return refusal(advice="hub_key_file_invalid")
             out.update(exchange="service_account", address="https://oauth2.googleapis.com/token",
-                       scope="https://www.googleapis.com/auth/cloud-platform")
+                       scope="https://www.googleapis.com/auth/" + ("firebase.readonly" if provider == "firebase" else "cloud-platform"))
         elif not token:
             return refusal("service_account_json")
     elif provider == "twilio":
@@ -167,6 +239,28 @@ def plan(e):
         # Standard API keys cannot read the account itself.
         if key and test:
             out["profile"] = f"GET https://api.twilio.com/2010-04-01/Accounts/{account}/IncomingPhoneNumbers.json?PageSize=1"
+    elif provider in SIGN_IN or provider in ("amazon", "auth0"):
+        names = {"amazon": "client_id client_secret refresh_token", "auth0": "domain client_id client_secret"}
+        if missing := absent(names.get(provider, "client_id client_secret")):
+            return refusal(missing)
+        sandbox = saved.get("environment") == "sandbox"
+        out["exchange"] = "refresh_token" if provider == "amazon" else "client_credentials"
+        if provider == "amazon":
+            out.update(address="https://api.amazon.com/auth/o2/token", headers={"x-amz-access-token": "{token}"})
+            if saved.get("region"):
+                out.update(to="https://sellingpartnerapi-" + saved["region"], **{"from": "https://sellingpartnerapi-na"})
+        elif provider == "auth0":
+            site = "https://" + saved["domain"]
+            out.update(address=site + "/oauth/token", to=saved["domain"], audience=site + "/api/v2/", **{"from": "{domain}"})
+        else:
+            out["address"] = SIGN_IN[provider][sandbox]
+        if provider in ("paypal", "ups"):
+            out["style"] = "basic"
+        if provider == "paypal" and sandbox:
+            out.update(to="https://api-m.sandbox.paypal.com", **{"from": "https://api-m.paypal.com"})
+        if test and provider not in ("paypal", "amazon"):
+            # These have no small request to read. The sign-in itself proves the details.
+            out["signed_in"] = True
     elif provider == "trello":
         if not has.get("api_key"):
             return refusal("api_key")
@@ -209,6 +303,40 @@ def plan(e):
         out.update(to=saved.get("realm_id", ""), **{"from": "{company}"})
         if not out["to"] and not e.get("company"):
             return refusal("realm_id")
+    elif provider in ("woocommerce", "cloudinary", "mux", "freshdesk"):
+        # The names of the details that go into the address and before the secret.
+        place, user = {"woocommerce": ("site", "consumer_key"), "cloudinary": ("cloud_name", "key_id"),
+                       "mux": ("", "key_id"), "freshdesk": ("subdomain", "")}[provider]
+        if missing := absent(place + " " + user if place and user else place or user):
+            return refusal(missing)
+        out.update(headers={}, to=saved.get(place, ""), basic=saved.get(user, ""), **{"from": "{" + place + "}" if place else ""})
+        if provider == "woocommerce":
+            out["from"] = "https://{site}"
+        if not user:
+            # The key is the user name, and any password works.
+            out.update(basic="{token}:X", secret="")
+    elif provider == "plaid":
+        if missing := absent("client_id"):
+            return refusal(missing)
+        out.update(headers={"PLAID-CLIENT-ID": saved["client_id"], "PLAID-SECRET": "{token}"},
+                   body=dict(count=1, offset=0, country_codes=["US"]))
+        if saved.get("environment") == "sandbox":
+            out.update(to="https://sandbox.plaid.com", **{"from": "https://production.plaid.com"})
+    elif provider in ("openweather", "mapbox"):
+        # These services read the key only from the address.
+        out.update(headers={}, key="appid" if provider == "openweather" else "access_token")
+    elif provider == "gmaps":
+        out.update(headers={"X-Goog-Api-Key": "{token}", "X-Goog-FieldMask": "places.id"}, body=dict(textQuery="London", pageSize=1))
+    elif provider == "sendgrid":
+        if saved.get("region") == "eu":
+            out.update(to="https://api.eu.sendgrid.com", **{"from": "https://api.sendgrid.com"})
+    elif provider == "easypost":
+        # The key is the user name, and the password is empty.
+        out.update(headers={}, basic="{token}:", secret="")
+    elif provider == "shippo":
+        out["headers"] = {"Authorization": "ShippoToken {token}"}
+    elif provider == "bunny":
+        out["headers"] = {"AccessKey": "{token}"}
     elif provider == "railway":
         out["query"] = "{ me { id } }"
         if saved.get("token_type") == "workspace":
@@ -280,7 +408,7 @@ def outcome(e):
     elif code == "missing_permissions":
         key = "hub_fail_permission"
     # These services answer a wrong key with 400 or 403 instead of 401.
-    elif status == 403 and provider in ("aws", "datadog") or status == 400 and test and provider in ("xai", "gemini", "resend"):
+    elif status == 403 and provider in ("aws", "datadog", "easypost", "r2") or status == 400 and test and provider in ("xai", "gemini", "resend", "plaid", "gmaps"):
         key = "hub_fail_key"
     elif status == 401:
         key = wrong

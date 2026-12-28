@@ -67,6 +67,22 @@ class Connectors(unittest.TestCase):
             self.assertTrue(CATALOG[p]["oauth"]["pkce"])
             self.assertEqual(CATALOG[p]["auth_modes"], ["oauth", "api_key"])
 
+    def test_client_key(self):
+        """TikTok calls the client ID a client key."""
+        env = dict(BLASTO_OAUTH_MODE="direct", BLASTO_OAUTH_TIKTOK_CLIENT_ID="key", BLASTO_OAUTH_TIKTOK_CLIENT_SECRET="confidential-test")
+        with patch.dict(os.environ, env):
+            start = self.api("oauth/tiktok/start", {})
+            params = parse_qs(urlsplit(start["authorize_url"]).query)
+            self.assertEqual((params["client_key"], params.get("client_id")), (["key"], None))
+            with patch("blasto_node.connectors.exchange", return_value=dict(
+                    access_token="private-test", refresh_token="refresh-test")) as send:
+                account = self.api("oauth/tiktok/callback", dict(code="returned", state=start["state"]))["account"]
+                self.api("oauth/tiktok/refresh", dict(account_id=account["id"]))
+            for call, kind in zip(send.call_args_list, ("authorization_code", "refresh_token"), strict=True):
+                form = call.args[1]
+                self.assertEqual((form["grant_type"], form["client_key"], form["client_secret"], "client_id" in form),
+                                 (kind, "key", "confidential-test", False))
+
     def test_oauth(self):
         for mode in ["broker", "direct"]:
             os.environ["BLASTO_OAUTH_MODE"] = mode

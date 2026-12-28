@@ -285,12 +285,31 @@ export function companyId(value: string): string {
     return numeric(digits) && digits.chars() <= 32 ? digits : "";
 }
 
+/// Whether a host name can belong to a site on the internet.
+export function publicHost(host: string): boolean {
+    return host.includes(".") && alnum(host, ".-") && !host.endsWith(".localhost") && !host.endsWith(".internal") &&
+        !host.endsWith(".local") && publicNumber(host);
+}
+
 export function jiraSite(value: string): string {
     const host = hostOf(value);
     if (siteLabel(host) !== "") { return "https://" + host + ".atlassian.net"; }
-    const known = host.includes(".") && alnum(host, ".-") && !host.endsWith(".localhost") && !host.endsWith(".internal") &&
-        !host.endsWith(".local") && publicNumber(host);
-    return known ? "https://" + host : "";
+    return publicHost(host) ? "https://" + host : "";
+}
+
+/// The address of a store, which can be in a folder of a site. Pages of its dashboard are cut off.
+export function wooSite(value: string): string {
+    const host = hostOf(value);
+    let address = part(part(value, "?", 0), "#", 0);
+    if (address.toLowerCase().startsWith("https://")) { address = address.slice(8, address.chars()); }
+    else if (address.toLowerCase().startsWith("http://")) { address = address.slice(7, address.chars()); }
+    let path = "";
+    for (const folder of address.stripPrefix(part(address, "/", 0)).split("/")) {
+        if (["wp-admin", "wp-json", "wp-login.php"].includes(folder)) { break; }
+        if (folder !== "") { path = path + "/" + folder; }
+    }
+    const plain = !address.includes("//") && !path.includes("..") && (path === "" || alnum(path, "._/-"));
+    return publicHost(host) && plain ? "https://" + host + path : "";
 }
 
 export function shopifyDomain(value: string): string {
@@ -313,13 +332,28 @@ export function connectorDetail(provider: string, name: string, given: string): 
     if (provider === "zendesk" && name === "subdomain") { return siteLabel(hostOf(value).stripSuffix(".zendesk.com")); }
     if (provider === "quickbooks" && name === "realm_id") { return companyId(value); }
     if (provider === "datadog" && name === "site") { return datadogSite(value); }
-    if (provider === "newrelic" && name === "region") { return ["us", "eu"].includes(value.toLowerCase()) ? value.toLowerCase() : ""; }
+    if (provider === "woocommerce" && name === "site") { return wooSite(value); }
+    if (provider === "freshdesk" && name === "subdomain") { return siteLabel(hostOf(value).stripSuffix(".freshdesk.com")); }
+    if (["cloud_name", "consumer_key", "key_id"].includes(name)) { return alnum(value, "_-") ? value : ""; }
+    if ((provider === "newrelic" || provider === "sendgrid") && name === "region") { return ["us", "eu"].includes(value.toLowerCase()) ? value.toLowerCase() : ""; }
     if (provider === "railway" && name === "token_type") { return ["account", "workspace", "project"].includes(value) ? value : ""; }
     if (provider === "aws" && name === "region") { return value.includes("-") ? siteLabel(value.toLowerCase()) : ""; }
     if (provider === "twilio" && name === "account_sid") { return value.startsWith("AC") && value.chars() === 34 && alnum(value, "") ? value : ""; }
     if (provider === "twilio" && name === "api_key_sid") { return value.startsWith("SK") && value.chars() === 34 && alnum(value, "") ? value : ""; }
     if (provider === "azure" && name === "tenant_id") { return plainId(value) && alnum(value, ".-") && !value.includes("..") ? value : ""; }
     if (provider === "azure" && name === "client_id") { return siteLabel(value); }
+    if (name === "client_id") { return alnum(value, "._-") ? value : ""; }
+    if (provider === "cloudkit" && name === "environment") { return ["production", "development"].includes(value.toLowerCase()) ? value.toLowerCase() : ""; }
+    if (provider === "r2" && name === "region") { return ["global", "eu", "us", "fedramp"].includes(value.toLowerCase()) ? value.toLowerCase() : ""; }
+    if (name === "r2_account_id") { return cloudflareAccount(value) ? value.toLowerCase() : ""; }
+    if (name === "bucket") { return siteLabel(value); }
+    if (name === "issuer_id") { return alnum(value, "-") ? value : ""; }
+    if (name === "team_id") { return alnum(value, "") ? value : ""; }
+    if (name === "bundle_id") { return alnum(value, ".-") ? value : ""; }
+    if (name === "container") { return value.startsWith("iCloud.") && value !== "iCloud." && alnum(value, "._-") && !value.stripPrefix("iCloud.").includes("..") ? value : ""; }
+    if (name === "environment") { return ["production", "sandbox"].includes(value.toLowerCase()) ? value.toLowerCase() : ""; }
+    if (provider === "auth0" && name === "domain") { return publicHost(hostOf(value)) ? hostOf(value) : ""; }
+    if (provider === "amazon" && name === "region") { return ["na", "eu", "fe"].includes(value.toLowerCase()) ? value.toLowerCase() : ""; }
     if (provider === "planetscale" && name === "service_token_id") { return alnum(value, "_-") ? value : ""; }
     if (provider === "bitbucket" && name === "username") { return value.includes(":") || spaced(value) ? "" : value; }
     return "";
@@ -327,7 +361,18 @@ export function connectorDetail(provider: string, name: string, given: string): 
 
 /// The details that are not secret for each provider. The host keeps them apart from the credentials and shows them again.
 export function detailNames(provider: string): string {
-    if (provider === "aws" || provider === "newrelic") { return "region"; }
+    if (provider === "aws" || provider === "newrelic" || provider === "sendgrid") { return "region"; }
+    if (provider === "woocommerce") { return "site consumer_key"; }
+    if (provider === "freshdesk") { return "subdomain"; }
+    if (provider === "cloudinary") { return "cloud_name key_id"; }
+    if (provider === "mux") { return "key_id"; }
+    if (["paypal", "plaid", "ups", "fedex", "usps"].includes(provider)) { return "client_id environment"; }
+    if (provider === "amazon") { return "client_id region"; }
+    if (provider === "auth0") { return "domain client_id"; }
+    if (provider === "r2") { return "r2_account_id bucket region"; }
+    if (provider === "appstore") { return "issuer_id key_id bundle_id"; }
+    if (provider === "apns") { return "team_id key_id bundle_id"; }
+    if (provider === "cloudkit") { return "container key_id environment"; }
     if (provider === "azure") { return "tenant_id client_id"; }
     if (provider === "jira") { return "site email"; }
     if (provider === "datadog") { return "site"; }
@@ -383,10 +428,18 @@ export function header(name: string, template: string): string {
     return quoted(name) + ":" + quoted(template);
 }
 
+/// Where a service gives a token for a client ID and secret, live or for tests.
+export function signInAddress(provider: string, sandbox: boolean): string {
+    if (provider === "paypal") { return "https://api-m." + (sandbox ? "sandbox." : "") + "paypal.com/v1/oauth2/token"; }
+    if (provider === "ups") { return "https://" + (sandbox ? "wwwcie" : "onlinetools") + ".ups.com/security/v1/oauth/token"; }
+    if (provider === "fedex") { return "https://apis" + (sandbox ? "-sandbox" : "") + ".fedex.com/oauth/token"; }
+    return provider === "usps" ? "https://apis" + (sandbox ? "-tem" : "") + ".usps.com/oauth2/v3/token" : "";
+}
+
 /// How to sign one request to a provider. Evidence holds the saved details and which credentials exist, never their values.
 /// Templates name a credential in braces and the host fills it in. "profile" replaces the test request of the catalog,
 /// "from" and "to" replace part of its address, and "exchange" names a grant to obtain first. A Google Cloud key file must
-/// name an account and hold a private key. "key_file" says only whether it does.
+/// name an account and hold a private key. "key_file" says only whether it does, and "pem" whether an Apple key looks whole.
 export function connectorPlan(value: string): string {
     const m = parsed(value);
     const provider = text(m, "/provider");
@@ -405,6 +458,8 @@ export function connectorPlan(value: string): string {
     let address = "";
     let scope = "";
     let region = "";
+    // Only a few services need these, so they are left out for the others.
+    let more = "";
 
     // A line break or another character that no key has cannot enter a header.
     if (yes(m, "/broken")) { return refusal("", "hub_fail_key"); }
@@ -426,13 +481,42 @@ export function connectorPlan(value: string): string {
             address = "https://login.microsoftonline.com/" + text(m, "/settings/tenant_id") + "/oauth2/v2.0/token";
             scope = "https://management.azure.com/.default";
         } else if (!yes(m, "/token")) { return refusal(missing, ""); }
-    } else if (provider === "gcp" && pasted) {
+    } else if (provider === "r2") {
+        const missing = absent(m, "r2_account_id access_key_id secret_access_key");
+        if (missing !== "") { return refusal(missing, ""); }
+        // Buckets that must stay in one place have an address of their own. A key for one bucket cannot list the others.
+        const place = text(m, "/settings/region");
+        const bucket = text(m, "/settings/bucket");
+        profile = "GET https://" + text(m, "/settings/r2_account_id") + (place === "" || place === "global" ? "" : "." + place) +
+            ".r2.cloudflarestorage.com/" + (bucket === "" ? "" : bucket + "?list-type=2&max-keys=1");
+        exchange = "aws";
+        headers = "";
+        region = "auto";
+        more = ",\"service\":\"s3\"";
+    } else if (["appstore", "apns", "cloudkit"].includes(provider)) {
+        const kind = provider === "appstore" ? "issuer_id key_id bundle_id" : provider === "apns" ? "team_id key_id bundle_id" : "container key_id";
+        const missing = absent(m, kind + " private_key");
+        if (missing !== "") { return refusal(missing, ""); }
+        if (!yes(m, "/pem")) { return refusal("", "hub_private_key_invalid"); }
+        exchange = provider === "cloudkit" ? "cloudkit" : "apple";
+        if (provider === "cloudkit") {
+            const place = text(m, "/settings/environment");
+            headers = "";
+            profile = "GET https://api.apple-cloudkit.com/database/1/" + text(m, "/settings/container") + "/" +
+                (place === "" ? "production" : place) + "/public/users/caller";
+        } else if (provider === "appstore") {
+            more = ",\"issuer\":" + quoted(text(m, "/settings/issuer_id")) + ",\"audience\":\"appstoreconnect-v1\",\"bundle\":" + quoted(text(m, "/settings/bundle_id"));
+        } else {
+            // Apple checks this key only with a real notification, so a test signs and sends nothing.
+            more = ",\"issuer\":" + quoted(text(m, "/settings/team_id")) + ",\"note\":\"hub_note_push_key\"";
+        }
+    } else if ((provider === "gcp" || provider === "firebase") && pasted) {
         if (yes(m, "/has/service_account_json")) {
             const complete = yes(m, "/key_file/client_email") && yes(m, "/key_file/private_key") && yes(m, "/key_file/pem");
             if (!complete) { return refusal("", "hub_key_file_invalid"); }
             exchange = "service_account";
             address = "https://oauth2.googleapis.com/token";
-            scope = "https://www.googleapis.com/auth/cloud-platform";
+            scope = "https://www.googleapis.com/auth/" + (provider === "firebase" ? "firebase.readonly" : "cloud-platform");
         } else if (!yes(m, "/token")) { return refusal("service_account_json", ""); }
     } else if (provider === "twilio") {
         const key = text(m, "/settings/api_key_sid");
@@ -446,6 +530,29 @@ export function connectorPlan(value: string): string {
         to = account;
         // Standard API keys cannot read the account itself.
         if (key !== "" && test) { profile = "GET https://api.twilio.com/2010-04-01/Accounts/" + account + "/IncomingPhoneNumbers.json?PageSize=1"; }
+    } else if (["paypal", "ups", "fedex", "usps", "amazon", "auth0"].includes(provider)) {
+        const seller = provider === "amazon";
+        const missing = absent(m, (provider === "auth0" ? "domain " : "") + "client_id client_secret" + (seller ? " refresh_token" : ""));
+        if (missing !== "") { return refusal(missing, ""); }
+        const sandbox = text(m, "/settings/environment") === "sandbox";
+        exchange = seller ? "refresh_token" : "client_credentials";
+        address = signInAddress(provider, sandbox);
+        if (seller) {
+            address = "https://api.amazon.com/auth/o2/token";
+            headers = header("x-amz-access-token", "{token}");
+            const place = text(m, "/settings/region");
+            if (place !== "") { from = "https://sellingpartnerapi-na"; to = "https://sellingpartnerapi-" + place; }
+        }
+        if (provider === "auth0") {
+            from = "{domain}";
+            to = text(m, "/settings/domain");
+            address = "https://" + to + "/oauth/token";
+            more = ",\"audience\":" + quoted("https://" + to + "/api/v2/");
+        }
+        if (provider === "paypal" || provider === "ups") { more = ",\"style\":\"basic\""; }
+        if (provider === "paypal" && sandbox) { from = "https://api-m.paypal.com"; to = "https://api-m.sandbox.paypal.com"; }
+        // These have no small request to read. The sign-in itself proves the details.
+        if (test && !seller && provider !== "paypal") { more = more + ",\"signed_in\":true"; }
     } else if (provider === "trello") {
         const missing = absent(m, "api_key");
         if (missing !== "") { return refusal(missing, ""); }
@@ -490,6 +597,44 @@ export function connectorPlan(value: string): string {
         from = "{company}";
         to = text(m, "/settings/realm_id");
         if (to === "" && !yes(m, "/company")) { return refusal("realm_id", ""); }
+    } else if (["woocommerce", "cloudinary", "mux", "freshdesk"].includes(provider)) {
+        const missing = absent(m, detailNames(provider));
+        if (missing !== "") { return refusal(missing, ""); }
+        if (provider === "woocommerce") { from = "https://{site}"; to = text(m, "/settings/site"); basic = text(m, "/settings/consumer_key"); }
+        if (provider === "cloudinary") { from = "{cloud_name}"; to = text(m, "/settings/cloud_name"); basic = text(m, "/settings/key_id"); }
+        if (provider === "mux") { basic = text(m, "/settings/key_id"); }
+        if (provider === "freshdesk") {
+            from = "{subdomain}";
+            to = text(m, "/settings/subdomain");
+            // The key is the user name, and any password works.
+            basic = "{token}:X";
+            secret = "";
+        }
+    }
+    // Blasto counts each "else if" as one level deeper, up to 32, so the rest of the services start a new chain.
+    if (provider === "plaid") {
+        const missing = absent(m, "client_id");
+        if (missing !== "") { return refusal(missing, ""); }
+        headers = header("PLAID-CLIENT-ID", text(m, "/settings/client_id")) + "," + header("PLAID-SECRET", "{token}");
+        more = ",\"body\":{\"count\":1,\"offset\":0,\"country_codes\":[\"US\"]}";
+        if (text(m, "/settings/environment") === "sandbox") { from = "https://production.plaid.com"; to = "https://sandbox.plaid.com"; }
+    } else if (provider === "openweather" || provider === "mapbox") {
+        // These services read the key only from the address.
+        headers = "";
+        more = ",\"key\":" + quoted(provider === "mapbox" ? "access_token" : "appid");
+    } else if (provider === "gmaps") {
+        headers = header("X-Goog-Api-Key", "{token}") + "," + header("X-Goog-FieldMask", "places.id");
+        more = ",\"body\":{\"textQuery\":\"London\",\"pageSize\":1}";
+    } else if (provider === "sendgrid") {
+        if (text(m, "/settings/region") === "eu") { from = "https://api.sendgrid.com"; to = "https://api.eu.sendgrid.com"; }
+    } else if (provider === "easypost") {
+        // The key is the user name, and the password is empty.
+        basic = "{token}:";
+        secret = "";
+    } else if (provider === "shippo") {
+        headers = header("Authorization", "ShippoToken {token}");
+    } else if (provider === "bunny") {
+        headers = header("AccessKey", "{token}");
     } else if (provider === "railway") {
         const kind = text(m, "/settings/token_type");
         query = "{ me { id } }";
@@ -536,7 +681,7 @@ export function connectorPlan(value: string): string {
     return "{\"missing\":\"\",\"advice\":\"\",\"headers\":{" + (basic === "" ? headers : "") + "},\"basic\":" + quoted(basic) +
         ",\"secret\":" + quoted(secret) + ",\"strip\":" + quoted(strip) + ",\"profile\":" + quoted(profile) + ",\"query\":" + quoted(query) +
         ",\"from\":" + quoted(from) + ",\"to\":" + quoted(to) + ",\"exchange\":" + quoted(exchange) + ",\"address\":" + quoted(address) +
-        ",\"scope\":" + quoted(scope) + ",\"region\":" + quoted(region) + "}";
+        ",\"scope\":" + quoted(scope) + ",\"region\":" + quoted(region) + more + "}";
 }
 
 /// What a refused request means: {"ok":...,"key":"..."} with a catalog message. The cause is "" for a plain request,
@@ -570,8 +715,8 @@ export function connectorOutcome(value: string): string {
     else if (cause === "exchange") { key = "hub_fail_key"; }
     else if (code === "missing_permissions") { key = "hub_fail_permission"; }
     // These services answer a wrong key with 400 or 403 instead of 401.
-    else if ((status === 403 && ["aws", "datadog"].includes(provider)) ||
-        (status === 400 && test && ["xai", "gemini", "resend"].includes(provider))) { key = "hub_fail_key"; }
+    else if ((status === 403 && ["aws", "datadog", "easypost", "r2"].includes(provider)) ||
+        (status === 400 && test && ["xai", "gemini", "resend", "plaid", "gmaps"].includes(provider))) { key = "hub_fail_key"; }
     else if (status === 401) { key = wrong; }
     else if (status === 403) { key = "hub_fail_permission"; }
     else if (status === 404 || status === 410 || status < 400) { key = "hub_fail_address"; }
