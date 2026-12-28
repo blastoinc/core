@@ -4,6 +4,7 @@
 // it runs on its own, not beside the other database tests.
 import assert from "node:assert/strict"
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto"
+import { createInterface } from "node:readline"
 import test from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { Miniflare, Response } from "miniflare"
@@ -56,10 +57,25 @@ const renamed = `
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-function directWorker(name, backend) {
+const tracedEntry = `
+  import worker from "./index.js"
+  export * from "./index.js"
+  export default {
+    async fetch(request, env, ctx) {
+      const trace = request.headers.get("X-Core-Fixture-Trace")
+      if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " worker")
+      const response = await worker.fetch(request, env, ctx)
+      if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " worker-" + response.status)
+      return response
+    },
+    scheduled: (event, env, ctx) => worker.scheduled(event, env, ctx),
+  }`
+
+function directWorker(name, backend, trace = false) {
   const mysql = backend === "mysql"
   return {
-    name, modules: [...(mysql ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
+    name, modules: [...(mysql || trace ? [{ type: "ESModule", path: "entry.js", contents: mysql ? renamed : tracedEntry }] : []),
+      ...modules(bundle())],
     compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
     d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
   }
@@ -79,8 +95,16 @@ async function fixtureSql(t, backend, mf, name) {
 }
 
 async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings, outbound, httpDispatch = false } = {}) {
+  const trace = backend === "d1" && httpDispatch && process.env.CI === "true"
+  const traces = new Map()
+  let traceId = 0
+  const watch = (stream, output) => createInterface({ input: stream }).on("line", line => {
+    const event = /CORE_FIXTURE_TRACE (\d+) ([\w-]+)/.exec(line)
+    if (event) traces.get(Number(event[1]))?.push(event[2])
+    else output.write(line + "\n")
+  })
   const shared = name => ({
-    ...directWorker(name, backend),
+    ...directWorker(name, backend, trace),
     ...(name === "object" ? { routes: ["core.test/*"] } : {}),
     outboundService: async request => {
       if (github && new URL(request.url).origin === "https://api.github.com") return github(request)
@@ -99,13 +123,20 @@ async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings,
   // Dispatch through HTTP without changing the origin shared by the Workers.
   const router = { name: "fixture-router", routes: ["http-fixture.test/*"], modules: true,
     serviceBindings: { object: "object", database: "database", late: "late" }, script: `
-      export default { fetch(request, env) {
+      export default { async fetch(request, env) {
         const url = new URL(request.url), end = url.pathname.indexOf("/", 1)
         const worker = env[url.pathname.slice(1, end)]
-        return worker.fetch(new Request(${JSON.stringify(origin)} + url.pathname.slice(end) + url.search, request))
+        const trace = request.headers.get("X-Core-Fixture-Trace")
+        if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " router")
+        const response = await worker.fetch(new Request(${JSON.stringify(origin)} + url.pathname.slice(end) + url.search, request))
+        if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " router-" + response.status)
+        return response
       } }
     ` }
-  const mf = new Miniflare({ workers: [
+  const mf = new Miniflare({ ...(trace && { handleRuntimeStdio(stdout, stderr) {
+    watch(stdout, process.stdout)
+    watch(stderr, process.stderr)
+  } }), workers: [
     ...(httpDispatch ? [router] : []),
     { ...shared("object"), bindings, durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } },
     { ...shared("database"), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
@@ -129,13 +160,20 @@ async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings,
     const send = await request(name)
     return async (path, { method = "GET", body, token = "admin-token", headers = {} } = {}) => {
       const signal = httpDispatch ? AbortSignal.timeout(30_000) : undefined
+      const id = trace ? ++traceId : undefined
+      if (id) traces.set(id, [])
       // Use an independent loopback connection for each routed request.
       const response = await send(path, { method, body: body && JSON.stringify(body), signal,
         headers: { Authorization: "Bearer " + token, "Content-Type": "application/json",
-          ...(httpDispatch && { Connection: "close" }), ...headers } }).catch(error => {
-        if (signal?.aborted) throw new Error(method + " " + path.split("?")[0] + " timed out", { cause: error })
+          ...(httpDispatch && { Connection: "close" }), ...(id && { "X-Core-Fixture-Trace": String(id) }), ...headers } }).catch(async error => {
+        if (signal?.aborted) {
+          const stages = id ? traces.get(id)?.join(" -> ") || "none" : "unavailable"
+          const store = id ? await Promise.race([sql("SELECT 1 AS ready").then(() => "ready", () => "failed"),
+            sleep(2000, "timed out", { ref: false })]) : "unavailable"
+          throw new Error(`${method} ${path.split("?")[0]} timed out (${stages}, database ${store})`, { cause: error })
+        }
         throw error
-      })
+      }).finally(() => { if (id) traces.delete(id) })
       return { status: response.status, retry: response.headers.get("Retry-After"), body: await response.json().catch(() => null) }
     }
   }
