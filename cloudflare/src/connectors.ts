@@ -1,5 +1,7 @@
 import { allows, ask, decide, holds, textKinds, urlFacts, verdict } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
+import { hash } from "./auth"
+import { isRequestEffectPause, RequestEffectChanged } from "./db/request_effects"
 import { userKey } from "./tenants"
 import { isMessage, t, type MessageKey } from "./i18n"
 import type { Language } from "./languages"
@@ -9,7 +11,7 @@ import shareFields from "../../blasto_node/share_fields.json"
 import shareActions from "../../blasto_node/share_actions.json"
 import catalog from "../../blasto_node/catalog.json"
 import { oauthClient } from "./connections"
-import { authorize, exchangeGrant, grantDue, granted, GrantError, refreshGrant, type Grant } from "./oauth"
+import { authorize, exchangeGrant, grantDue, granted, GrantError, refreshGrant, type Grant, type OAuthExchangeEffects } from "./oauth"
 import { appleToken, awsHeaders, cloudkitHeaders, googleAssertion, serviceAccount, type AwsKeys } from "./signing"
 import type { Fleet } from "./fleet"
 import type { Env } from "./index"
@@ -22,6 +24,18 @@ interface Account {
   credentials: Data
   [key: string]: any
 }
+
+export interface HubOAuthPending {
+  owner_user_id?: string
+  custom?: string
+  exp: number
+  provider: string
+  verifier?: string
+  redirect: string
+  label?: string
+  client_digest?: string
+}
+
 export const meta = {
   api_version: "2026-12-22",
   capabilities: [
@@ -568,15 +582,18 @@ export class Hub {
     private fleet: Fleet,
     private env: Env,
     private current = "owner",
+    private oauthEffects?: OAuthExchangeEffects<HubOAuthPending>,
   ) {}
   handle(url: URL, method: Method, body: Data, lang: Language = "en", current = this.current, gate?: () => void, delegated = false) {
     const task = this.queue.then(() => {
       // Check the live pause, lease and approval after earlier connector requests finish.
       gate?.()
-      return new Hub(this.fleet, this.env, current).run(url, method, { ...Object.fromEntries(url.searchParams), ...body }, lang, delegated, !!gate)
+      return new Hub(this.fleet, this.env, current, this.oauthEffects)
+        .run(url, method, { ...Object.fromEntries(url.searchParams), ...body }, lang, delegated, !!gate)
         .catch((e) => {
           // A policy runtime failure is a service failure, not a connector failure.
           if (isBlastoRuntimeError(e)) throw e
+          if (isRequestEffectPause(e) || e instanceof RequestEffectChanged) throw e
           return json({ error: e instanceof ConnectorError ? e.text(lang) : t("hub_failure", lang) }, 400)
         })
         .then((response) => {
@@ -793,10 +810,9 @@ export class Hub {
     const accounts = this.db.accounts
     if (kind === "oauth") {
       check(parts.length === 3 && (m === "POST" || (m === "GET" && ["start", "callback"].includes(action))))
-      const customAccount =
-        id === "custom"
-          ? this.db.custom[action === "callback" ? this.db.pending[d.state].custom : d.account_id]
-          : null
+      const pending: Record<string, HubOAuthPending> = this.db.pending
+      const flow = action === "callback" ? this.oauthEffects?.pending(d.state) ?? pending[d.state] : undefined
+      const customAccount = id === "custom" ? this.db.custom[action === "callback" ? flow?.custom ?? "" : d.account_id] : null
       let c = client(id)
       if (customAccount) {
         validateCustom(customAccount, local)
@@ -806,7 +822,7 @@ export class Hub {
       check(c)
       c.callback = c.callback.replace("/connections/", "/connectors/")
       if (!c.broker) c.redirect_uri = c.callback
-      const pending = this.db.pending
+      const clientDigest = this.oauthEffects ? await hash(JSON.stringify([c, customAccount])) : undefined
       if (action === "start") {
         const state = crypto.randomUUID(),
           start = await authorize(c, state)
@@ -819,6 +835,7 @@ export class Hub {
           verifier: start.verifier,
           redirect: c.redirect_uri,
           label: d.account_label,
+          client_digest: clientDigest,
         }
         await this.save()
         return m === "GET"
@@ -826,7 +843,11 @@ export class Hub {
           : json({ authorize_url: start.url, state, oauth_mode: c.broker ? "broker" : "direct" })
       }
       if (action === "callback") {
-        const flow = pending[d.state]
+        if (this.oauthEffects && flow) {
+          const users = usersOf(this.fleet)
+          check(allows("connectionCallback", { active: Object.hasOwn(users, this.current) && users[this.current].active,
+            same_client: flow.client_digest === undefined || flow.client_digest === clientDigest }))
+        }
         if (m === "GET" && flow && (d.error || !d.code) && (flow.owner_user_id ?? "owner") === this.current &&
             flow.provider === id && flow.exp > Date.now() && flow.redirect === c.redirect_uri) {
           delete pending[d.state]
@@ -834,15 +855,20 @@ export class Hub {
           return redirect("/?oauth=connect#settings")
         }
         check((flow?.owner_user_id ?? "owner") === this.current && flow?.provider === id && flow.exp > Date.now() && d.code && flow.redirect === c.redirect_uri)
-        delete pending[d.state]
-        await this.save()
-        const credentials = await exchangeGrant(c, d.code, flow.verifier)
+        const consume = async () => {
+          delete pending[d.state]
+          await this.save()
+        }
+        const perform = () => exchangeGrant(c, d.code, flow.verifier)
+        const credentials = this.oauthEffects ? await this.oauthEffects.exchange(d.state, flow,
+          await hash(JSON.stringify([d.state, this.current, clientDigest, d.code])), consume, perform) : await consume().then(perform)
         if (customAccount) {
           Object.assign(customAccount.credentials, credentials)
           await this.save()
+          this.oauthEffects?.saved(this.current)
           return json({ connector: metadata(customAccount) })
         }
-        return this.edit("accounts", "POST", {
+        const answer = await this.edit("accounts", "POST", {
           provider: id,
           credentials,
           auth_mode: "oauth",
@@ -851,6 +877,8 @@ export class Hub {
           // QuickBooks names the company only in this redirect.
           ...(allows("callbackCompany", { provider: id, realm_id: d.realmId ?? null }) ? { settings: { realm_id: d.realmId } } : {}),
         })
+        this.oauthEffects?.saved(this.current)
+        return answer
       }
       if (customAccount) {
         const credentials = customAccount.credentials

@@ -241,6 +241,8 @@ export function storeRoute(value: string): string {
             return "connections-oauth";
         }
     }
+    if (group === "connectors" && name === "oauth" && parts.length === 6 && alnum(parts[4] ?? "", "_-") &&
+        ["GET", "POST"].includes(method) && ["start", "callback"].includes(parts[5] ?? "")) { return "hub-oauth"; }
     if (group === "vcs" && ["prs", "actions"].includes(name) && ["GET", "POST"].includes(method)) { return "vcs"; }
     if (group === "migration") { return parts.length === 4 ? "move" : "later"; }
     if (method === "GET") {

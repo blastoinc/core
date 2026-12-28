@@ -634,6 +634,62 @@ for (const [backend, skip] of backends) test("Connections OAuth spends its state
   assert.doesNotMatch(JSON.stringify(ciphertext), /fixture-oauth-grant|fixture-oauth-renewal/)
 })
 
+for (const [backend, skip] of backends) test("Hub OAuth spends the encrypted pending state on " + backend, { skip }, async t => {
+  const base = "/api/connectors/oauth/github/", exchanges = []
+  const bearer = { Authorization: "Bearer admin-token" }
+  let replay, refused
+  const { database, run, sql, request } = await pair(t, backend, {
+    extraBindings: { BLASTO_CONNECTOR_KEY: "hub-oauth-fixture", BLASTO_OAUTH_GITHUB_CLIENT_ID: "hub-oauth-client",
+      BLASTO_OAUTH_GITHUB_CLIENT_SECRET: "hub-oauth-secret" },
+    outbound: async incoming => {
+      if (incoming.url !== "https://github.com/login/oauth/access_token") return
+      exchanges.push(await incoming.json())
+      if (exchanges.length === 1) refused = (await replay()).status
+      return Response.json({ access_token: "fixture-hub-exchange", refresh_token: "fixture-hub-refresh" })
+    },
+  })
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const legacy = await request("object"), first = await request("database"), second = await request("late")
+  async function begin(send, label) {
+    const response = await send(base + "start", { method: "POST", headers: { ...bearer, "Content-Type": "application/json" },
+      body: JSON.stringify({ account_label: label }) })
+    assert.equal(response.status, 200)
+    const body = await response.json(), target = new URL(body.authorize_url)
+    assert.equal(target.searchParams.get("state"), body.state)
+    assert.equal(target.searchParams.get("code_challenge_method"), "S256")
+    return { state: body.state, challenge: target.searchParams.get("code_challenge") }
+  }
+  const flow = await begin(legacy, "Migrated Hub consent")
+  const moved = await run("--skip-backup")
+  assert.equal(moved.code, 0, moved.lines.join("\n"))
+  const path = base + "callback?" + new URLSearchParams({ state: flow.state, code: "hub-code" })
+  replay = () => second(path, { method: "POST", headers: bearer, redirect: "manual" })
+  assert.equal((await first(path, { redirect: "manual" })).status, 401)
+  const response = await first(path, { headers: bearer, redirect: "manual" })
+  assert.equal(response.status, 302)
+  assert.equal(response.headers.get("Location"), "/?oauth=connected#settings")
+  assert.equal(refused, 400)
+  assert.equal(exchanges.length, 1)
+  assert.equal(exchanges[0].redirect_uri, "https://core.test" + base + "callback")
+  assert.equal(createHash("sha256").update(exchanges[0].code_verifier).digest("base64url"), flow.challenge)
+  const after = await database("/api/connectors/accounts")
+  assert.equal(after.status, 200)
+  assert.deepEqual(after.body.accounts.map(value => value.account_label), ["Migrated Hub consent"])
+  const encrypted = await sql("SELECT value FROM core_secrets WHERE kind='connectors'")
+  assert.ok(encrypted.length > 0)
+  assert.doesNotMatch(JSON.stringify(encrypted), /fixture-hub-exchange|fixture-hub-refresh/)
+
+  const cancelled = await begin(second, "Cancelled Hub consent")
+  const cancellation = await first(base + "callback?" + new URLSearchParams({ state: cancelled.state, error: "access_denied" }),
+    { headers: bearer, redirect: "manual" })
+  assert.equal(cancellation.status, 302)
+  assert.equal(cancellation.headers.get("Location"), "/?oauth=connect#settings")
+  const later = await second(base + "callback?" + new URLSearchParams({ state: cancelled.state, code: "late-hub-code" }),
+    { method: "POST", headers: bearer, redirect: "manual" })
+  assert.equal(later.status, 400)
+  assert.equal(exchanges.length, 1)
+})
+
 for (const [backend, skip] of backends) test("app model calls commit their usage before dispatch on " + backend, { skip }, async t => {
   const owner = "owner", user = "model-user", requests = [], path = "/api/v1/ai/route"
   const research = { api_version: "1", task: "pulse.research", locale: "en", model: "auto", input: { industry: "Retail" } }

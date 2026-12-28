@@ -87,12 +87,14 @@ export interface PendingConnection {
 }
 
 /** A database callback consumes its state before it sends the one-use code. */
-export interface ConnectionOAuthEffects {
-  pending(key: string): PendingConnection | undefined
-  exchange(key: string, pending: PendingConnection, fingerprint: string, consume: () => void,
+export interface OAuthExchangeEffects<Pending> {
+  pending(key: string): Pending | undefined
+  exchange(key: string, pending: Pending, fingerprint: string, consume: () => Promise<void> | void,
     perform: () => Promise<Grant>): Promise<Grant>
   saved(user: string): void
 }
+
+export type ConnectionOAuthEffects = OAuthExchangeEffects<PendingConnection>
 
 function grant(result: TokenResponse, previous?: Grant): Grant {
   const out: Grant = { access_token: result.access_token! }

@@ -905,6 +905,9 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s35:/api/conne
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s38:/api/connections/oauth/github/callback\",\"/waits\":\"f\"}") === "connections-oauth");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s38:/api/connections/oauth/github/callback\",\"/waits\":\"f\"}") === "connections-oauth");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s35:/api/connections/oauth/github/start\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s34:/api/connectors/oauth/github/start\",\"/waits\":\"f\"}") === "hub-oauth");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s37:/api/connectors/oauth/github/callback\",\"/waits\":\"f\"}") === "hub-oauth");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s36:/api/connectors/oauth/github/refresh\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s37:/api/connectors/accounts/example/test\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s25:/api/connectors/mail/send\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s32:/api/connectors/1password/status\",\"/waits\":\"f\"}") === "later");

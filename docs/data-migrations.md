@@ -100,6 +100,8 @@ Email and the renewal of OAuth tokens no longer happen inside the request. Core 
 
 Connections OAuth retains in-flight consent across the move. The callback page checks its state cookie and continues with a POST. That POST spends the pending record before sending the code to the provider, so two database Workers cannot send it twice.
 
+Connector Hub OAuth keeps its own in-flight consent in the encrypted connector record. Its authenticated callback spends that state before exchange and retains the browser redirect or JSON response for the requested method.
+
 Blasto Pulse and Blasto Command Center can use `POST /api/v1/ai/route` in database mode. Each provider attempt has its own committed Trust usage reservation. Core saves observed usage after the call and rechecks the caller before returning the result.
 
 Worker model requests through `POST /api/nodes/ai-chat` and `POST /api/nodes/workers-ai` also reserve usage in the database before contacting a provider. The reservation checks the current worker token, node and any active job lease. If that lease ends during the call, the completed usage belongs to the job owner and the reply is refused.

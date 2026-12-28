@@ -2,13 +2,13 @@
 import { Access } from "../access"
 import { allows, decide } from "../blasto-policy"
 import { hash } from "../auth"
-import { Hub } from "../connectors"
+import { Hub, type HubOAuthPending } from "../connectors"
 import { CoreService, type Host } from "../core_service"
 import { notifier } from "../email"
 import type { Fleet, GitHubPullHooks } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
-import type { ConnectionOAuthEffects, PendingConnection } from "../oauth"
+import type { OAuthExchangeEffects, PendingConnection } from "../oauth"
 import type { VcsRequestEffect } from "../vcs"
 import { githubRepoCacheKey, githubRepoOwnerInvalidation, readGitHubRepoCache } from "./github_cache"
 import { loadGitHubRepos, refreshGitHubRepos, repositoryCreated } from "./github_repos"
@@ -21,11 +21,13 @@ import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure
 import { NotLoaded } from "./unit"
 
 type Refusal = { error?: StorageUnavailable }
+type OAuthReceipt<Pending> = { key: string; pending: Pending }
 type DeferredRequest = {
   effects: ReturnType<typeof requestEffects>
   licensing?: Licensing
   admitted?: boolean
-  connection?: { key: string; pending: PendingConnection }
+  connection?: OAuthReceipt<PendingConnection>
+  hubOAuth?: OAuthReceipt<HubOAuthPending>
 }
 
 /** What the Durable Object keeps beside its tables and the handler still reads: the license record and the machine it was activated on. */
@@ -187,21 +189,31 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
           return runProvider("github-pull-provider", await hash(JSON.stringify([scope, target])), perform)
         },
       })
-      const hub = connectorSettings || ["secrets", "github-repos", "github-pulls"].includes(kind) ? new Hub(fleet, env) : undefined
       const vcsDispatch: VcsRequestEffect = async (scope, providerRequest, perform) =>
         runProvider("vcs-provider", await hash(JSON.stringify([scope, providerRequest])), perform)
-      const connectionOAuth: ConnectionOAuthEffects = {
-        pending: key => deferred?.connection?.key === key ? deferred.connection.pending : undefined,
+      const oauth = <Pending>(read: () => OAuthReceipt<Pending> | undefined,
+          remember: (receipt: OAuthReceipt<Pending>) => void): OAuthExchangeEffects<Pending> => ({
+        pending(key) {
+          const receipt = read()
+          return receipt?.key === key ? receipt.pending : undefined
+        },
         async exchange(key, pending, fingerprint, consume, perform) {
-          admitProvider(consume)
-          return runProvider("connection-oauth", fingerprint, () => {
+          if (!deferred?.admitted) {
+            await consume()
+            admission = true
+          }
+          return runProvider("oauth-code", fingerprint, () => {
             // Only the request whose deletion committed can distinguish its spent state from a replay.
-            deferred!.connection = { key, pending }
+            remember({ key, pending })
             return perform()
           })
         },
         saved: user => unit.beside(githubRepoOwnerInvalidation(user)),
-      }
+      })
+      const connectionOAuth = oauth(() => deferred?.connection, receipt => { deferred!.connection = receipt })
+      const hubOAuth = kind === "hub-oauth" ? oauth(() => deferred?.hubOAuth, receipt => { deferred!.hubOAuth = receipt }) : undefined
+      const hub = connectorSettings || hubOAuth || ["secrets", "github-repos", "github-pulls"].includes(kind) ?
+        new Hub(fleet, env, "owner", hubOAuth) : undefined
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
         ctx: only<DurableObjectState>({
@@ -222,7 +234,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
           (afterwards({ topic: "email", payload: { to, kind, message } }, "email:" + ticket + ":" + waiting.length), true)),
         // Read saved accounts here; any provider call is outside the Unit.
         ...(hub ? { hub: only<Hub>({ github: (user: string) => hub.github(user),
-          ...(connectorSettings ? { handle: hub.handle.bind(hub) } : {}),
+          ...(connectorSettings || hubOAuth ? { handle: hub.handle.bind(hub) } : {}),
         }, later, "hub") } : {}),
         ...(kind === "github-repos" ? { githubRepos: repos } : {}),
         ...(kind === "github-pulls" ? { githubPulls: pulls } : {}),
@@ -296,7 +308,7 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   if (down) return storageFailure(down)
   if (kind === "later" || kind === "move") return storageFailure(new StorageUnavailable(request.method + " " + url.pathname + " is not answered from the database yet"))
   try {
-    if (["github-repos", "github-pulls", "vcs", "connections-oauth"].includes(kind)) {
+    if (["github-repos", "github-pulls", "vcs", "connections-oauth", "hub-oauth"].includes(kind)) {
       const deferred: DeferredRequest = { effects: requestEffects() }
       return await deferred.effects.respond(() => respond(request.clone(), env, exec, kind, deferred))
     }
