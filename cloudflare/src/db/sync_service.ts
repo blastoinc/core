@@ -36,7 +36,7 @@ export async function syncHeartbeat(store: Store, unit: Unit, fleet: Fleet, body
   const reportedIds = new Set(jobs.map(job => key(job.task_id)))
   const removed = [...stored].filter(([id]) => !reportedIds.has(id)).map(([, data]) => readJob(data))
 
-  const created = fleet.ensureProject(project)
+  const created = fleet.ensureProject(project, true)
   if (!same) syncAudit(fleet, current, statuses, events)
   const commands = same ? [] : syncStops(fleet, current, state.paused, statuses)
   const { statements, remaining } = await syncHeartbeatWrites(store, before, {

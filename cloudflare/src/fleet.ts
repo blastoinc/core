@@ -1507,19 +1507,18 @@ export class Fleet {
     return this.read().s.projects
   }
 
-  ensureProject(id: string) {
+  ensureProject(id: string, indexed = false) {
     valid(safe(id))
-    if (id === "default") return false
+    if (id === "default") return
     const { s } = this.read()
     if (!s.projects?.[id]) {
       s.projects[id] = { ...s.projects.default, name: id, id, repos: [], primary_repo: null, tasks_url: null,
         max_active_tasks: null, provider: null, model: null, speed_mode: null }
       // The database derives an empty queue from its project row when it next loads that queue.
-      if (!this.state.partial) s.queues[id] = {}
+      if (!indexed) s.queues[id] = {}
       this.write(JSON.stringify(s))
-      return true
+      if (indexed) return true
     }
-    return false
   }
 
   run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data,
