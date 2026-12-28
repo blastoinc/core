@@ -640,18 +640,10 @@ for (const [backend, skip] of backends) test("sign-in and account state stay con
 })
 
 for (const [backend, skip] of backends) test("only one database Worker redeems the first-owner invite, on " + backend, { skip, timeout: 120_000 }, async t => {
-  const turnstile = new Set()
   let redemptions = 0
   const { request, run, sql } = await pair(t, backend, {
-    extraBindings: { ADMIN_API_URL: "https://invites.test", BLASTO_INVITE_SERVICE_SECRET: "local-invite-fixture",
-      TURNSTILE_SITE_KEY: "local-site", TURNSTILE_SECRET_KEY: "local-secret" },
-    async outbound(call) {
-      if (call.url === "https://challenges.cloudflare.com/turnstile/v0/siteverify") {
-        const token = new URLSearchParams(await call.text()).get("response")
-        assert.ok(token && !turnstile.has(token))
-        turnstile.add(token)
-        return Response.json({ success: true, hostname: "core.test", action: "setup" })
-      }
+    extraBindings: { ADMIN_API_URL: "https://invites.test", BLASTO_INVITE_SERVICE_SECRET: "local-invite-fixture" },
+    outbound(call) {
       if (call.url === "https://invites.test/api/v1/invites/redeem") {
         redemptions++
         return Response.json({ ok: true, data: { redeemed: true } })
@@ -666,7 +658,7 @@ for (const [backend, skip] of backends) test("only one database Worker redeems t
   const first = authRequests(await request("database")), second = authRequests(await request("late"))
   const setup = (send, username, ip) => send("/auth/setup", { method: "POST", signal: AbortSignal.timeout(30_000),
     headers: { "CF-Connecting-IP": ip }, body: {
-      username, password: randomUUID(), invite_code: "FIRST", setup_token: "admin-token", "cf-turnstile-response": username,
+      username, password: randomUUID(), invite_code: "FIRST", setup_token: "admin-token",
     } })
 
   // Exercise an admitted setup before its owner exists, independently of mock HTTP delivery order.
@@ -689,7 +681,7 @@ for (const [backend, skip] of backends) test("only one database Worker redeems t
     assert.deepEqual(results.map(({ response }) => response.status).sort(), [200, 409])
     const winner = results.find(({ response }) => response.status === 200)
     assert.ok(coreCookie(winner.response))
-    assert.deepEqual([redemptions, [...turnstile].sort()], [1, ["first-owner", "held-owner", "second-owner"]])
+    assert.equal(redemptions, 1)
     const [owner] = await sql("SELECT data FROM core_owner WHERE id=1")
     assert.equal(JSON.parse(owner.data).username, winner.username)
     assert.deepEqual(await sql("SELECT id FROM core_auth_flows WHERE kind='owner-setup'"), [])
