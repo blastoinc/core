@@ -252,7 +252,7 @@ class ContractTests(ServerTests):
                 "sso_broker": True,
                 "invite_only_signup": True, "invite_codes": True,
                 "guided_setup": True, "cloudflare_email": True, "multi_provider_email": True,
-                "password_reset": True, "email_verification": True,
+                "password_reset": True, "email_verification": True, "job_wait": True,
                 "unified_intake": True, "dual_scored_queues": True}})
 
     def test_responses_are_versioned(self):

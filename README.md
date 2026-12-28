@@ -736,6 +736,16 @@ top-level fields and include `ok: true`. Check HTTP status and `error` on failur
   A result that arrives within 24 hours after its lease expired still counts
   while the job waits unchanged. Manually recovering or revoking the worker
   discards its late results, even when it was already drained.
+* `GET /api/jobs/:id?after=REVISION&wait=25` answers when the job changes, or
+  after up to 25 seconds. `REVISION` is the `revision` of the previous answer.
+  Core answers at once when the job already changed or is finished, or when a
+  person already has 20 such requests open. A deployment whose answers have no
+  `revision` never waits.
+* While a job runs, its single-job answer can have `partial`: the end of the
+  message the agent is writing now, up to 20,000 characters. It disappears when
+  the message arrives in `events`. Core never saves it. Only Claude Code with
+  `stream_json` reports it, from a version whose `claude --help` lists
+  `--include-partial-messages`.
 * `POST /api/jobs/:id/delete` also cancels a running job. For ten minutes
   `GET /api/jobs/:id` returns `status: "deleted"`, `deleted: true`, `cancelled`
   and `expires_at`, so clients that poll it can stop cleanly.

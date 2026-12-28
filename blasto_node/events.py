@@ -2,6 +2,7 @@
 
 import json
 from collections import deque
+from contextlib import suppress
 from contextvars import ContextVar
 from threading import Lock
 
@@ -35,6 +36,30 @@ def recent(directory, limit=100):
     except FileNotFoundError:
         pass
     return events
+
+
+class Draft:
+    """The message a CLI is writing now. It stays in memory and never becomes an event."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.text = ""
+
+    def add(self, line):
+        """Take a piece of a message. Return False for every other line."""
+        if '"stream_event"' not in line and '"assistant"' not in line:
+            return False
+        obj = None
+        with suppress(ValueError, KeyError, TypeError, AttributeError):
+            obj = json.loads(line)
+            event = obj.get("event", obj)
+            if obj.get("parent_tool_use_id"):
+                pass  # a subagent, which does not write to the person
+            elif event["type"] == "content_block_delta":
+                self.text += event["delta"].get("text", "")
+            elif event["type"] in ("message_start", "content_block_start", "assistant"):
+                self.text = ""  # another message starts, or this line has the whole one
+        return isinstance(obj, dict) and obj.get("type") == "stream_event"
 
 
 def parse_line(line):

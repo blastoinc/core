@@ -1,6 +1,6 @@
 // Predicts what a worker will choose. Keep in sync with auto.py, router.py and presets.py.
 import catalog from "../../blasto_node/ai_models.json"
-import { allows, decide, textKinds, verdict } from "./blasto-policy"
+import { allows, ask, decide, facts, textKinds } from "./blasto-policy"
 
 type Data = Record<string, any>
 type Tiers = Record<string, string>
@@ -319,6 +319,9 @@ export function isPaid(name: string, p: Data, j: Data, auto: boolean, voice: Voi
   return configuredCost(type, p) === "paid"
 }
 
+// A job list asks the same few questions for hundreds of jobs. The answers live as long as the loaded configuration.
+const answers = new WeakMap<Data, Map<string, string>>()
+
 /** The providers a job may use, in order: the primary ones of its route, then the fallbacks. */
 export function candidates(c: Data, j: Data) {
   const rule = c.routes?.find(
@@ -330,7 +333,7 @@ export function candidates(c: Data, j: Data) {
   const planner = j.kind === "plan" && c.planner_provider
   const pinned = j.provider || planner || ""
   const primary: string[] = pinned ? [pinned] : rule?.providers ?? Object.keys(c.providers ?? {})
-  return verdict<{ primary: string[], pool: string[], policy: string }>("routeCandidates", {
+  const question = facts({
     pinned, providers: Object.keys(c.providers ?? {}), matched: !!rule,
     rule_providers: rule?.providers ?? [], rule_fallback: rule?.fallback ?? [],
     default_fallback: c.default_fallback ?? [],
@@ -339,6 +342,11 @@ export function candidates(c: Data, j: Data) {
     })),
     rule_policy: rule?.policy ?? "", policy: c.policy ?? "",
   })
+  const known = answers.get(c) ?? new Map<string, string>()
+  answers.set(c, known)
+  let answer = known.get(question)
+  if (answer === undefined) known.set(question, answer = ask("routeCandidates", question))
+  return JSON.parse(answer) as { primary: string[], pool: string[], policy: string }
 }
 
 export function effective(name: string, p: Data, j: Data, auto: boolean, voice: Voice) {

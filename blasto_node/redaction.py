@@ -16,6 +16,20 @@ _SECRET = re.compile(
 )
 
 
+_OPEN_VALUE = re.compile(r"(?:\b|_)" + _KEY + r"""["']?\s*[:=]\s*(?:"[^"]*|'[^']*)$""", re.I)
+
+
+def finished(text, values=()):
+    """Return the text before anything that may be the start of a secret, while the text is still being written."""
+    last = re.search(r"\s\S*$", text)
+    text = _OPEN_VALUE.sub("", text[:last.start()] if last else "")
+    for value in values:
+        if len(value.split()) > 1:  # a secret of several words
+            start = next((n for n in range(min(len(value) - 1, len(text)), 0, -1) if text.endswith(value[:n])), 0)
+            text = text[:len(text) - start]
+    return text
+
+
 def _scrub_text(text, extra=None):
     # Mask whole blocks before a field such as private_key= can consume just the header.
     text = _PRIVATE_KEY.sub(MASK, text)

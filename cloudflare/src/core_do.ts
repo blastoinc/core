@@ -42,6 +42,7 @@ import { API, Busy, ComponentUpdates } from "./component_updates"
 import { StackUpdates, stackPath } from "./stack_updates"
 import { Updater } from "./update"
 import { ensureReview, type ReviewJob } from "./review"
+import { JobWaits, revised } from "./job_waits"
 
 interface Job extends ReviewJob {
   task_id: string
@@ -102,11 +103,16 @@ export class ForemanState extends DurableObject<Env> {
   private access: Access
   private sql = this.ctx.storage.sql
   private clients = new Map<ReadableStreamDefaultController<Uint8Array>, string>()
+  private waits = new JobWaits(() => {
+    const mark = this.fleet.jobMarks()
+    return (project, id) => mark(project, id) ?? this.syncedMark((project === "default" ? "" : project + "/") + id)
+  })
   private encoder = new TextEncoder()
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     this.fleet = new Fleet(this.sql, env, ctx)
+    this.fleet.onJobs = () => this.waits.check()
     ctx.blockConcurrencyWhile?.(() => this.fleet.loadConnections())
     this.hub = new Hub(this.fleet, env)
     this.licensing = new Licensing(env, ctx.storage)
@@ -130,11 +136,11 @@ export class ForemanState extends DurableObject<Env> {
     return write
   }
 
-  private async wakeSchedules() {
+  private async wakeSchedules(state = this.fleet.current()) {
     let first = Infinity
-    for (const record of this.fleet.schedules())
+    for (const record of this.fleet.schedules(state))
       if (record.status === "active" && record.next_run_at) first = Math.min(first, Date.parse(record.next_run_at))
-    const lease = this.fleet.nextLeaseExpiry()
+    const lease = this.fleet.nextLeaseExpiry(state)
     if (Number.isFinite(lease)) first = Math.min(first, Math.ceil(lease * 1000) + 1000)
     if (Number.isFinite(first)) await this.scheduleAlarm(first)
   }
@@ -311,7 +317,14 @@ export class ForemanState extends DurableObject<Env> {
           this.enqueue(worker, "task", { task_id: job.task_id, action: "stop" })
     }, true)
     this.broadcast(body.project)
+    this.waits.check()
     return this.pendingReply(worker)
+  }
+
+  private syncedMark(id: string) {
+    const [row] = !this.ready ? [] : this.sql.exec(
+      "SELECT data, (SELECT max(id) FROM events WHERE job=jobs.id) AS event FROM jobs WHERE id=?", id).toArray()
+    return row && row.event + "/" + row.data
   }
 
   private stopSynced(current: string, stop: Record<string, string>) {
@@ -423,6 +436,16 @@ export class ForemanState extends DurableObject<Env> {
   }
 
   async fetch(request: Request) {
+    const url = new URL(request.url)
+    const job = request.method === "GET" && url.pathname.match(/^\/api\/jobs\/([\w.-]+)$/)
+    if (!job) return this.respond(request)
+    return this.waits.answer(url.searchParams, job[1], async () => {
+      const reader = { user: "" }
+      return revised(await this.respond(request, reader), reader.user)
+    })
+  }
+
+  private async respond(request: Request, reader?: { user: string }) {
     const url = new URL(request.url)
     let path = invoke("intakePath", url.pathname)
     const context = path === contextPath || path.startsWith(contextPath + "/")
@@ -581,6 +604,7 @@ export class ForemanState extends DurableObject<Env> {
           return result
         }
         this.access.authorize(caller, request.method, path, pid, verified)
+        if (reader) reader.user = current
         if (bound && !get && !trust) throw new Reject("carplay_forbidden")
         const key = path.match(/^\/api\/ai\/keys\/(global|user)\/([\w.-]+)$/)
         if (key) {
@@ -888,10 +912,10 @@ export class ForemanState extends DurableObject<Env> {
         notify(recipient(this.fleet, owner, claimOwner), "notification", "Open Blasto Core to review a task (" + body.status + ").",
           body.status === "needs_human" ? "human_needed" : "activity")
       if (res?.ok && post && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(path)) {
-        await this.wakeSchedules()
-        const id = path.split("/")[3]
-        const access = this.fleet.fileAccess()
-        if (access.nodes[id]?.role === "file_server") {
+        const state = this.fleet.current(), id = path.split("/")[3]
+        await this.wakeSchedules(state)
+        if (state.nodes[id]?.role === "file_server") {
+          const access = this.fleet.fileAccess()
           const store = new Storage(this.env, this.ctx.storage, this.fleet.get("storage") ?? {},
             access.nodes, access.secrets, Number(this.env.LEASE_TTL) || 120)
           await store.catchUp(id)
