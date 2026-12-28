@@ -133,7 +133,9 @@ export async function drain(env: Env, ids?: string[], tried?: (id: string) => vo
       tried?.(id)
       let ok = false, kept: Promise<unknown> | undefined
       const keep = setInterval(() => {
+        if (kept) return
         kept = renew().catch(error => console.error("outbox lease", { detail: error instanceof Error ? error.name : "error" }))
+          .finally(() => { kept = undefined })
       }, seconds * 1000 / 3)
       try {
         ok = await (work[topic] as (env: Env, payload: unknown) => Promise<boolean>)(env, JSON.parse(payload))

@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { Response } from "miniflare"
 import { backends, start } from "./fixtures/direct.mjs"
+import { TABLES } from "./fixtures/legacy_source.mjs"
 
 const jobs = "blasto-core-jobs", telemetry = "blasto-core-telemetry"
 
@@ -17,8 +18,8 @@ for (const [backend, skip] of backends) test("queue deliveries use durable outbo
     },
   })
   const run = (sql, params = []) => ok("run", [sql, params])
-  await run("DELETE FROM core_outbox")
-  await run("DELETE FROM core_meta WHERE k='moved'")
+  // Other serial MySQL suites can leave saved mail and connector settings under their fixture key.
+  for (const table of [...TABLES, "core_outbox"]) await run("DELETE FROM " + table)
   await run("INSERT INTO core_meta (k,v) VALUES ('moved',?)", [JSON.stringify({ state: "verified" })])
   const queue = async () => ok("outboxQueue", { key: crypto.randomUUID(),
     effect: { topic: "email", payload: { to: "reader@example.test", kind: "notification", message: "Review this task" } } })

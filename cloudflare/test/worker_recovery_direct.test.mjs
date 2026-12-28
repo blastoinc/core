@@ -1,12 +1,14 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { backends, start, unique } from "./fixtures/direct.mjs"
+import { TABLES } from "./fixtures/legacy_source.mjs"
 
 for (const [backend, skip] of backends) test("worker recovery stays within one write's limits on " + backend, { skip }, async t => {
   const { ok } = await start(t, backend)
   const prefix = unique("recovery"), now = Date.now(), old = now - 3_600_000
   const run = (sql, params = []) => ok("run", [sql, params])
   const query = (sql, params = []) => ok("query", [sql, params])
+  for (const table of [...TABLES, "core_node_live", "core_job_live"]) await run("DELETE FROM " + table)
   const node = id => ({
     sql: "INSERT INTO core_nodes (id,tenant_id,owner_user_id,role,health,last_heartbeat,data) VALUES (?,'owner','owner','worker','healthy',?,?)",
     params: [id, old, JSON.stringify({ node_id: id, role: "worker", health: "healthy", last_heartbeat: old / 1000 })],

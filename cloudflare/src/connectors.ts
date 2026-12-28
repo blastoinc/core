@@ -11,6 +11,7 @@ import catalog from "../../blasto_node/catalog.json"
 import { oauthClient } from "./connections"
 import { authorize, exchangeGrant, grantDue, granted, GrantError, refreshGrant, type Grant } from "./oauth"
 import { appleToken, awsHeaders, cloudkitHeaders, googleAssertion, serviceAccount, type AwsKeys } from "./signing"
+import { testDatabase } from "./databases"
 import type { Fleet } from "./fleet"
 import type { Env } from "./index"
 
@@ -356,7 +357,7 @@ interface Plan {
   headers: Record<string, string>
   [key: string]: any
 }
-async function operation(a: Account, route: string, method: string, d: Data, base?: string) {
+async function operation(a: Account, route: string, method: string, d: Data, base?: string, local = false) {
   const p = a.provider,
     c = a.credentials,
     settings: Record<string, string> = a.settings || {},
@@ -372,6 +373,13 @@ async function operation(a: Account, route: string, method: string, d: Data, bas
     tenant: a.tenant || "", company: !!d.company, base: base || "" })
   if (plan.missing) throw new ConnectorError("hub_fields_needed", 0, labelOf(p, plan.missing))
   if (plan.advice) throw new ConnectorError(plan.advice)
+  if (plan.exchange === "database") {
+    check(action === "profile")
+    const failed = await testDatabase(p, c, settings, (url) => validateUrl(url, local),
+      (url) => http(url, "GET", { Accept: "application/dns-json", "User-Agent": "Blasto Core" }), local)
+    if (failed) throw new ConnectorError(failed)
+    return { signed_in: true }
+  }
   if (allows("cloudflareVerifies", { provider: p, route, auth_mode: a.auth_mode })) return verifyCloudflare(a, token)
   if (plan.strip) token = token.slice(plan.strip.length).trim()
   let exchanged = false
@@ -1013,7 +1021,7 @@ export class Hub {
   private async adapter(a: Account, route: string, method: string, d: Data) {
     if (!["apple", "imap_smtp", "mail_dav"].includes(a.provider))
       return operation({ ...a, tenant: a.tenant || this.env[`BLASTO_OAUTH_${a.provider.toUpperCase()}_TENANT`] }, route, method, d,
-        a.provider === "origin" ? this.env.ORIGIN_API_URL?.replace(/\/+$/, "") : "")
+        a.provider === "origin" ? this.env.ORIGIN_API_URL?.replace(/\/+$/, "") : "", this.env.BLASTO_ALLOW_LOCAL_CONNECTORS === "1")
     if (a.auth_mode === "device_bridge" && route === "test") {
       check(this.db.snapshot)
       return {}
