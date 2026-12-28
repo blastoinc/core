@@ -1,7 +1,7 @@
 // Where data may be stored. src/storage.ts talks to the object stores.
 import {
     parsed, text, yes, given, isText, isRecord, isNull, isWhole, whole, amount, isNumber, units, listHas, alnum, madeOf,
-    lowerNumeric, isAlnum, numeric, trimmed, onlyFields, nonEmpty
+    lowerNumeric, isAlnum, numeric, trimmed, onlyFields, nonEmpty, isFlag
 } from "./facts.blasto";
 
 export function ephemeral(): string { return "git_checkout sdk_cache build_cache browser_runtime scratch_tmp"; }
@@ -111,3 +111,348 @@ export function replicaCount(value: string): string {
     const wanted = text(m, "/replication") === "" ? 2.0 : float(text(m, "/replication")) ?? 2.0;
     return `${Math.min(wanted, float(ranked))}`;
 }
+
+/// The database one deployment writes to: "d1", "mysql", or nothing when storage is unavailable.
+/// BLASTO_DATABASE names it and its binding must exist. Once a database records its own backend,
+/// a setting that names the other one is refused, so Core never writes to a second database.
+export function storeBackend(value: string): string {
+    const m = parsed(value);
+    const named = text(m, "/database");
+    const backend = named === "d1" ? "d1" : named === "hyperdrive_mysql" ? "mysql" : "";
+    if (backend === "" || !yes(m, "/bindings/" + backend)) { return ""; }
+    if (nonEmpty(m, "/saved") && text(m, "/saved") !== backend) { return ""; }
+    return backend;
+}
+
+/// What a failed statement means. A duplicate key, a failed batch guard and a lock that another
+/// writer holds are conflicts. Anything else means the database cannot be used right now.
+export function storeFault(value: string): string {
+    const m = parsed(value);
+    const code = whole(m, "/errno", 0);
+    if (yes(m, "/guard")) { return "guard"; }
+    if (yes(m, "/unique") || code === 1062) { return "duplicate"; }
+    if (code === 1213 || code === 1205) { return "busy"; }
+    return "unavailable";
+}
+
+/// What to do after a fault. Work that only touches the database is retried up to three times
+/// with a short random wait, then answers 409. A duplicate key answers 409 at once. An unavailable
+/// database answers 503 and asks the caller to come back.
+export function storeRetry(value: string): string {
+    const m = parsed(value);
+    const fault = text(m, "/fault");
+    const attempt = whole(m, "/attempt", 4);
+    if (fault === "unavailable") { return "{\"again\":false,\"status\":503,\"retry_after\":5}"; }
+    if (fault !== "revision" && fault !== "guard" && fault !== "busy") { return "{\"again\":false,\"status\":409}"; }
+    if (attempt < 1 || attempt > 3) { return "{\"again\":false,\"status\":409}"; }
+    const wait = attempt === 1 ? 25 : (attempt === 2 ? 100 : 400);
+    return "{\"again\":true,\"wait_ms\":" + wait.toString() + "}";
+}
+
+/// The most bound values in one statement and the most statements in one atomic batch. D1 sets the
+/// first, and Core holds itself to the second.
+export function mostValues(): i64 { return 100; }
+export function mostStatements(): i64 { return 100; }
+
+/// Whether one write fits the database. D1 takes at most 100 bound parameters in a statement, and
+/// Core sends at most 100 statements in one atomic batch, guards included. Answers "" when the
+/// write fits, or the limit it breaks. Missing counts are refused.
+export function storeAdmit(value: string): string {
+    const m = parsed(value);
+    const dialect = text(m, "/dialect");
+    if (dialect === "mysql") { return ""; }
+    if (dialect !== "d1") { return "dialect"; }
+    if (whole(m, "/params", mostValues() + 1) > mostValues()) { return "params"; }
+    if (whole(m, "/statements", mostStatements() + 1) > mostStatements()) { return "statements"; }
+    return "";
+}
+
+/// The most bound values Core puts in one statement, on either database, so an insert of many rows
+/// is sent as several statements that storeAdmit takes. Answers "0" for a database Core does not
+/// know, and nothing is written.
+export function storeValues(dialect: string): string {
+    return dialect === "d1" || dialect === "mysql" ? mostValues().toString() : "0";
+}
+
+/// The most statements Core puts in one batch of reads, on either database. It is the number
+/// storeAdmit holds a D1 batch to, so a read sized by this rule is never refused there. Answers
+/// "0" for a database Core does not know, and nothing is read.
+export function storeBatch(dialect: string): string {
+    return dialect === "d1" || dialect === "mysql" ? mostStatements().toString() : "0";
+}
+
+/// Whether a request that reached for state it had not loaded may load it and run again. `/round`
+/// counts the runs so far, and `/known` says whether that state was already asked for. A request
+/// gets 32 runs, and a section that was loaded and is still refused ends it. Answers "again" or
+/// "stop". Missing facts stop.
+export function storeWiden(value: string): string {
+    const m = parsed(value);
+    if (!isFlag(m, "/known") || yes(m, "/known")) { return "stop"; }
+    const round = whole(m, "/round", 33);
+    return round >= 1 && round < 32 ? "again" : "stop";
+}
+
+/// Who answers Core's requests. `/serve` is BLASTO_SERVE_FROM: unset or "durable_object" leaves the
+/// Durable Object in charge and answers "object". "database" is served only once it is known
+/// (`/checked`) that a check of the move passed for this database (`/state` is "verified") and,
+/// while the Durable Object still exists (`/object`), that it is frozen (`/frozen`) by the freeze
+/// the database was copied in (`/same`). Until that is looked up the answer is "check". A Worker
+/// that found the database to be the one to serve may go on for half a minute without looking
+/// again: `/age` is the seconds since it looked. After that it looks again, so a thaw stops it.
+/// Anything else is "unavailable": the database is never served on a guess and nothing falls back
+/// to the Durable Object.
+export function storeServes(value: string): string {
+    const m = parsed(value);
+    if (!isText(m, "/serve")) { return "unavailable"; }
+    const serve = text(m, "/serve");
+    if (serve === "" || serve === "durable_object") { return "object"; }
+    if (serve !== "database" || !isFlag(m, "/checked")) { return "unavailable"; }
+    if (!yes(m, "/checked")) { return whole(m, "/age", 0 - 1) >= 0 && whole(m, "/age", 30) < 30 ? "database" : "check"; }
+    if (text(m, "/state") !== "verified" || !isFlag(m, "/object")) { return "unavailable"; }
+    if (!yes(m, "/object")) { return "database"; }
+    return isFlag(m, "/frozen") && yes(m, "/frozen") && isFlag(m, "/same") && yes(m, "/same") ? "database" : "unavailable";
+}
+
+/// Which of Core's routes the database answers yet. They move to the database in groups, and one
+/// that has not moved is refused with 503, never sent to the Durable Object. The first group is
+/// the start of a job's life, and the answer names the route: "token" for a new worker token,
+/// "register" and "heartbeat" for a worker, "submit" for a new task and "job" for reading a job.
+/// `/waits` says the caller asked to wait for the job to change, which has not moved. The steps
+/// of the move itself stay with the Durable Object and answer "move". Everything else, and
+/// missing facts, answer "later".
+export function storeRoute(value: string): string {
+    const m = parsed(value);
+    if (!isText(m, "/method") || !isText(m, "/path") || !isFlag(m, "/waits")) { return "later"; }
+    const method = text(m, "/method");
+    const parts: string[] = text(m, "/path").slice(0, 1000).split("/");
+    if ((parts[0] ?? "x") !== "" || (parts[1] ?? "") !== "api") { return "later"; }
+    const group = parts[2] ?? "";
+    const name = parts[3] ?? "";
+    if (name === "") { return "later"; }
+    if (group === "migration") { return parts.length === 4 ? "move" : "later"; }
+    if (method === "GET") {
+        return group === "jobs" && parts.length === 4 && !yes(m, "/waits") ? "job" : "later";
+    }
+    if (method !== "POST") { return "later"; }
+    if (group === "tasks") { return parts.length === 4 && name === "submit" ? "submit" : "later"; }
+    if (group !== "nodes") { return "later"; }
+    if (parts.length === 4) { return name === "tokens" ? "token" : name === "register" ? "register" : "later"; }
+    return parts.length === 5 && (parts[4] ?? "") === "heartbeat" ? "heartbeat" : "later";
+}
+
+/// Whether a finished check of the move lets the database be marked as holding Core's data. Every
+/// step from the first row must have run in turn (`/whole`), with no row that differs (`/wrong`),
+/// no table holding more or fewer rows than were moved (`/counts`) and no encrypted secret that
+/// cannot be read back (`/unreadable`). Answers "verified" or "". Missing facts answer "".
+export function cutoverMark(value: string): string {
+    const m = parsed(value);
+    if (!isFlag(m, "/done") || !yes(m, "/done") || !isFlag(m, "/whole") || !yes(m, "/whole")) { return ""; }
+    return whole(m, "/wrong", 1) === 0 && whole(m, "/counts", 1) === 0 && whole(m, "/unreadable", 1) === 0 ? "verified" : "";
+}
+
+/// Whether a method of the fleet logic reaches outside Core's own data: an AI provider, a version
+/// control host, a connector, a container or the object store. The database runs a method again
+/// when it lost a race or needed more state, and such a method may not simply run again, so the
+/// database refuses to run it as one piece of work.
+export function storeOutside(method: string): string {
+    return "workersAI providerChat postChat routeAI exchangeChat renewOAuth refreshOAuth connectionRequest launch vcs github intake".split(" ").includes(method) ? "true" : "false";
+}
+
+/// What the Durable Object does with a call while Core's data moves to the database. `/kind` is
+/// "request", or "alarm" or "wait" for work the Durable Object starts itself. `/configured` is the
+/// length of the migration secret and `/match` whether the caller presented it. Answers "pass",
+/// "frozen" (503), "off" (404), "denied" (403), "thaw" (409: the step needs a frozen Core), or the
+/// step to run: "status", "freeze", "unfreeze", "plan", "copy", "verify" or "export". Without a
+/// secret of 32 characters or more the migration routes do not exist. Missing facts are refused.
+export function cutoverGate(value: string): string {
+    const m = parsed(value);
+    if (!isFlag(m, "/frozen") || !isText(m, "/kind")) { return "frozen"; }
+    const frozen = yes(m, "/frozen");
+    const path = text(m, "/path");
+    if (text(m, "/kind") !== "request" || !path.startsWith("/api/migration/")) {
+        return frozen ? "frozen" : "pass";
+    }
+    if (whole(m, "/configured", 0) < 32) { return "off"; }
+    if (!isFlag(m, "/match") || !yes(m, "/match")) { return "denied"; }
+    const step = path.slice(15, path.chars());
+    const method = text(m, "/method");
+    if (method === "GET") { return step === "status" ? "status" : "off"; }
+    if (method !== "POST") { return "off"; }
+    if (step === "freeze" || step === "unfreeze" || step === "plan") { return step; }
+    if (step === "copy" || step === "verify" || step === "export") { return frozen ? step : "thaw"; }
+    return "off";
+}
+
+/// Whether the insert-or-update helpers may write a table. They name one unique key, but MySQL
+/// reacts to a clash on any unique key. A table with a second one is written with INSERT and
+/// UPDATE instead, so both databases report the clash the same way. Answers "" or "two".
+export function storeUpsert(table: string): string {
+    return table === "core_trust_leases" || table === "core_outbox" ? "two" : "";
+}
+
+/// The columns of a table that the store keeps itself, separated by spaces. A request that saves a
+/// row never overwrites them: the times of a job, and the lease that says who runs a schedule.
+export function storeKept(table: string): string {
+    if (table === "core_jobs") { return "created_at updated_at finished_at"; }
+    return table === "core_schedules" ? "lease_owner lease_until" : "";
+}
+
+/// Whether deleting a row of a table spends it. A single-use grant has no revision, so the delete
+/// must remove exactly one row, and of two requests that redeem it one fails. Answers "once" or "".
+export function storeOnce(table: string): string {
+    return table === "core_oidc_grants" ? "once" : "";
+}
+
+/// The longest text a column takes on MySQL, or 0 for a column with no limit. `name` is the table,
+/// a space and the column. Keep in step with migrations/mysql/001_direct.sql.
+export function columnWidth(name: string): i64 {
+    const space = i64(name.indexOf(" ") ?? u32(name.chars()));
+    if (space >= i64(name.chars())) { return 0 - 1; }
+    if ("data value v original_key partial payload".split(" ").includes(name.slice(space + 1, name.chars()))) { return 0; }
+    if ("core_oidc_grants kind,core_objects backend,core_telemetry status,core_outbox status".split(",").includes(name)) { return 16; }
+    if ("core_project_shares role,core_nodes role,core_nodes health,core_jobs status,core_job_archive status,core_worker_commands kind,core_auth_flows kind,core_settings scope,core_audit kind,core_schedules status,core_intake kind,core_containers status,core_outbox topic".split(",").includes(name)) { return 32; }
+    if (name === "core_sync_workers seen" || name === "core_secrets kind") { return 64; }
+    if ("core_node_tokens token_hash,core_job_events event_key,core_api_tokens token_hash,core_oidc_grants token_hash,core_trust_leases digest,core_telemetry id,core_github_repos connection_key,core_github_cache connection_key".split(",").includes(name)) { return 128; }
+    if ("core_tenants name,core_github_repos full_name,core_github_cache last_error,core_containers last_error".split(",").includes(name)) { return 255; }
+    if (name === "core_checkpoints scope_id" || name === "core_checkpoint_heads scope_id") { return 256; }
+    if (name === "core_project_shares subject") { return 320; }
+    if (name === "core_sync_jobs id" || name === "core_sync_events job_id") { return 383; }
+    if (name === "core_checkpoints object_key" || name === "core_objects object_key") { return 512; }
+    return 191;
+}
+
+/// Whether text fits its columns. D1 takes any length and MySQL does not, so a longer value is
+/// refused on both before anything is written. `/columns` names each column as columnWidth does
+/// and `/chars` gives the longest text headed for it. Answers "" or the first column that is too
+/// narrow. A column with no count is refused.
+export function storeFits(value: string): string {
+    const m = parsed(value);
+    for (let i: i64 = 0; i < units(m, "/columns"); i++) {
+        const name = text(m, "/columns/" + i.toString());
+        const width = columnWidth(name);
+        if (width < 0 || (width > 0 && whole(m, "/chars/" + i.toString(), width + 1) > width)) { return name === "" ? "?" : name; }
+    }
+    return "";
+}
+
+/// Whether the name of one legacy record can be read: a tombstone is project/task, a trust record
+/// is u: and a user, an intake record is "intake" or intake: and a user, a user's checkpoint is
+/// user_checkpoint:, a user, a colon and a scope, and a stored part is object:, a name, a colon
+/// and its number.
+export function legacyName(kind: string, name: string): boolean {
+    if (kind === "tombstone") { return name.includes("/"); }
+    if (kind === "trust") { return name.startsWith("u:"); }
+    if (kind === "intake") { return name === "intake" || name.startsWith("intake:"); }
+    if (kind === "checkpoint") {
+        return name.startsWith("checkpoint:") || (name.startsWith("user_checkpoint:") && name.slice(16, name.chars()).includes(":"));
+    }
+    if (kind === "object") {
+        const parts: string[] = name.split(":");
+        return name.startsWith("object:") && i64(parts.length) >= 3 && numeric(parts.at(i64(parts.length) - 1) ?? "");
+    }
+    return false;
+}
+
+/// Whether the names of legacy records of one `/kind` can all be read. Answers "" or the position
+/// in `/names` of the first one that cannot, which stops the move.
+export function storeNames(value: string): string {
+    const m = parsed(value);
+    const kind = text(m, "/kind");
+    for (let i: i64 = 0; i < units(m, "/names"); i++) {
+        const key = "/names/" + i.toString();
+        if (!isText(m, key) || !legacyName(kind, text(m, key))) { return i.toString(); }
+    }
+    return "";
+}
+
+/// Whether every legacy record could be read. Each count is how many of one kind could not: a
+/// trust record or a job that is not an object, a stored part that is not text, a synced job that
+/// is not JSON, a user ID that is not encoded properly, and two records with one key. Answers ""
+/// or the first kind with any, which stops the move. A missing count is refused.
+export function storeSound(value: string): string {
+    const m = parsed(value);
+    for (const kind of "trust job part sync encoded duplicate".split(" ")) {
+        if (whole(m, "/" + kind, 1) !== 0) { return kind; }
+    }
+    return "";
+}
+
+/// The sizes of one move into the direct store, well under D1's 2 MB limit on a value: the characters
+/// kept in one value before it is split into parts, the rows and characters sent in one write, the
+/// rows copied or checked in one call of the move, and the characters of plain text in one file of
+/// its backup.
+export function storeParts(): string { return "{\"part\":500000,\"rows\":40,\"chars\":1000000,\"step\":400,\"file\":4000000}"; }
+
+/// Where one call of the copy or the check starts. `/given` says whether the caller named a row,
+/// `/whole` whether that was a whole number, `/from` the number and `/total` the rows there are.
+/// Answers the row to start at. No row named means the beginning. A row that is not a whole
+/// number from 0 to the total is refused with "", and so are missing facts.
+export function cutoverFrom(value: string): string {
+    const m = parsed(value);
+    if (!isFlag(m, "/given") || !isFlag(m, "/whole")) { return ""; }
+    const total = whole(m, "/total", -1);
+    if (total < 0) { return ""; }
+    if (!yes(m, "/given")) { return "0"; }
+    if (!yes(m, "/whole")) { return ""; }
+    const from = whole(m, "/from", -1);
+    return from < 0 || from > total ? "" : from.toString();
+}
+
+export function docHome(key: string): string {
+    if ("nodes queues jobs tokens projects reservations workspaces workspaceHomes recoveries tombstones file_secrets free_premium_usage tenant_users project_shares trust schedules schedule_runs intake".split(" ").includes(key)) { return key; }
+    if ("config_version paused trust_global trust_stopped_at".split(" ").includes(key)) { return "meta " + key; }
+    if (key === "config" || key === "worker_updates") { return "setting global " + key; }
+    if (key === "user_configs") { return "settings config"; }
+    return key === "sso" ? "meta legacy:sso" : "";
+}
+
+export function credHome(key: string): string {
+    if ("owner users idp_sessions idp_refresh idp_codes idp_clients sso_links sso_audit".split(" ").includes(key)) { return key; }
+    if ("storage email_provider sso mfa_policy".split(" ").includes(key)) { return "setting global " + key; }
+    if (key === "preferred_language") { return "setting owner " + key; }
+    if (key === "user_email_preferences") { return "settings email_preferences"; }
+    if (key === "user_preferences") { return "settings preferences"; }
+    if ("sso_flows sso_handoffs sso_sessions sso_revoked mfa_sessions mfa_challenges qr_challenges".split(" ").includes(key)) { return "flows " + key; }
+    if (key === "gh_flow") { return "flow " + key; }
+    if ("browser stack_updates component-updates update".split(" ").includes(key)) { return "component " + key; }
+    if ("local_key email_local_key context_local_key idp_key connections".split(" ").includes(key)) { return "secret " + key; }
+    if ("gh_app github openrouter or_flow".split(" ").includes(key) || key.startsWith("ai_key:intake:")) { return "secret legacy"; }
+    if (key === "oauth") { return "secret oauth_state"; }
+    if (key.startsWith("connect_")) { return "secret connect"; }
+    if (key === "connectors" || key.startsWith("connectors:")) { return "secret connectors connectors"; }
+    if (key === "workers_ai" || key.startsWith("workers_ai:")) { return "secret workers_ai workers_ai"; }
+    if (key.startsWith("ai_key:global:")) { return "secret ai_key"; }
+    if (key.startsWith("ai_key:user:")) { return "secret ai_key ai_key:user:"; }
+    if (key.startsWith("remote:")) { return "secret remote owner"; }
+    if (key.startsWith("remote-user:")) { return "secret remote remote-user:"; }
+    if (key.startsWith("vcs:")) { return "vcs"; }
+    if (key.startsWith("checkpoint:")) { return "checkpoint checkpoint:"; }
+    if (key.startsWith("user_checkpoint:")) { return "checkpoint user_checkpoint:"; }
+    if (key === "system_context" || key.startsWith("system_context:") || key.startsWith("system_context_global:") ||
+        key.startsWith("memory_import_preview:")) { return "context"; }
+    if (key === "cutover") { return "meta cutover"; }
+    return key === "waitlist" ? "meta legacy:waitlist" : "";
+}
+
+/// Where one piece of the Durable Object's state goes in the direct store. `value` is where it was
+/// kept ("doc" for the fleet document, "cred" for a credentials row, "kv" for a storage key or
+/// "table" for a SQLite table), a space and its name. Answers the route src/db/legacy.ts follows,
+/// or "" for a name Core does not know, which stops the move.
+export function storeHome(value: string): string {
+    const space = i64(value.indexOf(" ") ?? u32(value.chars()));
+    if (space >= i64(value.chars())) { return ""; }
+    const source = value.slice(0, space);
+    const key = value.slice(space + 1, value.chars());
+    if (source === "doc") { return docHome(key); }
+    if (source === "cred") { return credHome(key); }
+    if (source === "kv") {
+        if (key === "blasto-license" || key === "machine-hash") { return "license"; }
+        return key.startsWith("object:") ? "object" : "";
+    }
+    if (source === "table") {
+        if ("fleet credentials workers jobs events pending".split(" ").includes(key)) { return "copy"; }
+        return key === "safety_state" || key === "safety_data" ? "retired" : "";
+    }
+    return "";
+}
+

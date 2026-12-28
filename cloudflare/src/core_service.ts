@@ -1,0 +1,781 @@
+import { intakeBody, telemetryBusy, TelemetryWindow } from "./intake-bridge"
+import { invoke, isBlastoRuntimeError } from "./blasto-runtime"
+import { control, prepare, Reject, surface, tier } from "./trust"
+import { base as scheduleBase } from "./schedules"
+import { scrub } from "./redaction"
+import { ask, docs } from "./help_docs"
+import { Hub, meta } from "./connectors"
+import { render, t } from "./i18n"
+import { normalizeLanguage, resolveLanguage, type Language } from "./languages"
+import { info, Remote } from "./remote_desktop"
+import { importBody, ImportError } from "./memory_import"
+import { contextFailure, contextError, contextPath, contextPeerName, systemContext } from "./system_context"
+import { mailRoute, notifier, publicMail, recipient, type MailState, type Notify } from "./email"
+import { versioned } from "./assets"
+import { switcher } from "./switcher"
+import { Licensing } from "./licensing"
+import { metadata, failure } from "./contract"
+import { WORKER_STORAGE_RULES } from "./storage_policy"
+import { Storage, checkKey, fileScope } from "./storage"
+import { checkpointKey, latestCheckpoint, saveCheckpoint } from "./state_sync"
+import * as sso from "./sso"
+import * as idp from "./idp"
+import { AI_ROUTE, aiPlan, aiRefusal } from "./ai_route"
+import { Access, CHAT_PATH, chatSetting, isTheme, MFA_COOKIE, savePreference, THEME_PATH, themeCookie, userChatSendMode, userPreferences, userTheme, type Caller } from "./access"
+import { account, cookie, cookieSession, endSessions, equal, hash, legacyGithub, liveSession, sessionCookie, signedIn, type Owner } from "./auth"
+import { Refused, hasPermission } from "./rbac"
+import { html, loginPage } from "./ui"
+import { association } from "./well_known"
+import { handles as qrHandles, isPublic as qrPublic, route as qrRoute } from "./qr_login"
+import { clientIp, guard, loginCsp, siteKey } from "./turnstile"
+
+import type { Env } from "./index"
+import { tenantRoute, validateUserId, userKey } from "./tenants"
+import { BrowserSessions, reply } from "./browser"
+import { Fleet, transition } from "./fleet"
+import { taskTitle } from "./titles"
+import { API, Busy, ComponentUpdates } from "./component_updates"
+import { StackUpdates, stackPath } from "./stack_updates"
+import { Updater } from "./update"
+import { ensureReview, type ReviewJob } from "./review"
+import { Conflict, StorageUnavailable, storageFailure } from "./db/store"
+
+export interface Job extends ReviewJob {
+  task_id: string
+  title?: string
+  prompt?: string
+  status: string
+  human_question?: { asked_at: string }
+}
+
+// PR metadata and an absent or null route do not identify a new execution result.
+export const pullFields = new Set(["pr", "pr_url", "pr_unlinked", "pr_head", "pr_title", "branch", "merge_status", "merge_commit"])
+export function reviewResult(job: Job) {
+  return JSON.stringify(Object.entries(job).filter(([key, value]) =>
+    !pullFields.has(key) && !(key === "resolved" && value == null)))
+}
+
+export function readJob(data: unknown): Job {
+  const job: Job = JSON.parse(String(data))
+  job.title ||= taskTitle(job.prompt ?? "", job.task_id)
+  return job
+}
+
+export function ownsSyncWorker(id: string, current: string) {
+  return current === "owner" ? !id.startsWith("user_sync:") : id.startsWith(userKey("user_sync", current) + "/")
+}
+
+export interface Snapshot {
+  version: string
+  max_jobs: number
+  paused: boolean
+  provider_metrics?: Record<string, unknown>
+  providers: Record<string, unknown>
+  jobs: Job[]
+}
+export interface Heartbeat {
+  project: string
+  worker: string
+  heartbeat: string
+  state: Snapshot
+  events: { task_id: string }[]
+  ack: string[]
+  capabilities?: Record<string, unknown>
+  telemetry?: Record<string, unknown>
+}
+
+/**
+ * What the request handler needs from where it runs. The Durable Object provides it today. Each
+ * member here is something the database-backed service has to provide before it can serve.
+ */
+export interface Host {
+  env: Env
+  ctx: DurableObjectState
+  sql: SqlStorage
+  fleet: Fleet
+  access: Access
+  hub: Hub
+  remote?: Remote
+  browser: BrowserSessions
+  updater: Updater
+  stack: StackUpdates
+  licensing: Licensing
+  telemetry: TelemetryWindow
+  synced: Map<string, Record<string, unknown>>
+  ready: boolean
+  databaseChecked: boolean
+  claimingOwner: boolean
+  initialize(): void
+  scheduleAlarm(deadline: number): Promise<void>
+  wakeSchedules(state?: any): Promise<void>
+  componentUpdates(): ComponentUpdates
+  broadcast(project?: string): void
+  subscribe(project: string): Response
+  sync(body: Heartbeat, owner: MailState, notify: Notify, current: string): any
+  stopSynced(current: string, stop: Record<string, string>): any
+  snapshot(prefix: string, current: string): any
+  enqueue(worker: string, kind: string, data: object): any
+}
+
+/** Core's request handling: sign-in, permissions and every route. It keeps nothing between requests. */
+export class CoreService {
+  constructor(private host: Host) {}
+
+  async respond(request: Request, reader?: { user: string }) {
+    const url = new URL(request.url)
+    let path = invoke("intakePath", url.pathname)
+    const context = path === contextPath || path.startsWith(contextPath + "/")
+    const get = request.method === "GET"
+    const known = get && association(path, this.host.env as unknown as Record<string, string | undefined>)
+    if (known) return Response.json(known, { headers: { "Cache-Control": "no-store" } })
+    const post = request.method === "POST"
+    if (this.host.env.BLASTO_DATABASE && !this.host.databaseChecked) {
+      this.host.databaseChecked = true
+      if (!this.host.fleet.get("storage")) await this.host.scheduleAlarm(Date.now())
+    }
+    const auth = request.headers.get("Authorization") ?? ""
+    const token = auth.startsWith("Bearer ") ? auth.slice(7) : ""
+    const browser = normalizeLanguage(cookie(request, "blasto_language"))
+    let lang = resolveLanguage(browser, request.headers.get("Accept-Language"))
+    const intake = path.startsWith("/api/intake/") && invoke("intakeRoute", request.method + " " + path)
+    const trust = path.startsWith("/api/trust/")
+    const schedules = path === scheduleBase || path.startsWith(scheduleBase + "/")
+    const contract = /^\/api\/(workers$|capabilities$|browser\/)/.test(path)
+    const refuse = (status: number) => trust || schedules ? Response.json({ ok: false, api_version: "v1",
+      code: status === 401 ? "unauthorized" : "forbidden", error: t("rejected", lang) }, { status }) : contract ? reply({}, status) : failure(status, t("rejected", lang))
+    try {
+      const digest = await hash(token)
+      const owner: Owner | null = this.host.fleet.get("owner")
+      if (post && !owner && path === "/api/auth/password") path = "/auth/setup"
+      const apiToken = this.host.env.CORE_API_TOKEN || this.host.env.FOREMAN_API_TOKEN
+      const bearer = (!!apiToken && equal(auth, "Bearer " + apiToken))
+        || (!!owner?.token && equal(digest, owner.token))
+      const apiClient = token && path.startsWith("/api/")
+      const session = apiClient ? null : await cookieSession(this.host.fleet, owner, request)
+      const existing = !apiClient && (session ? session.user_id === "owner" : await signedIn(owner, request))
+      const local: Caller | null = existing || bearer ? null
+        : session && !token ? { user: this.host.access.users()[session.user_id], kind: "session" } : await sso.identify(this.host.fleet,this.host.access,token || sessionCookie(request))
+          ?? await idp.appCaller({ fleet: this.host.fleet, access: this.host.access }, request.method + " " + path, token)
+      const signed = existing || (!token && local?.user.id === "owner")
+      const mfaToken = request.headers.get("X-Blasto-MFA") || request.headers.get("X-Foreman-MFA")
+        || cookie(request, MFA_COOKIE) || cookie(request, "foreman_mfa")
+      const verified = mfaToken ? await hash(mfaToken) : ""
+      const app = path === AI_ROUTE && post && !token
+        ? await idp.clientCaller({ fleet: this.host.fleet, access: this.host.access, env: this.host.env }, request) : null
+      const caller = this.host.access.identify(token && digest, bearer, signed) ?? local ?? app?.caller ?? null
+      let current = validateUserId(caller?.kind === "service" && request.headers.has("X-Blasto-User-Id")
+        ? request.headers.get("X-Blasto-User-Id") : caller?.user.id ?? "owner")
+      if (get && path === "/api/capabilities") return reply(metadata)
+      const help = path === "/api/help/docs" || path === "/api/help/ask"
+      const preferenceUser = help && caller ? caller.user.id : current
+      const saved = userPreferences(this.host.fleet, preferenceUser).preferred_language ??
+        (preferenceUser === "owner" ? this.host.fleet.get("preferred_language") : undefined)
+      lang = resolveLanguage(saved ?? browser, request.headers.get("Accept-Language"))
+      // authorize() below limits what each caller may do.
+      const admin = !!caller
+      const notify = notifier(this.host.env, promise => this.host.ctx.waitUntil(promise), this.host.fleet)
+      const provider: idp.Context = { fleet: this.host.fleet, access: this.host.access, env: this.host.env, origin: url.origin, lang,
+        service: bearer, session, caller, verified, notify }
+      if (idp.handles(path)) {
+        this.host.initialize()
+        if (post && ["/token", "/introspect"].includes(path)) {
+          const blocked = await (this.host.licensing ??= new Licensing(this.host.env, this.host.ctx.storage)).gate(lang)
+          if (blocked) return blocked
+        }
+        return await idp.route(provider, request)
+      }
+      if (path === "/" || path === "/security") {
+        const mode = signed ? "settings" : owner ? (owner.github ? "github" : "login")
+          : apiToken || legacyGithub(this.host.env) ? "protected" : "setup"
+        const login = !((signed || local) && path === "/")
+        const page = (await versioned(render(login ? loginPage.replace("__MODE__", mode) : html, signed || local ? lang : browser ?? lang)))
+          .replace("__TURNSTILE__", siteKey(this.host.env))
+        return new Response(page, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
+          "Content-Security-Policy": login ? loginCsp(this.host.env) : "img-src 'self' data: blob: https:" } })
+      }
+      const connector = path === "/api/connections/providers" ||
+        (path.startsWith("/api/connectors/") && !/^\/api\/connectors\/1password(\/|$)/.test(path))
+      const scoped = connector && !admin && token.startsWith("bt_")
+      if (connector && !admin && !scoped) return Response.json({ ...meta, error: t("hub_auth", lang) }, { status: 401 })
+      if (!get && (signed || (local && !token) || path.startsWith("/auth/")) && request.headers.get("Origin") !== url.origin) {
+        if (connector) return Response.json({ ...meta, error: t("hub_origin", lang) }, { status: 403 })
+        return context ? contextError(403, "forbidden", t("hub_origin", lang)) : refuse(403)
+      }
+      // Ending a broker session also ends the app sessions that came from it.
+      const orphans = () => endSessions(this.host.fleet, s => !!s.sso && !liveSession(this.host.fleet, s.sid))
+      if (post && path === "/auth/logout") {
+        await sso.clear(this.host.fleet,request)
+        orphans()
+      }
+      if (path === sso.adminPath || path.startsWith(sso.prefix)) {
+        if (path === sso.adminPath || path === sso.prefix+"link/confirm") {
+          if (!caller) return refuse(401)
+          this.host.access.authorize(caller, request.method, path, "default", verified)
+        }
+        const response = await sso.route(this.host.fleet,this.host.access,request,caller,t("sso_error",lang))
+        if (session && post && path === sso.prefix+"logout") endSessions(this.host.fleet, s => s.sid === session.sid)
+        orphans()
+        return response
+      }
+      // OAuth providers redirect the browser back here; the callback is bound to its state cookie.
+      const oauthCallback = /^\/api\/connections\/oauth\/\w+\/callback$/.test(path)
+      const recovery = post && publicMail.includes(path)
+      if (!caller && get && path === "/api/tenants/me" && !owner && !apiToken && !legacyGithub(this.host.env))
+        return tenantRoute({}, request.method, path, {}, current)!
+      const viewer = get && path.startsWith("/api/browser/sessions/") && url.searchParams.has("view_token")
+      const latest = get && path.match(/^\/api\/state\/checkpoints\/([\w.:-]+)\/latest$/)
+      const checkpoint = latest || (post && path === "/api/state/checkpoints")
+      const contextPeer = context && !caller && token && contextPeerName(this.host.fleet, request.method, url, digest)
+      if (!admin && !contextPeer && !scoped && !recovery && !checkpoint && !oauthCallback && !viewer && !qrPublic(request.method, path) && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config" || qrHandles(request.method, path))))
+        return context ? contextError(401, "unauthorized", t("context_unauthorized", lang)) : refuse(401)
+      // Check for room before the license check-in, the body and the state, which all cost time under load.
+      if (post && caller && path === "/api/intake/telemetry") {
+        const wait = this.host.telemetry.admit(current)
+        if (wait) return telemetryBusy(wait, lang)
+      }
+      if ((intake || !get || /^\/api\/nodes\/.*(claim|heartbeat|complete|register)$/.test(path)) &&
+          !["/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
+            "/api/auth/sso/backchannel-logout", "/api/auth/qr/create", "/api/auth/qr/redeem",
+            "/api/auth/qr/approve"].includes(path)) {
+        const blocked = await (this.host.licensing ??= new Licensing(this.host.env, this.host.ctx.storage)).gate(lang)
+        if (blocked) return blocked
+        this.host.fleet.license = await this.host.licensing.periodicStatus(lang)
+      }
+      const form = path === "/auth/setup" && request.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")
+      const body = get || path === "/api/files" || path.startsWith("/api/files/") ? {} :
+        context && invoke("contextRoute", request.method + " " + path.slice(contextPath.length + 1)) === "preview" ? await importBody(request) :
+        intake ? await intakeBody(request) :
+        form ? Object.fromEntries(new URLSearchParams(await request.text())) : JSON.parse((await request.text()) || "{}")
+      if (post) {
+        const blocked = await guard(path, body, this.host.env, clientIp(request), url.hostname, lang, "core")
+        if (blocked) return blocked
+      }
+      if (path.startsWith("/api/updates/") && (!body || typeof body !== "object" || Array.isArray(body)))
+        throw new TypeError()
+      const readOnly = get && path !== "/api/updates/status" && path !== "/api/auth/qr/status"
+      if (!readOnly && path !== "/api/trust/dry-run") this.host.initialize()
+      if (contextPeer) return await systemContext(this.host.fleet, request.method, url, body, current, "member", true, lang, "peer:" + contextPeer)
+      if ((trust || schedules || intake) && (!body || typeof body !== "object" || Array.isArray(body))) throw new Reject()
+      const pid = url.searchParams.get("project") || body.project || "default"
+      const bound = caller?.kind === "token" ? caller.user.token_surface : undefined
+      const source = surface(bound, request.headers.get("X-Blasto-Surface"), url.searchParams.get("surface"), body.surface)
+      const command = control(url, request.method, body)
+      if (scoped) {
+        current = this.host.fleet.connectorLease(digest, command)
+        lang = resolveLanguage(userPreferences(this.host.fleet, current).preferred_language ?? browser,
+          request.headers.get("Accept-Language"))
+        command!.lease_token = token
+      }
+      if (caller && !oauthCallback && path.startsWith("/api/")) {
+        if (intake) {
+          this.host.access.authorize(caller, request.method, intake, "default", verified)
+          if (!get && (bound || source === "carplay")) throw new Reject("carplay_forbidden")
+          const intakeUrl = path === url.pathname ? url : new URL(path + url.search, url)
+          const result = await this.host.fleet.intake(intakeUrl, request.method, body, current, caller.user, !!token, lang)
+          if (!get) {
+            const database = this.host.fleet.get("storage")?.database
+            if (database && database !== "durable_object") await this.host.scheduleAlarm(Date.now() + 1000)
+            this.host.broadcast("default")
+          }
+          return result
+        }
+        this.host.access.authorize(caller, request.method, path, pid, verified)
+        if (reader) reader.user = current
+        if (bound && !get && !trust) throw new Reject("carplay_forbidden")
+        const key = path.match(/^\/api\/ai\/keys\/(global|user)\/([\w.-]+)$/)
+        if (key) {
+          if (key[1] === "global" && (caller.user.core_role !== "owner" || current !== caller.user.id)) return refuse(403)
+          if (!get && source === "carplay") throw new Reject("carplay_forbidden")
+          if (!["GET", "PUT", "DELETE"].includes(request.method)) return refuse(405)
+        }
+        if (path === "/api/files" || path.startsWith("/api/files/"))
+          return await this.files(request, path, current, lang)
+        if (schedules) {
+          if (!get && source === "carplay") throw new Reject("carplay_forbidden")
+          const result = await this.host.fleet.schedule(url, request.method,
+            scrub(this.host.fleet.connections("", current).redact(body, true)), current, caller.user)
+          if (!get) {
+            await this.host.wakeSchedules()
+            const database = this.host.fleet.get("storage")?.database
+            if (database && database !== "durable_object") await this.host.scheduleAlarm(Date.now() + 1000)
+            this.host.broadcast()
+          }
+          return result
+        }
+        if (trust) {
+          if (post && path === "/api/trust/leases" && caller.user.core_role !== "owner") throw new Reject("forbidden")
+          const data = get ? Object.fromEntries(url.searchParams) : body
+          const prepared = await prepare(data, post && path === "/api/trust/leases")
+          const result = this.host.fleet.trust(current, source, policy =>
+            policy.route(request.method, path, data, prepared), get || path === "/api/trust/dry-run")
+          const headers = { "Cache-Control": "no-store" }
+          if (typeof result === "string") return new Response(result, { headers: { ...headers, "Content-Type": "text/csv; charset=utf-8" } })
+          if (result.drained) {
+            this.host.stopSynced(current, result.stop)
+            this.host.broadcast()
+          }
+          return Response.json({ ok: true, api_version: "v1", ...result }, { headers })
+        }
+        if (command && !connector) {
+          const session = command.action === "browser.action" ?
+            this.host.fleet.get("browser")?.sessions?.[path.split("/")[4]] : undefined
+          const bot = session && (session.owner_user_id ?? "owner") === current ? session.bot_id : undefined
+          const prepared = await prepare(bot ? { ...command, bot_id: bot } : command)
+          this.host.fleet.trust(current, source, policy => policy.gate(command, prepared, bot))
+        }
+        if (key) return await this.host.fleet.keySettings(request.method, key[2], body, pid, key[1] === "user" ? current : undefined)
+        if (help) {
+          let identity = caller.kind === "service" ? "service:owner" : caller.user.id
+          if (caller.kind !== "service" && caller.user.created_at) identity += ":" + caller.user.created_at
+          if ("expected_user" in body && body.expected_user !== identity) return refuse(403)
+          const language = normalizeLanguage(saved) ??
+            resolveLanguage(get ? url.searchParams.get("lang") : body.language, request.headers.get("Accept-Language"))
+          const headers = { "Cache-Control": "no-store" }
+          if (get && path === "/api/help/docs") return Response.json(docs(language, identity), { headers })
+          if (post && path === "/api/help/ask") {
+            const suffix = Array.from(new TextEncoder().encode(identity), b => b.toString(16).padStart(2, "0")).join("")
+            if (this.host.env[`BLASTO_AI_${suffix}`])
+              this.host.fleet.trust(caller.user.id, source, policy =>
+                policy.reserveRun({}, "model.infer", { product: body.product ?? "core" }, this.host.env))
+            try {
+              return Response.json(await ask(this.host.env, identity, language, body), { headers })
+            } catch (e) {
+              // A policy runtime failure is a service failure, not an invalid request.
+              if (isBlastoRuntimeError(e)) throw e
+              return failure(400, t("invalid_request", language))
+            }
+          }
+          return refuse(405)
+        }
+        if (context) {
+          const role = current === caller.user.id ? caller.user.core_role : this.host.access.users()[current]?.core_role ?? "member"
+          return await systemContext(this.host.fleet, request.method, url, body, current, role, caller.kind === "service" && "service", lang,
+            current, at => this.host.ctx.waitUntil(this.host.scheduleAlarm(at)))
+        }
+        if (get && path === "/api/app-switcher") {
+          const state = await this.host.licensing.periodicStatus()
+          const headers = { "Cache-Control": "no-store" }
+          if (!state.valid) return Response.json({ code: state.code, renewUrl: state.renewUrl },
+            { status: state.status === "unavailable" ? 503 : 402, headers })
+          return Response.json(switcher(state, this.host.access.users()[current], this.host.env, url.hostname), { headers })
+        }
+        if (path === AI_ROUTE) {
+          if (!post) return refuse(405)
+          const plan = aiPlan(body, caller.kind === "service", app?.app)
+          if (plan.status !== 200) return aiRefusal(plan.status, lang)
+          return await this.host.fleet.routeAI(body, plan, current, source, lang)
+        }
+        if (path.startsWith("/api/license/")) return await this.host.licensing.handle(request.method, path, body, lang)
+        if (Access.handles(path))
+          return await this.host.access.handle(caller, request.method, path, body, url.origin, verified)
+        if (idp.manages(path)) return await idp.manage(provider, request.method, path, body)
+      }
+      if (recovery || (admin && /^\/api\/(setup\/|email\/|notifications\/email\/)/.test(path)))
+        return await mailRoute(this.host.fleet, this.host.env, owner, request.method, path, body, notify, current)
+      if (path === "/api/preferences" && (get || post)) {
+        if (get) return Response.json({ preferred_language: lang, theme_preference: userTheme(this.host.fleet, current) })
+        const theme = body?.theme_preference, themed = theme !== undefined
+        if (themed && !isTheme(theme)) return Response.json({ error: t("invalid_theme", lang) }, { status: 400 })
+        const language = body?.preferred_language ?? body?.locale
+        const preferred_language = themed && language === undefined ? lang : normalizeLanguage(language)
+        if (!preferred_language) return Response.json({ error: t("invalid_language", lang) }, { status: 400 })
+        if (language !== undefined) {
+          savePreference(this.host.fleet, current, { preferred_language })
+          if (current === "owner") this.host.fleet.put("preferred_language", preferred_language)
+        }
+        if (themed) savePreference(this.host.fleet, current, { theme_preference: theme })
+        return Response.json({ preferred_language, theme_preference: userTheme(this.host.fleet, current) },
+          themed ? { headers: { "Set-Cookie": themeCookie(theme, url) } } : {})
+      }
+      if (path === THEME_PATH) {
+        if (get) return Response.json({ theme_preference: userTheme(this.host.fleet, current) })
+        if (!["PUT", "PATCH", "POST"].includes(request.method)) return failure(405)
+        const theme_preference = body?.theme_preference
+        if (!isTheme(theme_preference)) return Response.json({ error: t("invalid_theme", lang) }, { status: 400 })
+        savePreference(this.host.fleet, current, { theme_preference })
+        return Response.json({ theme_preference }, { headers: { "Set-Cookie": themeCookie(theme_preference, url) } })
+      }
+      if (path === CHAT_PATH) {
+        const chat_send_mode = body?.chat_send_mode, action = chatSetting(request.method, chat_send_mode)
+        if (action === "method") return failure(405)
+        if (action === "invalid") return Response.json({ error: t("invalid_chat_send_mode", lang) }, { status: 400 })
+        if (action === "save") savePreference(this.host.fleet, current, { chat_send_mode })
+        return Response.json({ chat_send_mode: userChatSendMode(this.host.fleet, current) })
+      }
+      if (qrHandles(request.method, path)) {
+        // An app may also use the access token Core gave it.
+        const app = caller ? null : await idp.appSession(provider, request.method + " " + path, token)
+        return await qrRoute(provider, request, body, app?.user ?? caller?.user ?? null, app?.session ?? session, verified)
+      }
+      if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/"))) {
+        // Do not consume two invites while concurrent requests await Admin.
+        const claiming = post && path === "/auth/setup"
+        if (claiming && (this.host.claimingOwner || this.host.fleet.get("owner"))) return new Response(null, { status: 409 })
+        if (claiming) this.host.claimingOwner = true
+        try {
+          return await account(this.host.fleet, owner, path, request.method, body, signed, admin, apiToken,
+            legacyGithub(this.host.env), notify, this.host.env, lang, session)
+        } finally {
+          if (claiming) this.host.claimingOwner = false
+        }
+      }
+      if (caller && (/^\/api\/(remote-sessions|connectors\/1password)(\/|$)/.test(path) ||
+        path === "/api/secrets" && (get || post && "kind" in body) ||
+        path === "/api/secrets/match" && get || path.startsWith("/api/secrets/core-") && request.method === "DELETE")) {
+        if (caller.user.core_role === "owner") {
+          this.host.remote ??= new Remote(this.host.fleet, this.host.env, this.host.ctx.id.toString())
+          return await this.host.remote.handle(url, request.method, body, current)
+        }
+        if (path !== "/api/secrets" || !get) return refuse(403)
+      }
+      if (connector) {
+        const method = request.method as "GET" | "POST" | "PATCH" | "DELETE"
+        if (!command) return await this.host.hub.handle(url, method, body, lang, current, undefined, caller?.user.id !== current)
+        const prepared = await prepare(command)
+        const response = await this.host.hub.handle(new URL(path, url.origin), method, command.payload.body, lang, current,
+          () => { this.host.fleet.trust(current, source, policy => policy.gate(command, prepared)) })
+        const output = scrub(this.host.fleet.connections("", current).redact(await response.json()))
+        this.host.fleet.trust(current, source, policy => policy.audit(command.action, response.ok ? "completed" : "failed",
+          command, null, output, tier(command.action, command.risk_tier)))
+        return Response.json(output, { status: response.status, headers: { "Cache-Control": "no-store" } })
+      }
+      const prefix = pid === "default" ? "" : pid + "/"
+      if (get && path === "/api/storage/policy") return Response.json({ ...metadata, policy: WORKER_STORAGE_RULES })
+      if (path === "/api/storage/config" || path === "/api/storage/test") {
+        const current = this.host.fleet.get("storage") ?? {}
+        const input = get || !Object.keys(body).length ? current : body.config ?? body
+        const access = this.host.fleet.fileAccess()
+        const storage = new Storage(this.host.env, this.host.ctx.storage, input, access.nodes, access.secrets,
+          Number(this.host.env.LEASE_TTL) || 120)
+        if (request.method === "PUT" && path === "/api/storage/config") {
+          await storage.test()
+          this.host.fleet.put("storage", storage.config)
+          if (storage.config.database !== "durable_object") await this.host.scheduleAlarm(Date.now() + 1000)
+        } else if (post && path === "/api/storage/test") await storage.test()
+        else if (!get || path !== "/api/storage/config") return failure(405)
+        return Response.json(storage.status())
+      }
+      if (checkpoint) {
+        const scope = latest ? latest[1] : body.scope_id
+        const resolve = () => admin ? current : get || body.lease_id ?
+          this.host.fleet.checkpointOwner(token, digest, scope, get ? undefined : body.lease_id) : undefined
+        const uid = resolve()
+        if (!uid) return failure(401)
+        const allowed = () => uid === resolve()
+        const key = checkpointKey(uid, scope)
+        const vault = this.host.fleet.connections(admin ? "" : token, uid)
+        if (latest) {
+          const pointer = this.host.fleet.get(key)
+          if (!pointer) return failure(404)
+          const record = await latestCheckpoint(this.host.env, this.host.ctx.storage, pointer)
+          if (!allowed()) return failure(409)
+          return Response.json({ ...metadata, ...vault.redact(record) })
+        }
+        const storage = new Storage(this.host.env, this.host.ctx.storage, this.host.fleet.get("storage") ?? {})
+        const previous = this.host.fleet.get(key)?.id
+        const pointer = await saveCheckpoint(storage, vault.redact(body, true))
+        // The lease can be revoked during an object upload.
+        if (!allowed() || previous !== this.host.fleet.get(key)?.id) return failure(409)
+        this.host.fleet.put(key, pointer)
+        return Response.json({ ...metadata, id: pointer.id, scope_id: scope })
+      }
+      if (path.startsWith("/api/vcs/")) {
+        if (post) await this.host.fleet.refreshOAuth(url.origin, current)
+        return await this.host.fleet.vcs(url, request.method, body, pid, lang, current)
+      }
+      if (path.startsWith("/api/github/") || path.startsWith("/auth/github/")) {
+        const api = admin && path.startsWith("/api/github/")
+        if (api) await this.host.fleet.refreshOAuth(url.origin, current)
+        const hub = api ? await this.host.hub.github(current, url.origin) : []
+        const res = await this.host.fleet.github(url, request, body, admin, notify, lang, current, hub)
+        if (res.ok && post && path.startsWith("/api/github/pulls/")) {
+          this.host.broadcast(pid)
+          const database = this.host.fleet.get("storage")?.database
+          if (database && database !== "durable_object") await this.host.scheduleAlarm(Date.now() + 1000)
+        }
+        return res
+      }
+      if (/^\/api\/(connections|secrets)(\/|$)/.test(path))
+        return await this.host.fleet.connectionRequest(url, request, body, admin, lang, current,
+          admin && get && path === "/api/connections" ? await this.host.hub.github(current) : [])
+      const workerRollout = path === "/api/updates/rollout" &&
+        ["scope", "worker_ids", "force", "dry_run"].some(key => key in body)
+      if (["/api/health", "/api/status", "/api/updates/components", "/api/updates/rollback"].includes(path) ||
+          path.startsWith("/api/recovery/") || path === "/api/updates/rollout" && !workerRollout) {
+        try {
+          const result = await this.host.componentUpdates().handle(request.method, path.slice(5), body)
+          if (path === "/api/health" || path === "/api/status") {
+            result.capabilities = [...info.capabilities, ...result.capabilities, "trust_guardrails"]
+            return Response.json({ ...result, trust_guardrails: metadata.capabilities.trust_guardrails },
+              { headers: { "Cache-Control": "no-store" } })
+          }
+          return Response.json(result, { headers: { "Cache-Control": "no-store" } })
+        } catch (e) {
+          if (e instanceof Busy) return Response.json({error: t("recovery_busy", lang)}, {status: 409})
+          throw e
+        }
+      }
+      if (get && path === "/api/update/status") {
+        const response = await this.host.updater.handle(url, request.method, admin, lang)
+        return Response.json({ ...await response.json<object>(), ...API }, { headers: response.headers })
+      }
+      if (path.startsWith("/api/browser/")) {
+        const response = await this.host.browser.handle(url, request.method, body, admin, current)
+        if (response.ok && !get) this.host.broadcast()
+        return response
+      }
+      if (path === stackPath || path.startsWith(stackPath + "/"))
+        return this.host.stack.handle(request.method + " " + path, body, caller?.kind === "service", lang, current)
+      if (path === "/api/update" || path.startsWith("/api/update/"))
+        return await this.host.updater.handle(url, request.method, admin, lang)
+      if (admin && post && path === "/api/sync/heartbeat")
+        return this.host.sync(scrub(this.host.fleet.connections("", current).redact(body, true)), recipient(this.host.fleet, owner, current), notify, current)
+
+      if (admin && post && ["/api/nodes/tokens", "/api/nodes/container"].includes(path)) {
+        const tid = crypto.randomUUID(),
+          value = tid + "." + crypto.randomUUID() + crypto.randomUUID()
+        Object.assign(body, { tid, value, hash: await hash(value) })
+      }
+      if (admin && post && path === "/api/workers-ai/connect") Object.assign(body, await this.host.fleet.prepareWorkersAI(body))
+      const completing = post && /^\/api\/nodes\/[\w.-]+\/complete$/.test(path)
+      const claimOwner = completing ? this.host.fleet.completionOwner(token, digest, body)
+        : path === "/api/nodes/secrets" ? this.host.fleet.claimOwner(token, digest, body) : undefined
+      if (claimOwner && !completing) await this.host.fleet.refreshOAuth(url.origin, claimOwner)
+      const github = claimOwner && !completing
+        ? { owner: claimOwner, accounts: await this.host.hub.github(claimOwner, url.origin) } : undefined
+      if (github) this.host.fleet.rememberGithub(github.accounts)
+      const execute = () =>
+        this.host.fleet.run(
+          url,
+          request.method,
+          body,
+          admin,
+          token,
+          digest,
+          path === "/api/state" ? { ...this.host.snapshot(prefix, current), preferred_language: lang } :
+            path === "/api/workers" ? { workers: [...this.host.synced.values()].filter(w => ownsSyncWorker(String(w.worker_id), current)) } : {},
+          caller ? (project) => hasPermission(caller.user, "project:read", project) : undefined,
+          current, owner?.username,
+          lang,
+          request.headers.get("X-Blasto-Surface") ?? "",
+          !!caller && hasPermission(caller.user, "settings:read"),
+          github,
+        )
+      // Worker status reads advance timers and may schedule the next batch.
+      const res = readOnly ? execute() : this.host.ctx.storage.transactionSync(execute)
+      if (res?.ok && post && path === "/api/nodes/register" && typeof body.machine_hash === "string")
+        await this.host.ctx.storage.put("machine-hash", body.machine_hash)
+      const database = res?.ok && !readOnly && this.host.fleet.get("storage")?.database
+      if (database && database !== "durable_object")
+        await this.host.scheduleAlarm(Date.now() + 1000)
+      if (res?.ok && post && /^\/api\/workspaces\/[\w.-]+\/exec$/.test(path) && this.host.env.FOREMAN_WORKSPACE_EXECUTOR) {
+        const output = await this.executeWorkspace(res, this.host.env.FOREMAN_WORKSPACE_EXECUTOR)
+        const { status, stdout, stderr } = await output.clone().json<Record<string, any>>()
+        this.host.fleet.trust(current, source, policy =>
+          policy.audit("workspace.exec", status, command ?? {}, null, { stdout, stderr }, "high_risk"))
+        return output
+      }
+      if (owner && res?.ok && post && /^\/api\/nodes\/[\w.-]+\/revoke$/.test(path))
+        notify(owner, "notification", "Worker access revoked for " + path.split("/")[3] + ". Check active jobs.", "worker_health")
+      if (res?.ok && post && /^\/api\/nodes\/[\w.-]+\/claim$/.test(path)) {
+        const { task } = await res.clone().json<{ task: Job | null }>()
+        if (task) {
+          await this.host.fleet.refreshOAuth(url.origin, task.owner_user_id ?? "owner")
+          await this.host.wakeSchedules()
+        }
+      }
+      if (res?.ok && completing && claimOwner)
+        notify(recipient(this.host.fleet, owner, claimOwner), "notification", "Open Blasto Core to review a task (" + body.status + ").",
+          body.status === "needs_human" ? "human_needed" : "activity")
+      if (res?.ok && post && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(path)) {
+        const state = this.host.fleet.current(), id = path.split("/")[3]
+        await this.host.wakeSchedules(state)
+        if (state.nodes[id]?.role === "file_server") {
+          const access = this.host.fleet.fileAccess()
+          const store = new Storage(this.host.env, this.host.ctx.storage, this.host.fleet.get("storage") ?? {},
+            access.nodes, access.secrets, Number(this.host.env.LEASE_TTL) || 120)
+          await store.catchUp(id)
+          this.host.fleet.saveFileNodes(access.nodes)
+        }
+      }
+      if (admin && get && path === "/api/events") return this.host.subscribe(pid)
+      if (res?.ok && post && path === "/api/nodes/ai-chat") return await this.host.fleet.providerChat(body, lang)
+      if (res?.ok && post && path === "/api/nodes/workers-ai") return await this.host.fleet.workersAI(body, lang, body.owner_user_id)
+      if (res?.ok && post && path === "/api/nodes/container" && this.host.fleet.containerBinding) {
+        const { node } = await res.clone().json<{ node: Record<string, unknown> }>()
+        await this.host.fleet.launch(node, url, body.value)
+      }
+      if (res?.ok && !get)
+        this.host.broadcast(path.startsWith("/api/jobs/") || path === "/api/tasks/submit" || path === "/api/review" ? pid : undefined)
+      if (res && (!res.ok || path !== "/api/control")) return res
+      if (!admin) return failure(401)
+      return this.legacy(prefix, path, get, post, body, current)
+    } catch (e) {
+      if (isBlastoRuntimeError(e)) throw e
+      // The database could not answer, or a part of Core has not moved to it. Never an invalid request.
+      if (e instanceof StorageUnavailable || e instanceof Conflict) return storageFailure(e)
+      if (e && typeof e === "object" && "response" in e && (e as { response: Response }).response instanceof Response)
+        return (e as { response: Response }).response
+      if (e instanceof Reject) return e.response(lang)
+      if (trust || schedules || intake) {
+        if (e instanceof Refused) return Response.json({ ...e.body, ok: false, api_version: "v1", code: "forbidden",
+          error: t("trust_forbidden", lang) }, { status: e.status })
+        return new Reject().response(lang)
+      }
+      if (e instanceof Refused) return Response.json(e.body, { status: e.status, headers: { "Cache-Control": "no-store" } })
+      if (context && e instanceof ImportError) return contextFailure(e, lang)
+      if (context) return contextError(400, "invalid_request", t("invalid_context", lang))
+      if (path.startsWith("/api/updates/"))
+        return Response.json({ ok: false, api_version: "1", error: {
+          code: "invalid_request", message: t("invalid_body", lang) } }, { status: 400 })
+      const error = t(path.startsWith("/api/storage/") ? "storage_unavailable" : "invalid_request", lang)
+      return contract ? reply({ error }, 400) : failure(400, error)
+    } finally {
+      const ended = this.host.fleet.ended?.splice(0) ?? []
+      if (ended.length) this.host.ctx.waitUntil(idp.notifyLogout(this.host.fleet, this.host.env, url.origin, ended))
+    }
+  }
+
+  private async executeWorkspace(response: Response, executor: Fetcher) {
+    const record = await response.json<Record<string, any>>()
+    const start = Date.now()
+    let result
+    try {
+      const reply = await executor.fetch("https://workspace/exec", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(record),
+        signal: AbortSignal.timeout(Math.ceil(record.timeout * 1000)),
+      })
+      const { exit_code, stdout, stderr } = await reply.json<Record<string, unknown>>()
+      if (!reply.ok || !Number.isInteger(exit_code) || typeof stdout !== "string" || typeof stderr !== "string")
+        throw Error("Invalid executor response")
+      result = { status: "completed", exit_code, stdout, stderr }
+    } catch {
+      result = { status: "failed", exit_code: null, stdout: "", stderr: "Workspace executor failed or timed out" }
+    }
+    result = scrub(result)
+    delete record.env
+    Object.assign(result, { duration_ms: Date.now() - start })
+    this.host.ctx.storage.transactionSync(() => this.host.fleet.finishCommand(record.workspace_id, record.id, result))
+    return Response.json({ ...record, ...result })
+  }
+
+  private legacy(prefix: string, path: string, get: boolean, post: boolean, body: any, current: string) {
+    if (post && path === "/api/control") {
+      const { action, max_jobs } = body
+      if (
+        !["pause", "resume"].includes(action) &&
+        !(action === "max_jobs" && Number.isSafeInteger(max_jobs) && max_jobs > 0)
+      )
+        return new Response(null, { status: 400 })
+      for (const { id } of this.host.sql.exec("SELECT id FROM workers").toArray())
+        if (ownsSyncWorker(String(id), current)) this.host.enqueue(String(id), "control", { action, max_jobs })
+      return Response.json({ ok: true })
+    }
+    const match = path.match(/^\/api\/jobs\/([\w.-]+)(?:\/(answer|append|pause|resume|stop|delete))?$/)
+    if (match && this.host.ready) {
+      const id = prefix + match[1]
+      const [row] = this.host.sql.exec("SELECT * FROM jobs WHERE id=?", id).toArray()
+      if (!row) return this.deletedJob(prefix, match[1], match[2], get, current)
+      const job = readJob(row.data)
+      if (!this.host.fleet.jobAccess(current)(job, prefix.slice(0, -1) || "default")) return failure(404)
+      if (get && !match[2]) {
+        ensureReview(job, "sync/" + id)
+        const events = this.host.sql
+          .exec("SELECT data FROM events WHERE job=? ORDER BY id DESC LIMIT 100", id)
+          .toArray()
+          .reverse()
+          .map((e) => JSON.parse(String(e.data)))
+        return Response.json(this.host.fleet.connections("", current).redact({ ...job, events }))
+      }
+      if (post && ["resume", "answer", "append"].includes(match[2]) &&
+          this.host.fleet.trust(job.owner_user_id ?? "owner", "api", policy => policy.paused(job), true))
+        throw new Reject("paused")
+      if (post && match[2] === "append") {
+        const { text } = body
+        if (typeof text !== "string" || !text.trim()) return new Response(null, { status: 400 })
+        if (job.status !== "waiting") return new Response(null, { status: 409 })
+        this.host.enqueue(String(row.worker), "append", { task_id: match[1], text })
+        return Response.json({ ok: true })
+      }
+      if (post && match[2] && match[2] !== "answer") {
+        const status = transition(match[2], job.status)
+        this.host.enqueue(String(row.worker), "task", { task_id: match[1], action: match[2] })
+        if (status === "deleted") {
+          // The worker owns the job and stops reporting it once it applies the command.
+          this.host.fleet.buryJobs(prefix.slice(0, -1) || "default", [job])
+          this.host.sql.exec("DELETE FROM jobs WHERE id=?", id)
+          this.host.sql.exec("DELETE FROM events WHERE job=?", id)
+        }
+        return Response.json({ ok: true })
+      }
+      if (post && match[2]) {
+        const { answer } = body
+        if (job.status !== "needs_human" || typeof answer !== "string" || !answer.trim())
+          return new Response(null, { status: 400 })
+        this.host.enqueue(String(row.worker), "answer", {
+          task_id: match[1],
+          answer,
+          asked_at: job.human_question?.asked_at,
+        })
+        return Response.json({ ok: true })
+      }
+    }
+    return match ? this.deletedJob(prefix, match[1], match[2], get, current) : new Response(null, { status: 404 })
+  }
+
+  /** Answer a client that still polls, or deletes again, a job that was just deleted. */
+  private deletedJob(prefix: string, id: string, action: string | undefined, get: boolean, current: string) {
+    const deleted = (get ? !action : action === "delete") && this.host.fleet.tombstone(prefix.slice(0, -1) || "default", id, current)
+    return deleted ? Response.json(get ? deleted : { ok: true }, { headers: { "Cache-Control": "no-store" } })
+      : new Response(null, { status: 404 })
+  }
+
+  private objectStore() {
+    const access = this.host.fleet.fileAccess()
+    return { access, storage: new Storage(this.host.env, this.host.ctx.storage, this.host.fleet.get("storage") ?? {},
+      access.nodes, access.secrets, Number(this.host.env.LEASE_TTL) || 120) }
+  }
+
+  private async files(request: Request, path: string, current: string, lang: Language) {
+    this.host.initialize()
+    const { access, storage } = this.objectStore()
+    const key = path.slice("/api/files".length).replace(/^\//, "")
+    const scope = await fileScope(current)
+    const prefix = scope + "/"
+    try {
+      if (request.method === "GET" && !key) {
+        const keys = (await storage.list(scope) as string[])
+          .filter(item => item.startsWith(prefix)).map(item => item.slice(prefix.length))
+        return Response.json({ keys })
+      }
+      if (!key) return failure(400, t("invalid_request", lang))
+      checkKey(key)
+      const scoped = prefix + key
+      if (request.method === "PUT" || request.method === "POST") {
+        const bytes = new Uint8Array(await request.arrayBuffer())
+        if (bytes.length > 16000000) return failure(400, t("invalid_request", lang))
+        await storage.object(scoped, "PUT", Array.from(bytes, b => String.fromCharCode(b)).join(""))
+        this.host.fleet.saveFileNodes(access.nodes)
+        return Response.json({ ok: true, key })
+      }
+      if (request.method === "GET") {
+        if (!await storage.object(scoped, "HEAD")) return failure(404, t("invalid_request", lang))
+        const text = String(await storage.object(scoped, "GET") ?? "")
+        this.host.fleet.saveFileNodes(access.nodes)
+        return new Response(Uint8Array.from(text, c => c.charCodeAt(0)), {
+          headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" } })
+      }
+      if (request.method === "DELETE") {
+        await storage.object(scoped, "DELETE")
+        this.host.fleet.saveFileNodes(access.nodes)
+        return Response.json({ ok: true })
+      }
+      return failure(405, t("invalid_request", lang))
+    } catch (e) {
+      this.host.fleet.saveFileNodes(access.nodes)
+      // A policy runtime failure is a service failure, not an invalid file request.
+      if (isBlastoRuntimeError(e)) throw e
+      return failure(400, t("invalid_request", lang))
+    }
+  }
+}
