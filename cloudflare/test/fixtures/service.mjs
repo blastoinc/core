@@ -205,8 +205,13 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
           30_000, label + " timed out")
         } catch (error) {
           if (id && (error?.name === "FixtureTimeout" || init.signal?.reason?.name === "TimeoutError")) {
-            const store = await withinFixtureDeadline(() => fixtureQuery("SELECT 1 AS ready"), 2000, "Database probe timed out")
-              .then(() => "ready", failure => failure.name === "FixtureTimeout" ? "timed out" : "failed")
+            const store = await withinFixtureDeadline(async () => {
+              await fixtureQuery("SELECT 1 AS ready")
+              if (backend !== "mysql") return "ready"
+              const status = await fixtureQuery("SHOW GLOBAL STATUS WHERE Variable_name IN (" +
+                "'Threads_connected','Max_used_connections','Connection_errors_max_connections')").catch(() => [])
+              return ["ready", ...status.map(row => row.Variable_name + "=" + Number(row.Value))].join(", ")
+            }, 2000, "Database probe timed out").catch(failure => failure.name === "FixtureTimeout" ? "timed out" : "failed")
             throw new Error(`${label} timed out (${stages.join(" -> ") || "none"}, database ${store})`, { cause: error })
           }
           throw error
