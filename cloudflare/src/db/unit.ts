@@ -139,7 +139,8 @@ async function shape(name: string): Promise<Shape> {
         for (const row of jobs) (queues[row.project_id] ??= {})[row.task_id] = parse(row.data)
         // An event whose job is gone belongs to nothing and is left out.
         for (const row of events) if (queues[row.project_id]?.[row.task_id]) (queues[row.project_id][row.task_id].events ??= []).push(parse(row.data))
-        state.doc.queues = queues
+        // With no project stored there is only the one a new fleet starts with, and its queue comes with it.
+        if (projects.length || jobs.length) state.doc.queues = queues
       },
     }
     case "workspaces": return { reads: [all("core_workspaces")], build: ([rows], state) => {

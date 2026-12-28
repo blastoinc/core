@@ -13,6 +13,7 @@ import { unitState } from "../fleet_state"
 import type { Env } from "../index"
 import { fleetCalls, withFleet } from "./request"
 import { updateReviews } from "../review"
+import { hash } from "../auth"
 
 type Row = Record<string, SqlValue>
 // A statement as the tests write it: plain SQL, or one of the portable builders.
@@ -66,6 +67,22 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
       results.push(await Promise.all(group.map(([method, ...args]) =>
         fleet[method](...args.map(revive)).then(plain, (error: Error) => ({ threw: String(error?.message ?? error) })))))
     return results
+  },
+
+  // One call of the API as the service hands it to the fleet logic, as one piece of work on the database.
+  // A call with a `token` is a worker's. The service prepares the token, its digest and a new token's value.
+  async route(_, { url, method = "GET", body = {}, token = "", current = "owner", kind }, env) {
+    const digest = token ? await hash(token) : "", target = new URL(url, "https://core.example")
+    if (!token && target.pathname === "/api/nodes/tokens") {
+      const tid = crypto.randomUUID(), value = tid + "." + crypto.randomUUID() + crypto.randomUUID()
+      Object.assign(body, { tid, value, hash: await hash(value) })
+    }
+    let tries = 0
+    const response = await withFleet(env as Env, [], fleet => {
+      tries++
+      return fleet.run(target, method, body, !token, token, digest, {}, undefined, current)
+    }, kind)
+    return { status: response?.status ?? 0, body: response ? await response.json() : null, tries }
   },
 
   // The review of jobs that sync workers reported, on a request's own state.

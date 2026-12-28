@@ -253,9 +253,11 @@ for (const [backend, skip] of backends) test("request-scoped state on " + backen
 
   await t.test("an empty database reads as a new installation", async () => {
     for (const table of [...TABLES, "core_locks"]) await ok("run", ["DELETE FROM " + table])
-    const initial = { config: { max_jobs: 4 }, config_version: 1, paused: false }
+    // The first project and its queue come from the starting document until something is stored.
+    const first = { projects: { default: { id: "default" } }, queues: { default: {} } }
+    const initial = { config: { max_jobs: 4 }, config_version: 1, paused: false, ...first }
     const read = await ok("unitRead", { sections: ["doc:nodes", "doc:tokens", "doc:queues", "doc:projects", "doc:config", "doc:paused", "cred:owner"], initial })
-    assert.deepEqual(read, { doc: { nodes: {}, tokens: {}, queues: {}, config: { max_jobs: 4 }, paused: false }, credentials: { owner: null } })
+    assert.deepEqual(read, { doc: { nodes: {}, tokens: {}, ...first, config: { max_jobs: 4 }, paused: false }, credentials: { owner: null } })
     await write({ sections: ["doc:queues", "doc:projects", "cred:owner"], put: { owner: { username: "admin" } },
       set: [[["projects"], { default: { id: "default" } }], [["queues"], { default: { t1: { status: "waiting", events: [{ n: 1 }] } } }]] })
     const again = await ok("unitRead", { sections: ["doc:queues", "doc:projects", "cred:owner"] })

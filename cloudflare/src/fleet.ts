@@ -437,6 +437,12 @@ async function githubCreateRepo(token: string, payload: Data, lang: Language) {
   return data
 }
 
+/** The document of a fleet that has stored nothing yet. */
+export const fresh = (): Data => ({
+  nodes: {}, tokens: {}, config: structuredClone(defaults), config_version: 1, paused: false,
+  projects: { default: project({ id: "default", name: "Default", repos: [] }) }, queues: { default: {} },
+})
+
 export class Fleet {
   /** `state` is where everything is kept. Left out, it is the Durable Object's SQLite. */
   constructor(
@@ -1137,9 +1143,7 @@ export class Fleet {
   private read() {
     const before = !this.ready ? "" : this.state.document()
     if (this.state.partial) return { before, s: this.state.partial(JSON.parse(before)) as Data }
-    const s: Data = before
-      ? JSON.parse(before)
-      : { nodes: {}, jobs: {}, tokens: {}, config: structuredClone(defaults), config_version: 1, paused: false }
+    const s: Data = before ? JSON.parse(before) : fresh()
     if (!s.projects) {
       s.projects = { default: project({ id: "default", name: "Default", repos: [] }) }
       s.queues = { default: s.jobs }

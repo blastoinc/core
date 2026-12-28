@@ -1,6 +1,6 @@
 // One request's work on the database: its own store, its own state and its own Fleet.
 // See spec/database.blasto.blastospec, direct_storage.unit.
-import { Fleet } from "../fleet"
+import { Fleet, fresh } from "../fleet"
 import { unitState } from "../fleet_state"
 import type { Env } from "../index"
 import { seal, unseal } from "../vault"
@@ -17,6 +17,8 @@ import { NotLoaded, Unit, type Tools } from "./unit"
 export function serviceTools(env: Env, store: Store): Tools {
   const tools: Tools = {
     tenant: env.LICENSE_TENANT_ID?.trim() || "owner",
+    // What a field of the fleet document holds before anything was stored in it.
+    initial: fresh(),
     async seal(value) {
       const local = !env.BLASTO_CONNECTOR_KEY
       return { ...await seal(value, local ? await key(true) : env.BLASTO_CONNECTOR_KEY), local }
@@ -53,11 +55,17 @@ export function serviceTools(env: Env, store: Store): Tools {
  * reaches for a section it was not given, nothing is written, that section is loaded too and the
  * work starts over, as the storeWiden rule allows. `sections` is then only what the caller knows
  * the work needs, and may be empty. And a lost race loads the state again, as storeRetry allows.
+ *
+ * `kind` names work that is done again and again, such as one route of the API. What it loaded is
+ * remembered under that name, so the next request of that kind loads it at once and runs once.
  */
-export async function withFleet<T>(env: Env, sections: string[], work: (fleet: Fleet, unit: Unit) => T | Promise<T>): Promise<T> {
+export async function withFleet<T>(env: Env, sections: string[], work: (fleet: Fleet, unit: Unit) => T | Promise<T>, kind?: string): Promise<T> {
   const store = await openStore(env)
   try {
-    return await onStore(store, env, serviceTools(env, store), new Set(sections), work)
+    const names = new Set([...sections, ...kind === undefined ? [] : seen.get(kind) ?? []])
+    const value = await onStore(store, env, serviceTools(env, store), names, work)
+    if (kind !== undefined) learn(kind, names)
+    return value
   } finally {
     await store.close()
   }
@@ -94,9 +102,15 @@ export type FleetCalls = {
     Fleet[K] extends (...args: infer A) => infer R ? (...args: A) => Promise<Awaited<R>> : never
 }
 
-// The fields of the fleet document each method was seen to use, so its next call loads them at once.
-// Only those are remembered: there is a fixed number of them, while saved keys are named by callers.
+// What each kind of work was seen to load. Only names from the code are remembered, since there is a
+// fixed number of those: fields of the fleet document, prefixes, and saved keys with no colon. A key
+// made for one user, session or job has a colon and the ID after its name.
 const seen = new Map<string, Set<string>>()
+const lasting = (section: string) => section.startsWith("doc:") || section.startsWith("under:") ||
+  (section.startsWith("cred:") && !section.includes(":", 5))
+function learn(kind: string, names: Set<string>) {
+  seen.set(kind, new Set([...names].filter(lasting)))
+}
 
 /**
  * The fleet logic on the database for one request. Each method call is one piece of work with its
@@ -115,9 +129,7 @@ export function fleetCalls(env: Env, store: Store): FleetCalls {
       const name = String(method), names = new Set(seen.get(name))
       if (holds("storeOutside", name)) return Promise.reject(new TypeError(name + " reaches outside Core and is not run on the database"))
       const call = turn.then(() => onStore(store, env, tools, names, fleet => (fleet as any)[name](...args)))
-      turn = call.then(() => {
-        seen.set(name, new Set([...names].filter(section => section.startsWith("doc:"))))
-      }, () => {})
+      turn = call.then(() => learn(name, names), () => {})
       return call
     },
   }) as FleetCalls
