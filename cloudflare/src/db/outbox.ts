@@ -76,12 +76,20 @@ export async function drain(env: Env, ids?: string[]) {
       const taken = await store.run("UPDATE core_outbox SET lease_owner=?, lease_until=?, attempts=attempts+1 " +
         "WHERE id=? AND status='pending' AND attempts=? AND (lease_until IS NULL OR lease_until<=?)", [owner, now + seconds * 1000, id, attempts, now])
       if (taken.changes !== 1) continue
-      let ok = false
+      // Work that takes long keeps its row: the lease moves on until the work ends or this Worker is gone.
+      let ok = false, kept: Promise<unknown> | undefined
+      const keep = setInterval(() => {
+        kept = store.run("UPDATE core_outbox SET lease_until=? WHERE id=? AND lease_owner=?", [Date.now() + seconds * 1000, id, owner])
+          .catch(error => console.error("outbox lease", String(error)))
+      }, seconds * 1000 / 3)
       try {
         ok = await (work[topic] as (env: Env, payload: unknown) => Promise<boolean>)(env, JSON.parse(String(row.payload)))
       } catch (error) {
         // Never the payload: it can hold an address or a message.
         console.error("outbox work failed", { topic, attempts: attempts + 1, detail: (error instanceof Error ? error.name : "error") })
+      } finally {
+        clearInterval(keep)
+        await kept
       }
       if (ok) done += (await store.run("DELETE FROM core_outbox WHERE id=? AND lease_owner=?", [id, owner])).changes
     }

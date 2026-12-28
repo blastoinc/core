@@ -159,6 +159,20 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
     assert.ok(leases.every(left => left > 59_000), String(leases))
   })
 
+  // The first extension comes after 20 seconds, so this one takes its time.
+  await t.test("work that takes long keeps its lease", { skip: backend === "mysql" && "the wait is tested on D1" }, async () => {
+    await queue(email("Long"), "k-long")
+    let left
+    mail.meanwhile = async () => {
+      await new Promise(resolve => setTimeout(resolve, 22_000))
+      left = Number((await rows())[0].lease_until) - Date.now()
+    }
+    assert.equal(await drain(), 1)
+    mail.meanwhile = undefined
+    assert.ok(left > 50_000, String(left))
+    assert.deepEqual(await rows(), [])
+  })
+
   await t.test("an account that changed while its provider was asked keeps the change", async () => {
     await stale("access-1", "refresh-1")
     // The account is connected anew while the provider answers the renewal.
