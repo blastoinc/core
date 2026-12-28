@@ -2,6 +2,7 @@
 // one store per request and closes it afterwards, the way the service does. Nothing imports it, so it
 // is never part of a deployed bundle.
 import { drain, queued, renewFirst } from "./outbox"
+import { consumeOutbox, publishOutbox } from "./outbox_queue"
 import { ask, decide } from "../blasto-policy"
 import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown } from "./legacy"
 import {
@@ -102,6 +103,24 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
     return id
   },
   outboxDrain: (_, { ids }, env) => drain(env as Env, ids),
+  async outboxDelivery(_, { queue, ids }, env) {
+    const acknowledged: string[] = [], retried: [string, number][] = [], dead: unknown[] = []
+    const input = { queue, messages: (ids as string[]).map(id => ({ body: { id },
+      ack: () => acknowledged.push(id), retry: ({ delaySeconds }: QueueRetryOptions) => retried.push([id, delaySeconds ?? 0]),
+    })), ackAll: () => acknowledged.push(...ids), retryAll: ({ delaySeconds }: QueueRetryOptions) => {
+      for (const id of ids) retried.push([id, delaySeconds ?? 0])
+    } }
+    const dlq = { send: async (value: unknown) => { dead.push(value) } }
+    const bindings = { ...env, CORE_JOBS_DLQ: dlq, CORE_TELEMETRY_DLQ: dlq } as unknown as Env
+    await consumeOutbox(input as unknown as MessageBatch<unknown>, bindings)
+    return { acknowledged, retried, dead }
+  },
+  async outboxPublish(_, { ids }, env) {
+    const published: unknown[] = []
+    const queue = { sendBatch: async (batch: Iterable<unknown>) => { published.push(...batch) } }
+    await publishOutbox({ ...env, CORE_JOBS: queue } as unknown as Env, ids)
+    return published
+  },
   // What a request does before it reads a user's tokens.
   renewFirst: (_, { user = "owner", origin = "https://core.test" }, env) => renewFirst(env as Env, origin, () => user),
   // A GitHub sign-in saved in Connectors, and what is saved now.

@@ -8,7 +8,8 @@ import { notifier } from "../email"
 import type { Fleet } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
-import { drain, queued, renewFirst, type Effect } from "./outbox"
+import { queued, renewFirst, type Effect } from "./outbox"
+import { publishOutbox } from "./outbox_queue"
 import { workOn } from "./request"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
 import { NotLoaded } from "./unit"
@@ -151,7 +152,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       return answer
     })
     // Start on the queued work now. What does not get done here is found by the clock.
-    if (queue.length) exec.waitUntil(drain(env, queue).catch(error => console.error("outbox", String(error))))
+    if (queue.length) exec.waitUntil(publishOutbox(env, queue).catch(() => console.error("outbox could not start")))
     // A heartbeat that is lost costs one update of the text, not the lease it renewed.
     if (kind === "heartbeat" && last) await keepLiveText(store, path, last).catch(error => console.error("live text", String(error)))
     // Readers that follow a project look for this mark. A mark that is lost costs them one update, not the change.

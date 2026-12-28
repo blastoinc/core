@@ -4,6 +4,7 @@ import { drain } from "./db/outbox"
 import { withFleet } from "./db/request"
 import { serves } from "./db/serve"
 import { openStore, StorageUnavailable } from "./db/store"
+export { consumeOutbox as queue } from "./db/outbox_queue"
 
 /** Every minute: give back the jobs of workers that stopped reporting, drop memory import previews that expired and live text nobody writes any more, and do the outbox work that waits. */
 export async function scheduled(_: ScheduledController, env: Env) {

@@ -242,6 +242,34 @@ export function storeRoute(value: string): string {
     return step === "heartbeat" || step === "claim" || step === "complete" ? step : "later";
 }
 
+export function outboxQueue(value: string): string {
+    if (value === "blasto-core-jobs") { return "jobs"; }
+    if (value === "blasto-core-telemetry") { return "telemetry"; }
+    return "";
+}
+
+export function outboxQueueLane(topic: string): string {
+    return topic === "telemetry" ? "telemetry" : "jobs";
+}
+
+export function outboxQueueId(value: string): boolean {
+    const parts: string[] = value.slice(0, 37).split("-");
+    const widths: i64[] = [8, 4, 4, 4, 12];
+    if (value.chars() !== 36 || parts.length !== widths.length) { return false; }
+    for (let i: u32 = 0; i < 5; i++) {
+        const part = parts[i] ?? "";
+        if (part.chars() !== widths[i] || !madeOf(part, "0123456789abcdef")) { return false; }
+    }
+    return true;
+}
+
+export function outboxQueueDelay(value: string): i64 {
+    const m = parsed(value);
+    const when = Math.max(whole(m, "/due", 0), whole(m, "/leased", 0));
+    const remaining = Math.min(43200000, when - whole(m, "/now", 0));
+    return Math.max(1, (remaining + 999) / 1000);
+}
+
 /// What happens to a row of the outbox: work that follows a change and reaches outside Core, such
 /// as an email. `/status` is the row's status, `/attempts` how often it was tried, `/due` whether
 /// its time has come and `/leased` whether someone who took it may still be at work. A row that
