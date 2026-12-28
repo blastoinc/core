@@ -9,6 +9,7 @@ import type { Fleet, GitHubPullHooks } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
 import type { OAuthExchangeEffects, PendingConnection } from "../oauth"
+import { Remote } from "../remote_desktop"
 import type { VcsRequestEffect } from "../vcs"
 import { githubRepoCacheKey, githubRepoOwnerInvalidation, readGitHubRepoCache } from "./github_cache"
 import { loadGitHubRepos, refreshGitHubRepos, repositoryCreated } from "./github_repos"
@@ -127,6 +128,9 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     if (deferred) deferred.licensing = licensing
     const effects = deferred?.effects
     const heard = kind === "job" ? await liveText(store, path) : undefined
+    // Existing remote records without an explicit master key were sealed using the Durable Object ID.
+    const originalId = kind === "onepassword-read" ? (await store.query("SELECT v FROM core_meta WHERE k='legacy_object_id'"))[0]?.v : undefined
+    const remoteId = originalId ? String(JSON.parse(String(originalId))) : ""
     let changed = new Set<string>(), last: Fleet | undefined, queue: string[] = []
     const github = { refresh: undefined as (() => Promise<unknown>) | undefined }
     const ticket = crypto.randomUUID()
@@ -265,6 +269,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         ...(kind === "github-pulls" ? { githubPulls: pulls } : {}),
         ...(kind === "vcs" ? { vcsDispatch } : {}),
         ...(kind === "connections-oauth" ? { connectionOAuth } : {}),
+        ...(kind === "onepassword-read" ? { remote: new Remote(fleet, env, remoteId, (proof, read) => effects!.run("onepassword-read", proof, read)) } : {}),
         ...(modelCalls ? { modelEffects: modelCalls.on(unit) } : {}),
         ...(["github-pulls", "vcs", "hub-provider"].includes(kind) ? { admitProvider } : {}),
         renewOAuth: (origin: string, user: string) => {
@@ -333,7 +338,7 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   if (down) return storageFailure(down)
   if (kind === "later" || kind === "move") return storageFailure(new StorageUnavailable(request.method + " " + url.pathname + " is not answered from the database yet"))
   try {
-    if (["github-repos", "github-pulls", "vcs", "connections-oauth", "hub-oauth", "hub-provider"].includes(kind)) {
+    if (["github-repos", "github-pulls", "vcs", "connections-oauth", "hub-oauth", "hub-provider", "onepassword-read"].includes(kind)) {
       const deferred: DeferredRequest = { effects: requestEffects() }
       return await deferred.effects.respond(() => respond(request.clone(), env, exec, kind, deferred))
     }

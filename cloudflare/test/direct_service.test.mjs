@@ -817,6 +817,66 @@ for (const [backend, skip] of backends) test("shared connector grants recheck th
   assert.deepEqual((await inspect()).history.map(entry => entry.event), ["grant", "request", "completed", "request", "revoke"])
 })
 
+for (const [backend, skip] of backends) test("1Password reads use the migrated private workspace on " + backend, { skip }, async t => {
+  const base = "/api/connectors/1password/", workspace = "?workspace=fixture-workspace"
+  const calls = [], connectorToken = "fixture-connector-bearer", password = "fixture-password", seed = "fixture-otp-seed"
+  let removeConfig
+  const { object, database, late, run, sql } = await pair(t, backend, {
+    outbound: async request => {
+      const url = new URL(request.url)
+      if (url.origin !== "https://vault-connect.test") return
+      calls.push([request.method, url.pathname, request.headers.get("Authorization")])
+      await removeConfig?.()
+      const item = { id: "login", title: "Workspace login", urls: [{ href: "https://login.test" }] }
+      return Response.json({
+        "/v1/vaults": [{ id: "team", name: "Team" }],
+        "/v1/vaults/team/items": [item],
+        "/v1/vaults/team/items/login": { ...item, fields: [
+          { purpose: "USERNAME", value: "member" }, { purpose: "PASSWORD", value: password }, { type: "OTP", value: seed },
+        ] },
+      }[url.pathname])
+    },
+  })
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const post = body => ({ method: "POST", body })
+  async function expect(send, path, request, status = 200) {
+    const answer = await send(path, request)
+    assert.equal(answer.status, status, JSON.stringify([path, answer.body]))
+    return answer.body
+  }
+  await expect(object, "/api/users", post({ id: "vault-member", username: "vault-member" }))
+  const { token } = await expect(object, "/api/users/vault-member/token", post({}))
+  await expect(object, base + "configure" + workspace, post({ mode: "connect", connect_url: "https://vault-connect.test",
+    connect_token: connectorToken }))
+  calls.length = 0
+  const moved = await run("--skip-backup")
+  assert.equal(moved.code, 0, moved.lines.join("\n"))
+
+  await expect(database, base + "status" + workspace, { token }, 403)
+  await expect(database, base + "status" + workspace, { token: "wrong" }, 401)
+  assert.equal((await expect(database, base + "status")).configured, false)
+  assert.deepEqual(calls, [])
+  const status = await expect(database, base + "status" + workspace)
+  assert.deepEqual([status.configured, status.healthy, status.vault_count], [true, true, 1])
+  assert.deepEqual((await expect(late, base + "vaults" + workspace)).vaults, [{ id: "team", name: "Team" }])
+  const answer = await expect(late, base + "items" + workspace + "&vault=team&url=https://login.test")
+  assert.deepEqual(answer.items, [{ provider: "1password", item_id: "login", vault_id: "team", title: "Workspace login",
+    urls: ["https://login.test"], username: "member", has_password: true, has_totp: true }])
+  assert.doesNotMatch(JSON.stringify(answer), /fixture-connector-bearer|fixture-password|fixture-otp-seed/)
+  assert.deepEqual(calls, ["/v1/vaults", "/v1/vaults", "/v1/vaults/team/items", "/v1/vaults/team/items/login"]
+    .map(path => ["GET", path, "Bearer " + connectorToken]))
+
+  removeConfig = async () => {
+    removeConfig = undefined
+    await sql("DELETE FROM core_secrets WHERE original_key LIKE ?", ["remote:%:fixture-workspace"])
+  }
+  const after = await expect(database, base + "status" + workspace)
+  assert.equal(after.configured, false)
+  assert.equal(calls.length, 5)
+  await expect(database, base + "configure" + workspace, post({ mode: "mock" }), 503)
+  await expect(late, base.slice(0, -1) + workspace, { method: "DELETE" }, 503)
+})
+
 for (const [backend, skip] of backends) test("parallel model reservations respect server capacity on " + backend, { skip }, async t => {
   const { object, database, late, run, sql } = await pair(t, backend, { ttl: "3600" })
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
