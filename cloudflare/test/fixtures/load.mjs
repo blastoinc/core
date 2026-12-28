@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { performance } from "node:perf_hooks"
+import { setTimeout as sleep } from "node:timers/promises"
 
 const maximumLatency = 60_000
 
@@ -16,32 +17,41 @@ function percentile(buckets, count, fraction) {
 
 /** Exercise a local Worker with independently paced clients and a bounded latency histogram. */
 export async function runLoad(actions, { concurrency = 100, duration = 300_000 } = {}) {
-  const stats = actions.map(action => ({ ...action, count: 0, serverErrors: 0, unexpected: 0, statuses: new Map(),
-    latencies: new Uint32Array(maximumLatency + 1) }))
-  const end = performance.now() + duration
+  const stats = actions.map(action => ({ ...action, count: 0, accepted: 0, serverErrors: 0, unexpected: 0, statuses: new Map(),
+    latencies: new Uint32Array(maximumLatency + 1), acceptedLatencies: new Uint32Array(maximumLatency + 1), firstTransport: null }))
+  const began = performance.now(), end = began + duration
   await Promise.all(Array.from({ length: concurrency }, async (_, client) => {
     for (let round = 0; performance.now() < end; round++) {
       const action = stats[(client + round) % stats.length], start = performance.now()
-      let status, valid = false
+      let status = 0, body
       try {
         const response = await action.request(client, round)
+        body = await response.arrayBuffer()
         status = response.status
-        const body = await response.arrayBuffer()
-        valid = action.allowed.includes(status) && (action.validate?.(body) ?? true)
-      } catch {
-        status = 0
+      } catch (error) {
+        const code = error?.cause?.code ?? error?.name
+        action.firstTransport ??= { elapsedMs: Math.ceil(performance.now() - began),
+          code: typeof code === "string" && /^[A-Za-z0-9_]+$/.test(code) ? code : "unknown" }
       }
+      let valid = false
+      try { valid = action.allowed.includes(status) && (action.validate?.(body) ?? true) } catch { /* Invalid response. */ }
       const latency = Math.min(maximumLatency, Math.ceil(performance.now() - start))
       action.latencies[latency]++
       action.count++
       action.statuses.set(status, (action.statuses.get(status) ?? 0) + 1)
       if (status >= 500 || status === 0) action.serverErrors++
-      if (!valid) action.unexpected++
+      if (valid) {
+        action.accepted++
+        action.acceptedLatencies[latency]++
+      } else action.unexpected++
+      if (status === 0) await sleep(50)
     }
   }))
   return Object.fromEntries(stats.map(action => [action.name, { count: action.count,
-    p95Ms: percentile(action.latencies, action.count, 0.95), serverErrors: action.serverErrors, unexpected: action.unexpected,
-    statuses: Object.fromEntries(action.statuses) }]))
+    p95Ms: percentile(action.latencies, action.count, 0.95),
+    acceptedP95Ms: percentile(action.acceptedLatencies, action.accepted, 0.95),
+    serverErrors: action.serverErrors, unexpected: action.unexpected,
+    firstTransport: action.firstTransport, statuses: Object.fromEntries(action.statuses) }]))
 }
 
 export function assertDirectLoad(result) {
@@ -112,6 +122,74 @@ export async function exerciseConcurrentClaims({ object, database, run, sql }, p
       progress("completed " + done.size + " of " + jobs.length + " jobs")
   }
   assert.deepEqual([...done].sort(), jobs.map(job => job.id).sort())
+}
+
+/** Exercise overlapping writes through the Worker, then reject both old lease holders. */
+export async function exerciseConcurrentWorkerChanges({ object, database, run, sql, tick }) {
+  const post = async (send, path, body, token) => {
+    let result
+    for (let attempt = 0; attempt < 4; attempt++) {
+      result = await send(path, { method: "POST", body, token })
+      if (result.status !== 409) break
+    }
+    assert.equal(result.status, 200, path + " " + JSON.stringify(result.body))
+    return result.body
+  }
+  const initial = ["race-expire", "race-revoke", "race-complete"].map(id => ({ id, prompt: "Run the race fixture" }))
+  await post(object, "/api/tasks/submit", { tasks: initial })
+  const move = await run("--skip-backup")
+  assert.equal(move.code, 0, move.lines.join("\n"))
+
+  const workers = []
+  for (const name of ["expiring", "revoked", "finishing", "replacement", "next"]) {
+    const id = "race-" + name
+    const { token } = await post(database, "/api/nodes/tokens", {})
+    await post(database, "/api/nodes/register", { node_id: id, providers: ["codex"], max_concurrency: 1 }, token)
+    workers.push({ id, token })
+  }
+  const [expiring, revoked, finishing, replacement, next] = workers
+  const path = (worker, action) => "/api/nodes/" + worker.id + "/" + action
+  const claim = worker => post(database, path(worker, "claim"), {}, worker.token)
+  const expired = await claim(expiring), takenByRevoked = await claim(revoked), completed = await claim(finishing)
+  const starting = [expired, takenByRevoked, completed].map(lease => lease.task.task_id)
+  assert.deepEqual([...starting].sort(), initial.map(job => job.id).sort())
+
+  const expiredAt = Date.now() - 1_000, expiringTask = expired.task.task_id
+  const [saved] = await sql("SELECT data FROM core_jobs WHERE project_id='default' AND task_id=?", [expiringTask])
+  // Set both representations of the deadline so the fixture can exercise the real recovery clock immediately.
+  await sql("UPDATE core_jobs SET lease_expires_at=?, data=?, revision=revision+1 WHERE project_id='default' AND task_id=?",
+    [expiredAt, JSON.stringify({ ...JSON.parse(saved.data), lease_expires_at: expiredAt / 1000 }), expiringTask])
+
+  const complete = lease => ({ lease_id: lease.lease_id, status: "completed" })
+  const submitted = "race-submitted"
+  await Promise.all([
+    post(database, "/api/tasks/submit", { id: submitted, prompt: "Submitted during recovery" }),
+    post(database, path(replacement, "heartbeat"), { telemetry: { disk_free_bytes: 4096 } }, replacement.token),
+    post(database, path(finishing, "complete"), complete(completed), finishing.token),
+    post(database, path(revoked, "revoke"), {}),
+    tick(),
+  ])
+  const state = task => sql("SELECT status, node_id, lease_id FROM core_jobs WHERE project_id='default' AND task_id=?", [task])
+  for (const task of [expiringTask, takenByRevoked.task.task_id, submitted])
+    assert.deepEqual(await state(task), [{ status: "waiting", node_id: null, lease_id: null }])
+  assert.deepEqual(await state(completed.task.task_id), [{ status: "completed", node_id: null, lease_id: null }])
+  const [reported] = await sql("SELECT data FROM core_nodes WHERE id=?", [replacement.id])
+  assert.equal(JSON.parse(reported.data).telemetry.disk_free_bytes, 4096)
+  assert.equal(Number((await sql("SELECT revoked FROM core_nodes WHERE id=?", [revoked.id]))[0].revoked), 1)
+
+  const reclaimed = await claim(replacement), second = await claim(next)
+  assert.deepEqual([reclaimed.task.task_id, second.task.task_id].sort(), [expiringTask, takenByRevoked.task.task_id].sort())
+  for (const [worker, lease] of [[expiring, expired], [revoked, takenByRevoked]]) {
+    const task = lease.task.task_id, before = await state(task)
+    const stale = await database(path(worker, "complete"), { method: "POST", token: worker.token, body: complete(lease) })
+    assert.ok([401, 409].includes(stale.status), JSON.stringify(stale.body))
+    assert.deepEqual(await state(task), before)
+    assert.notEqual(before[0].lease_id, lease.lease_id)
+  }
+  await post(database, path(replacement, "complete"), complete(reclaimed), replacement.token)
+  await post(database, path(next, "complete"), complete(second), next.token)
+  for (const task of starting) assert.equal((await state(task))[0].status, "completed")
+  assert.equal((await state(submitted))[0].status, "waiting")
 }
 
 /** Prepare synthetic legacy data and exercise the deployed routes in a local two-store fixture. */

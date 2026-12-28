@@ -9,7 +9,7 @@ import { Miniflare, Response } from "miniflare"
 import { migrate, options } from "../../scripts/migrate-to-mysql.mjs"
 import { backends, bundle, schema, secret, url } from "./fixtures/direct.mjs"
 import { TABLES } from "./fixtures/legacy_source.mjs"
-import { assertDirectLoad, exerciseConcurrentClaims, exerciseDirectLoad } from "./fixtures/load.mjs"
+import { assertDirectLoad, exerciseConcurrentClaims, exerciseConcurrentWorkerChanges, exerciseDirectLoad } from "./fixtures/load.mjs"
 import { checkin, licenseEnv, modules } from "./licensed.mjs"
 
 const unavailable = { error: "storage_unavailable" }
@@ -140,6 +140,16 @@ for (const [backend, skip] of backends) test("direct migration load with concurr
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox", "core_job_archive"])
     await fixture.sql("DELETE FROM " + table)
   await exerciseConcurrentClaims(fixture)
+})
+
+for (const [backend, skip] of backends) test("direct migration load with worker changes on " + backend, {
+  skip: skip || (process.env.CORE_DIRECT_LOAD !== "1" && "Set CORE_DIRECT_LOAD=1 to run the overlapping worker changes"), timeout: 180_000,
+}, async t => {
+  if (backend === "mysql") assert.match(new URL(url).hostname, /^(localhost|127\.0\.0\.1|\[::1\])$/)
+  const fixture = await pair(t, backend, { ttl: "120", loadRouter: true })
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox", "core_job_archive"])
+    await fixture.sql("DELETE FROM " + table)
+  await exerciseConcurrentWorkerChanges(fixture)
 })
 
 for (const [backend, skip] of backends) test("the Worker answers from the database once the move is checked, on " + backend, { skip }, async t => {
