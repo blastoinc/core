@@ -17,6 +17,7 @@ import type { Env } from "../index"
 import { fleetCalls, withFleet } from "./request"
 import { updateReviews } from "../review"
 import { hash } from "../auth"
+import { loadSyncWorker, readSyncCommands, syncCommandWrites, syncHeartbeatWrites } from "./sync_workers"
 
 type Row = Record<string, SqlValue>
 // A statement as the tests write it: plain SQL, or one of the portable builders.
@@ -93,6 +94,14 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
       return answer
     }, kind)
     return { status: response?.status ?? 0, body: response ? await response.json() : null, tries }
+  },
+
+  async syncHeartbeat(store, { scope, write, beforeCommands }) {
+    const before = await loadSyncWorker(store, scope, write.jobs.map((job: { task_id: string }) => job.task_id))
+    if (beforeCommands) await store.atomic(syncCommandWrites(store, before, beforeCommands))
+    const { statements, remaining } = syncHeartbeatWrites(store, before, write)
+    await store.atomic(statements)
+    return { writes: statements.length, pending: remaining, stored: await readSyncCommands(store, scope.worker) }
   },
 
   // Work for the outbox, queued as a request queues it beside its change, and the pass that does it.
