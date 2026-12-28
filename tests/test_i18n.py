@@ -65,6 +65,8 @@ class LocalizationTests(unittest.TestCase):
                 self.assertEqual(sorted(PLACEHOLDER.findall(en[key])), sorted(PLACEHOLDER.findall(es[key])))
         for service in json.loads((ROOT / "blasto_node/catalog.json").read_text()):
             self.assertIn("hint_" + service["provider"], en)
+            for option in (o for f in service.get("fields", []) for o in f.get("options", []) if "." not in o):
+                self.assertIn("option_" + option, en)
 
     def test_source(self):
         for folder in ("blasto_node", "cloudflare/src", "cloudflare/oauth-broker/src", "cloudflare/sso-broker/src"):
