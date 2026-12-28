@@ -26,9 +26,10 @@ export function mysqlStore(binding: MySQLBinding): Store {
       const { createConnection } = await import("mysql2/promise")
       const { host, port, user, password, database } = binding
       // Workers forbid eval, which mysql2 uses by default to compile row parsers.
-      const client = await createConnection({ host, port, user, password, database, disableEval: true }) as unknown as Connection
-      await client.query("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
-      return client
+      // No session settings are sent. Hyperdrive pools connections per transaction and resets them
+      // in between, so a setting would not reach the next transaction. READ COMMITTED is set on the
+      // database server, and every write here is also correct under REPEATABLE READ.
+      return await createConnection({ host, port, user, password, database, disableEval: true }) as unknown as Connection
     } catch (error) {
       throw new StorageUnavailable(undefined, error)
     }

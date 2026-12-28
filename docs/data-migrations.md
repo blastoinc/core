@@ -54,7 +54,7 @@ The Core Worker is moving from its Durable Object to its own tables on D1 or on 
 **The schema.** `migrations/d1/001_direct.sql` and `migrations/mysql/001_direct.sql` create the same 54 `core_` tables. Both only add tables and can run again safely.
 
 - **D1.** Set `"migrations_dir": "../migrations/d1"` on the `DB` binding in `cloudflare/wrangler.jsonc`. From `cloudflare/`, run `npx wrangler d1 migrations apply core --remote`. The storage tables from earlier releases are now `0000_storage.sql` in the same directory. Wrangler runs that file once more under its new name, which changes nothing.
-- **MySQL 8.** Run `mysql --host=HOST --user=USER --password core < migrations/mysql/001_direct.sql`. The tables need MySQL 8.0.19 or later.
+- **MySQL 8.** Run `mysql --host=HOST --user=USER --password core < migrations/mysql/001_direct.sql`. The tables need MySQL 8.0.19 or later. Set `transaction_isolation = READ-COMMITTED` on the server, because Hyperdrive resets session settings between transactions. Turn caching off in the Hyperdrive configuration.
 
 **One database.** `BLASTO_DATABASE` selects `hyperdrive_mysql` or `d1`. Core never falls back to the other one. A missing binding or an unreachable database answers 503 with `Retry-After`.
 
