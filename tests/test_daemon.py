@@ -147,16 +147,19 @@ class WaveTests(DaemonTestCase):
     def test_refills_slots_without_waiting_for_a_wave_and_respects_caps(self):
         names = [f"T{i}" for i in range(9)]
         self.tasks("slow", *names)
-        lock, others_done = threading.Lock(), threading.Event()
+        lock, others_done, full = threading.Lock(), threading.Event(), threading.Event()
         active, peak, finished = Counter(), Counter(), []
 
         def behave(prompt, cwd, cancel):
             with lock:
                 active["all"] += 1
                 peak["all"] = max(peak["all"], active["all"])
+                if active["all"] == 3:
+                    full.set()
             if prompt == "slow":  # everything else must finish while this still runs
                 ok = others_done.wait(WAIT_S)
             else:
+                full.wait(WAIT_S)  # A slow machine may take a while to start the third one.
                 time.sleep(0.02)
                 ok = True
             with lock:
@@ -169,6 +172,7 @@ class WaveTests(DaemonTestCase):
         for caps in ({"max_jobs": 3}, {"max_jobs": 8, "providers": {"a": {"type": "fake", "max_concurrency": 3}}}):
             with self.subTest(caps):
                 others_done.clear()
+                full.clear()
                 finished.clear()
                 peak.clear()
                 self.daemon(behave, max_cycles=1, state_dir=f".q{len(caps)}", **caps).run()
@@ -200,12 +204,15 @@ class WaveTests(DaemonTestCase):
 
     def test_plain_run_respects_stream_caps(self):
         self.source.write_text(json.dumps([["A", "a"]] * 5))
-        lock, active, peak = threading.Lock(), Counter(), Counter()
+        lock, both, active, peak = threading.Lock(), threading.Event(), Counter(), Counter()
 
         def behave(prompt, cwd, cancel):
             with lock:
                 active["a"] += 1
                 peak["a"] = max(peak["a"], active["a"])
+                if active["a"] == 2:
+                    both.set()
+            both.wait(WAIT_S)  # A slow machine may take a while to start the second one.
             time.sleep(0.02)
             with lock:
                 active["a"] -= 1
