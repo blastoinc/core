@@ -136,7 +136,7 @@ jobs:
           node --test test/database.test.mjs
       - name: Run the direct store contract on D1 and MySQL
         working-directory: cloudflare
-        run: node --test test/direct_store.test.mjs test/direct_concurrency.test.mjs
+        run: node --test test/direct_store.test.mjs test/direct_concurrency.test.mjs test/migrate_direct.test.mjs
 
   self-hosting:
     runs-on: ubuntu-latest

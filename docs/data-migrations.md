@@ -58,6 +58,8 @@ The Core Worker is moving from its Durable Object to its own tables on D1 or on 
 
 **One database.** `BLASTO_DATABASE` selects `hyperdrive_mysql` or `d1`. Core never falls back to the other one. A missing binding or an unreachable database answers 503 with `Retry-After`.
 
+**What moves where.** `cloudflare/src/db/legacy.ts` turns everything the Durable Object stored into rows, and a rule in `cloudflare/blasto/storage.blasto` names the table for each piece. The move stops at any field, key or table it does not know, so nothing is dropped without notice. It can stop and continue, and it reads every row back afterwards.
+
 **The move, in two releases.**
 
 1. Freeze the Durable Object, copy its data to the selected database, compare the counts and serve from the database. The frozen Durable Object stays as the way back.

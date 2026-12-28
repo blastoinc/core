@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit } from "./storage.blasto";
+import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -668,6 +668,56 @@ test(storeRetry("{\"\":\"o2\",\"/fault\":\"s8:revision\",\"/attempt\":\"i0\"}") 
 test(storeRetry("{\"\":\"o1\",\"/fault\":\"s4:busy\"}") === "{\"again\":false,\"status\":409}");
 test(storeRetry("{\"\":\"o2\",\"/fault\":\"s9:duplicate\",\"/attempt\":\"i1\"}") === "{\"again\":false,\"status\":409}");
 test(storeRetry("{\"\":\"o2\",\"/fault\":\"s11:unavailable\",\"/attempt\":\"i1\"}") === "{\"again\":false,\"status\":503,\"retry_after\":5}");
+test(storeParts() === "{\"part\":500000,\"rows\":40,\"chars\":1000000}");
+test(storeHome("doc nodes") === "nodes");
+test(storeHome("doc intake") === "intake");
+test(storeHome("doc paused") === "meta paused");
+test(storeHome("doc config") === "setting global config");
+test(storeHome("doc user_configs") === "settings config");
+test(storeHome("doc sso") === "meta legacy:sso");
+test(storeHome("doc surprise") === "");
+test(storeHome("doc ") === "");
+test(storeHome("doc") === "");
+test(storeHome("") === "");
+test(storeHome("cred owner") === "owner");
+test(storeHome("cred sso") === "setting global sso");
+test(storeHome("cred preferred_language") === "setting owner preferred_language");
+test(storeHome("cred user_preferences") === "settings preferences");
+test(storeHome("cred user_email_preferences") === "settings email_preferences");
+test(storeHome("cred mfa_sessions") === "flows mfa_sessions");
+test(storeHome("cred gh_flow") === "flow gh_flow");
+test(storeHome("cred component-updates") === "component component-updates");
+test(storeHome("cred idp_key") === "secret idp_key");
+test(storeHome("cred gh_app") === "secret legacy");
+test(storeHome("cred ai_key:intake:openai") === "secret legacy");
+test(storeHome("cred oauth") === "secret oauth_state");
+test(storeHome("cred connect_github.abc") === "secret connect");
+test(storeHome("cred connectors") === "secret connectors connectors");
+test(storeHome("cred connectors:u%201") === "secret connectors connectors");
+test(storeHome("cred connectorsx") === "");
+test(storeHome("cred workers_ai:u1") === "secret workers_ai workers_ai");
+test(storeHome("cred ai_key:global:openai") === "secret ai_key");
+test(storeHome("cred ai_key:user:openai:u1") === "secret ai_key ai_key:user:");
+test(storeHome("cred remote:5:admin:w1") === "secret remote owner");
+test(storeHome("cred remote-user:u1:w1") === "secret remote remote-user:");
+test(storeHome("cred vcs:default") === "vcs");
+test(storeHome("cred checkpoint:default:t1") === "checkpoint checkpoint:");
+test(storeHome("cred user_checkpoint:u1:default:t1") === "checkpoint user_checkpoint:");
+test(storeHome("cred system_context") === "context");
+test(storeHome("cred system_context:u1") === "context");
+test(storeHome("cred system_context_global:default") === "context");
+test(storeHome("cred memory_import_preview:user:p1") === "context");
+test(storeHome("cred waitlist") === "meta legacy:waitlist");
+test(storeHome("cred two words") === "");
+test(storeHome("cred surprise") === "");
+test(storeHome("kv blasto-license") === "license");
+test(storeHome("kv machine-hash") === "license");
+test(storeHome("kv object:a:000000") === "object");
+test(storeHome("kv surprise") === "");
+test(storeHome("table credentials") === "copy");
+test(storeHome("table safety_data") === "retired");
+test(storeHome("table surprise") === "");
+test(storeHome("other nodes") === "");
 test(storeAdmit("{\"\":\"o3\",\"/dialect\":\"s2:d1\",\"/statements\":\"i1\",\"/params\":\"i0\"}") === "");
 test(storeAdmit("{\"\":\"o3\",\"/dialect\":\"s2:d1\",\"/statements\":\"i100\",\"/params\":\"i100\"}") === "");
 test(storeAdmit("{\"\":\"o3\",\"/dialect\":\"s2:d1\",\"/statements\":\"i101\",\"/params\":\"i1\"}") === "statements");
@@ -2147,6 +2197,8 @@ function main(op: string, value: string): void {
     if (op === "storeFault") { console.log(storeFault(value)); }
     if (op === "storeRetry") { console.log(storeRetry(value)); }
     if (op === "storeAdmit") { console.log(storeAdmit(value)); }
+    if (op === "storeParts") { console.log(storeParts()); }
+    if (op === "storeHome") { console.log(storeHome(value)); }
     if (op === "turnstileMode") { console.log(turnstileMode(value)); }
     if (op === "turnstilePath") { console.log(turnstilePath(value)); }
     if (op === "turnstileVerdict") { console.log(turnstileVerdict(value)); }

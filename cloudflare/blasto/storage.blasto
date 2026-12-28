@@ -161,3 +161,65 @@ export function storeAdmit(value: string): string {
     if (whole(m, "/statements", 101) > 100) { return "statements"; }
     return "";
 }
+
+/// The sizes of one move into the direct store, well under D1's 2 MB limit on a value: the characters
+/// kept in one value before it is split into parts, and the rows and characters sent in one write.
+export function storeParts(): string { return "{\"part\":500000,\"rows\":40,\"chars\":1000000}"; }
+
+export function docHome(key: string): string {
+    if ("nodes queues jobs tokens projects reservations workspaces workspaceHomes recoveries tombstones file_secrets free_premium_usage tenant_users project_shares trust schedules schedule_runs intake".split(" ").includes(key)) { return key; }
+    if ("config_version paused trust_global trust_stopped_at".split(" ").includes(key)) { return "meta " + key; }
+    if (key === "config" || key === "worker_updates") { return "setting global " + key; }
+    if (key === "user_configs") { return "settings config"; }
+    return key === "sso" ? "meta legacy:sso" : "";
+}
+
+export function credHome(key: string): string {
+    if ("owner users idp_sessions idp_refresh idp_codes idp_clients sso_links sso_audit".split(" ").includes(key)) { return key; }
+    if ("storage email_provider sso mfa_policy".split(" ").includes(key)) { return "setting global " + key; }
+    if (key === "preferred_language") { return "setting owner " + key; }
+    if (key === "user_email_preferences") { return "settings email_preferences"; }
+    if (key === "user_preferences") { return "settings preferences"; }
+    if ("sso_flows sso_handoffs sso_sessions sso_revoked mfa_sessions mfa_challenges qr_challenges".split(" ").includes(key)) { return "flows " + key; }
+    if (key === "gh_flow") { return "flow " + key; }
+    if ("browser stack_updates component-updates update".split(" ").includes(key)) { return "component " + key; }
+    if ("local_key email_local_key context_local_key idp_key connections".split(" ").includes(key)) { return "secret " + key; }
+    if ("gh_app github openrouter or_flow".split(" ").includes(key) || key.startsWith("ai_key:intake:")) { return "secret legacy"; }
+    if (key === "oauth") { return "secret oauth_state"; }
+    if (key.startsWith("connect_")) { return "secret connect"; }
+    if (key === "connectors" || key.startsWith("connectors:")) { return "secret connectors connectors"; }
+    if (key === "workers_ai" || key.startsWith("workers_ai:")) { return "secret workers_ai workers_ai"; }
+    if (key.startsWith("ai_key:global:")) { return "secret ai_key"; }
+    if (key.startsWith("ai_key:user:")) { return "secret ai_key ai_key:user:"; }
+    if (key.startsWith("remote:")) { return "secret remote owner"; }
+    if (key.startsWith("remote-user:")) { return "secret remote remote-user:"; }
+    if (key.startsWith("vcs:")) { return "vcs"; }
+    if (key.startsWith("checkpoint:")) { return "checkpoint checkpoint:"; }
+    if (key.startsWith("user_checkpoint:")) { return "checkpoint user_checkpoint:"; }
+    if (key === "system_context" || key.startsWith("system_context:") || key.startsWith("system_context_global:") ||
+        key.startsWith("memory_import_preview:")) { return "context"; }
+    return key === "waitlist" ? "meta legacy:waitlist" : "";
+}
+
+/// Where one piece of the Durable Object's state goes in the direct store. `value` is where it was
+/// kept ("doc" for the fleet document, "cred" for a credentials row, "kv" for a storage key or
+/// "table" for a SQLite table), a space and its name. Answers the route src/db/legacy.ts follows,
+/// or "" for a name Core does not know, which stops the move.
+export function storeHome(value: string): string {
+    const space = i64(value.indexOf(" ") ?? u32(value.chars()));
+    if (space >= i64(value.chars())) { return ""; }
+    const source = value.slice(0, space);
+    const key = value.slice(space + 1, value.chars());
+    if (source === "doc") { return docHome(key); }
+    if (source === "cred") { return credHome(key); }
+    if (source === "kv") {
+        if (key === "blasto-license" || key === "machine-hash") { return "license"; }
+        return key.startsWith("object:") ? "object" : "";
+    }
+    if (source === "table") {
+        if ("fleet credentials workers jobs events pending".split(" ").includes(key)) { return "copy"; }
+        return key === "safety_state" || key === "safety_data" ? "retired" : "";
+    }
+    return "";
+}
+

@@ -81,9 +81,28 @@
     ],
     "rules": {
       "module": "cloudflare/blasto/storage.blasto",
-      "operations": ["storeBackend", "storeFault", "storeRetry", "storeAdmit"]
+      "operations": ["storeBackend", "storeFault", "storeRetry", "storeAdmit",
+        "storeParts",
+        "storeHome"
+      ]
     },
-    "tests": ["cloudflare/test/direct_store.test.mjs", "cloudflare/test/direct_concurrency.test.mjs"],
+    "tests": ["cloudflare/test/direct_store.test.mjs", "cloudflare/test/direct_concurrency.test.mjs",
+      "cloudflare/test/migrate_direct.test.mjs"
+    ],
+    "move": {
+      "module": "cloudflare/src/db/legacy.ts",
+      "rule": "storeHome names the home of every field of the fleet document, every credentials key, every storage key and every SQLite table of the Durable Object. A name it does not know stops the move, and so do two records that would share one row.",
+      "rows": [
+        "Every record keeps its original JSON. Indexed times are in milliseconds, while the record keeps its own units.",
+        "Job events, trust leases and the trust audit trail move to their own tables. A job's dependencies stay in the job and are also indexed.",
+        "A credentials key that holds a secret is stored whole beside its SHA-256, because remote desktop state is encrypted with its key name.",
+        "File server secrets were plain text in the fleet document and are encrypted on the way.",
+        "A value over 500,000 characters is stored as parts in core_object_chunks, with a pointer in its place.",
+        "A credential that Core cleared to null is left behind and reported."
+      ],
+      "writing": "Rows are written in a stable order, at most 40 to a write. Each row replaces the one with its key, so a stopped move continues from any earlier row.",
+      "checking": "Every row is read back and compared, and every table is counted. Encrypted file server secrets are compared by key only."
+    },
     "cutover": "Two releases. The first freezes the Durable Object, copies its data to the selected database, checks the counts and serves from the database while the frozen Durable Object stays as the way back. A later release deletes the Durable Object class."
   }
 }

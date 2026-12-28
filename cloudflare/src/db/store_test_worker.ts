@@ -1,6 +1,7 @@
 // A Worker that exposes the direct store to the contract tests in test/direct_*.test.mjs. It opens
 // one store per request and closes it afterwards, the way the service does. Nothing imports it, so it
 // is never part of a deployed bundle.
+import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown } from "./legacy"
 import {
   insertIfAbsent, lockGuard, openStore, retrying, revise, storageFailure, upsert, TWO_UNIQUE_KEYS,
   Conflict, StorageUnavailable, type SqlValue, type Statement, type Store, type StoreEnv,
@@ -22,8 +23,17 @@ function statement(store: Store, spec: Spec): Statement {
 const revision = async (store: Store, name: string) =>
   Number((await store.query("SELECT revision FROM core_locks WHERE name=?", [name]))[0]?.revision ?? -1)
 
+const seal = async (value: unknown) => ({ sealed: value, nonce: crypto.randomUUID() })
+
 const operations: Record<string, (store: Store, input: any) => Promise<unknown>> = {
   dialect: async store => store.dialect,
+  // The move of the Durable Object's state. The stand-in seal marks a value the way encryption would.
+  legacyRows: async (_, { source, tables }) => legacyRows(source, seal, tables),
+  legacyWrite: async (store, { source, from, count }) => legacyWrite(store, (await legacyRows(source, seal)).rows, from, count),
+  legacyCheck: async (store, { source, from, count }) => {
+    const { rows } = await legacyRows(source, seal)
+    return { ...await legacyCheck(store, rows, from, count), counts: (await legacyCounts(store, rows)).filter(row => row.expected !== row.stored) }
+  },
   twoUniqueKeys: async () => TWO_UNIQUE_KEYS,
   query: (store, [sql, params]) => store.query(sql, params),
   run: (store, [sql, params]) => store.run(sql, params),
@@ -111,6 +121,7 @@ export default {
           { status: response.status, headers: response.headers })
       }
       if (error instanceof RangeError) return Response.json({ error: "range", message: error.message }, { status: 400 })
+      if (error instanceof LegacyUnknown) return Response.json({ error: error.reason, source: error.source, key: error.key }, { status: 400 })
       throw error
     } finally {
       await store?.close()
