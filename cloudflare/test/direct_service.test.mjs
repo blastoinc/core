@@ -213,6 +213,17 @@ for (const [backend, skip] of backends) test("files and telemetry remain private
   assert.deepEqual(batches.map(row => row.owner_user_id), [...telemetryOwners, "owner"])
   assert.ok(batches.every(row => !row.payload.includes("private@example.test")))
 
+  const batchOwners = ["telemetry-batch-" + randomUUID(), "telemetry-batch-" + randomUUID()]
+  for (let batch = 0; batch < 8; batch++) {
+    const events = Array.from({ length: 25 }, (_, index) => ({ ...error, message: "Fixture telemetry " + batch + "/" + index }))
+    const result = await raw("database", telemetry, { method: "POST", body: JSON.stringify({ events }),
+      headers: { ...headers, "Content-Type": "application/json", "X-Blasto-User-Id": batchOwners[batch % 2] } })
+    const received = await result.text()
+    assert.equal(result.status, 200, "telemetry batch " + (batch + 1) + ": " + received.slice(0, 400))
+  }
+  const [{ count }] = await sql("SELECT COUNT(*) AS count FROM core_telemetry WHERE owner_user_id IN (?,?)", batchOwners)
+  assert.equal(Number(count), 8)
+
   const fullUser = "telemetry-fixture-" + crypto.randomUUID()
   const bucket = "telemetry:" + createHash("sha256").update(fullUser).digest("hex")
   const start = Math.floor(Date.now() / 10_000) * 10_000
@@ -1439,8 +1450,9 @@ for (const [backend, skip] of backends) test("1Password reads use the migrated p
   const after = await expect(database, base + "status" + workspace)
   assert.equal(after.configured, false)
   assert.equal(calls.length, 5)
-  await expect(database, base + "configure" + workspace, post({ mode: "mock" }), 503)
-  await expect(late, base.slice(0, -1) + workspace, { method: "DELETE" }, 503)
+  assert.equal((await expect(database, base + "configure" + workspace, post({ mode: "mock" }))).configured, true)
+  await expect(late, base.slice(0, -1) + workspace, { method: "DELETE" })
+  assert.equal((await expect(database, base + "status" + workspace)).configured, false)
 })
 
 for (const [backend, skip] of backends) test("parallel model reservations respect server capacity on " + backend, { skip }, async t => {
