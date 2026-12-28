@@ -343,6 +343,7 @@ export async function deliver(env: MailEnv, config: Record<string, any>, to: str
     }
     return await transport.smtp(config, payload)
   } catch (error) {
+    if (isBlastoRuntimeError(error)) throw error
     // Log the failure, but never the recipient, the message, or any code.
     const detail = error instanceof Error ? error.name + ": " + error.message : String(error)
     console.error("Core email delivery failed", { provider: config.provider, kind, detail: detail.replace(/[^\s@]+@[^\s@]+/g, "[address]").slice(0, 300) })

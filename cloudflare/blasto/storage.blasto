@@ -216,7 +216,7 @@ export function storeServes(value: string): string {
 /// Which of Core's routes the database answers yet. They move to the database in groups, and one
 /// that has not moved is refused with 503, never sent to the Durable Object. The first group is
 /// the life of a job, and the answer names the route: "token" for a new worker token, "register",
-/// "heartbeat", "claim" and "complete" for a worker, "submit" for a new task and "job" for reading a job.
+/// "heartbeat", "claim", "secrets" and "complete" for a worker, "submit" for a new task and "job" for reading a job.
 /// `/waits` says the caller asked to wait for the job to change, which has not moved. The steps
 /// of the move itself stay with the Durable Object and answer "move". Everything else, and
 /// missing facts, answer "later".
@@ -236,7 +236,7 @@ export function storeRoute(value: string): string {
     if (method !== "POST") { return "later"; }
     if (group === "tasks") { return parts.length === 4 && name === "submit" ? "submit" : "later"; }
     if (group !== "nodes") { return "later"; }
-    if (parts.length === 4) { return name === "tokens" ? "token" : name === "register" ? "register" : "later"; }
+    if (parts.length === 4) { return name === "tokens" ? "token" : name === "register" || name === "secrets" ? name : "later"; }
     if (parts.length !== 5) { return "later"; }
     const step = parts[4] ?? "";
     return step === "heartbeat" || step === "claim" || step === "complete" ? step : "later";
@@ -262,6 +262,13 @@ export function outboxTake(value: string): string {
 /// is final until the user signs in again.
 export function outboxAgain(status: string): string {
     return "0 408 425 429 500 502 503 504".split(" ").includes(status) ? "true" : "false";
+}
+
+/// Whether a request goes on waiting for work that another one is doing, here the renewal of a token it
+/// is about to read. `/waited` is the time so far in milliseconds. After five seconds it answers "go".
+export function outboxWait(value: string): string {
+    const m = parsed(value);
+    return isWhole(m, "/waited") && whole(m, "/waited", 5000) < 5000 ? "wait" : "go";
 }
 
 /// How long, in seconds, whoever took a row of the outbox has before another may take it. The

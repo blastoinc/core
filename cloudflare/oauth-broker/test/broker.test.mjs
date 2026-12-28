@@ -115,5 +115,5 @@ test("the shipped program answers every policy operation", () => {
       { tenanted: true }, { tenanted: true, tenant: "a/b" }].map((change) => [{ ...start, ...change }, false])],
     claims: [[claims, true], [{ ...claims, expires: 100 }, false], [{ ...claims, provider: "github" }, false]],
   } })
-  assert.equal(operations.length, 7)
+  assert.equal(operations.length, 8)
 })

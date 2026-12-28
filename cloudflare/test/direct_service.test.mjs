@@ -191,7 +191,7 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
   await t.test("a route that has not moved is refused and changes nothing", async () => {
     const before = await sql("SELECT task_id, status, revision FROM core_jobs ORDER BY task_id")
     for (const [path, request] of [["/api/state", {}], ["/api/jobs/d-1?wait=5", {}], ["/api/jobs/d-1?after=x", {}], ["/", {}],
-      ["/api/nodes/secrets", { method: "POST", body: {} }], ["/api/nodes/d-new/revoke", { method: "POST", body: {} }], ["/api/control", { method: "POST", body: { action: "pause" } }],
+      ["/api/nodes/container", { method: "POST", body: {} }], ["/api/nodes/d-new/revoke", { method: "POST", body: {} }], ["/api/control", { method: "POST", body: { action: "pause" } }],
       ["/auth/login", { method: "POST", body: {} }], ["/api/jobs/d-1", { method: "DELETE" }]])
       assert.deepEqual(await database(path, request), { status: 503, retry: "5", body: unavailable }, path)
     assert.deepEqual(await sql("SELECT task_id, status, revision FROM core_jobs ORDER BY task_id"), before)
@@ -229,6 +229,9 @@ for (const [backend, skip] of backends) test("what a request keeps beside the st
   const { object, database, run, sql, tick } = await pair(t, backend, { ttl: "120", admin, mail })
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
   for (const id of ["l-1", "l-2"]) assert.equal((await object("/api/tasks/submit", { method: "POST", body: { id, prompt: "Work on " + id } })).status, 200)
+  // The owner's account for the jobs, saved encrypted before the move.
+  const account = await object("/api/connections", { method: "POST", body: { provider: "linear", env: { LINEAR_API_KEY: "lin-secret" } } })
+  assert.equal(account.status, 200, JSON.stringify(account.body))
   const { token } = (await object("/api/nodes/tokens", { method: "POST", body: {} })).body
   assert.equal((await object("/api/nodes/register", { method: "POST", token, body: { node_id: "l-node", providers: ["codex"] } })).status, 200)
   const claimed = (await object("/api/nodes/l-node/claim", { method: "POST", token, body: {} })).body
@@ -260,6 +263,17 @@ for (const [backend, skip] of backends) test("what a request keeps beside the st
     assert.equal((await database("/api/jobs/" + waiting)).body.partial, undefined)
     await tick()
     assert.deepEqual(await live(), [[taken, lease, "Still here"]])
+  })
+
+  await t.test("a worker reads the secrets of the job it runs, and of no other", async () => {
+    const secrets = (body, bearer = token) => database("/api/nodes/secrets", { method: "POST", token: bearer, body })
+    const mine = await secrets({ lease_id: lease })
+    assert.deepEqual([mine.status, mine.body.env], [200, { LINEAR_API_KEY: "lin-secret" }], JSON.stringify(mine.body))
+    assert.deepEqual((await secrets({ lease_id: lease, connection_ids: [] })).body.env, {})
+    for (const body of [{}, { lease_id: "gone" }, { task_id: waiting }]) assert.equal((await secrets(body)).status, 403, JSON.stringify(body))
+    assert.equal((await secrets({ lease_id: lease }, "bt_wrong")).status, 401)
+    // Reading them left nothing behind.
+    assert.deepEqual(await sql("SELECT id FROM core_outbox"), [])
   })
 
   await t.test("a worker finishes its job and takes the next one", async () => {

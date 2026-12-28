@@ -227,13 +227,6 @@ export function taskGithub(value: string): boolean {
     return text(m, "/repo") !== "" && !yes(m, "/bot") && !yes(m, "/requested") && !yes(m, "/saved");
 }
 
-/// Whether to renew a sign-in now: it has a refresh token and expires within a minute.
-export function grantDue(value: string): boolean {
-    const m = parsed(value);
-    return yes(m, "/refresh_token") && isNumber(m, "/expires_at") && isNumber(m, "/now") &&
-        amount(m, "/expires_at", 0.0) <= amount(m, "/now", 0.0) + 60.0;
-}
-
 /// Projects that may use an account: "*" on its own, or project IDs.
 export function connectionProjects(value: string): boolean {
     const m = parsed(value);
@@ -355,7 +348,7 @@ export function connectorDetail(provider: string, name: string, given: string): 
     if (provider === "auth0" && name === "domain") { return publicHost(hostOf(value)) ? hostOf(value) : ""; }
     if (provider === "amazon" && name === "region") { return ["na", "eu", "fe"].includes(value.toLowerCase()) ? value.toLowerCase() : ""; }
     if (provider === "planetscale" && name === "service_token_id") { return alnum(value, "_-") ? value : ""; }
-    if (provider === "bitbucket" && name === "username") { return value.includes(":") || spaced(value) ? "" : value; }
+    if ((provider === "bitbucket" || provider === "kafka") && name === "username") { return value.includes(":") || spaced(value) ? "" : value; }
     return "";
 }
 
@@ -381,7 +374,7 @@ export function detailNames(provider: string): string {
     if (provider === "shopify") { return "domain"; }
     if (provider === "zendesk") { return "subdomain email"; }
     if (provider === "quickbooks") { return "realm_id"; }
-    if (provider === "bitbucket") { return "username"; }
+    if (provider === "bitbucket" || provider === "kafka") { return "username"; }
     return provider === "railway" ? "token_type" : "";
 }
 
@@ -461,9 +454,16 @@ export function connectorPlan(value: string): string {
     // Only a few services need these, so they are left out for the others.
     let more = "";
 
+    const database = databasePort(provider) > 0;
     // A line break or another character that no key has cannot enter a header.
-    if (yes(m, "/broken")) { return refusal("", "hub_fail_key"); }
-    if (provider === "aws") {
+    if (!database && yes(m, "/broken")) { return refusal("", "hub_fail_key"); }
+    if (database) {
+        const missing = absent(m, "connection_url");
+        if (missing !== "") { return refusal(missing, ""); }
+        // The address holds the user name and the password, so nothing goes into a header.
+        headers = "";
+        exchange = "database";
+    } else if (provider === "aws") {
         const missing = absent(m, "access_key_id secret_access_key");
         if (missing !== "") { return refusal(missing, ""); }
         const chosen = text(m, "/settings/region");
@@ -684,6 +684,126 @@ export function connectorPlan(value: string): string {
         ",\"scope\":" + quoted(scope) + ",\"region\":" + quoted(region) + more + "}";
 }
 
+/// The port that a database or a message server uses when the address names none, or 0 for every other service.
+export function databasePort(provider: string): i64 {
+    if (provider === "postgres") { return 5432; }
+    if (provider === "mysql") { return 3306; }
+    if (provider === "mongodb") { return 27017; }
+    if (provider === "redis") { return 6379; }
+    if (provider === "kafka") { return 9092; }
+    if (provider === "rabbitmq") { return 5672; }
+    return provider === "memcached" ? 11211 : 0;
+}
+
+/// Whether an address of this database can start with this word.
+export function databaseScheme(provider: string, scheme: string): boolean {
+    if (provider === "postgres") { return scheme === "postgres" || scheme === "postgresql"; }
+    if (provider === "mongodb") { return scheme === "mongodb" || scheme === "mongodb+srv"; }
+    if (provider === "redis") { return scheme === "redis" || scheme === "rediss"; }
+    if (provider === "kafka") { return scheme === "kafka" || scheme === "kafka+ssl"; }
+    if (provider === "rabbitmq") { return scheme === "amqp" || scheme === "amqps"; }
+    if (provider === "memcached") { return scheme === "memcache" || scheme === "memcache+tls"; }
+    return provider === "mysql" && scheme === "mysql";
+}
+
+export function databaseAnswer(advice: string, secure: string, port: i64, lookup: boolean): string {
+    return "{\"advice\":" + quoted(advice) + ",\"secure\":" + quoted(secure) + ",\"port\":" + port.toString() +
+        ",\"lookup\":" + (lookup ? "true" : "false") + "}";
+}
+
+/// How to connect to a database, or why not. Evidence has the parts of the address that are not secret: its first word, its
+/// options for encryption ("encrypt") and sign-in ("way"), and whether it holds a user name or a password ("login").
+/// "secure" says when encryption starts: "direct" at once, "start" after asking the server, or "none". A password never
+/// leaves without encryption unless this server allows local services. "lookup" asks for the servers in DNS first.
+export function databasePlan(value: string): string {
+    const m = parsed(value);
+    const provider = text(m, "/provider");
+    const scheme = text(m, "/scheme");
+    const encrypt = text(m, "/encrypt").toLowerCase();
+    const login = yes(m, "/login");
+    const local = yes(m, "/local");
+    if (!yes(m, "/valid") || !databaseScheme(provider, scheme)) {
+        return databaseAnswer("hub_database_address", "", 0, false);
+    }
+    if (!["", "DEFAULT", "SCRAM-SHA-1", "SCRAM-SHA-256"].includes(text(m, "/way"))) {
+        return databaseAnswer("hub_database_sign_in", "", 0, false);
+    }
+    const off = ["disable", "disabled", "false", "0"].includes(encrypt);
+    let secure = "none";
+    if (provider === "postgres" || provider === "mysql") { secure = off ? "none" : "start"; }
+    else if (provider === "mongodb") {
+        if (["true", "1"].includes(encrypt) || (scheme === "mongodb+srv" && !off)) { secure = "direct"; }
+    }
+    // A Kafka address has no word for encryption in most tools, so a password turns it on.
+    else if (["rediss", "kafka+ssl", "amqps", "memcache+tls"].includes(scheme) || (provider === "kafka" && login && !local)) {
+        secure = "direct";
+    }
+    if (secure === "none" && login && !local) { return databaseAnswer("hub_database_encrypt", "", 0, false); }
+    return databaseAnswer("", secure, scheme === "amqps" ? 5671 : databasePort(provider), scheme === "mongodb+srv");
+}
+
+/// Which sign-in to use with a database: {"way":...} with its name, or {"advice":...} with a word for databaseOutcome.
+/// Evidence has the way that the address asks for ("wanted"), the ways that the server offers, the way that it refused
+/// before ("tried") and whether the connection is encrypted. It never has a user name or a password.
+export function databaseSignIn(value: string): string {
+    const m = parsed(value);
+    const provider = text(m, "/provider");
+    const wanted = text(m, "/wanted");
+    const tried = text(m, "/tried");
+    const offered = text(m, "/offered").split(" ");
+    let way = "";
+    let advice = "sign_in";
+    if (provider === "postgres") {
+        way = offered.includes("SCRAM-SHA-256") ? "SCRAM-SHA-256" : offered.includes("md5") ? "md5" : offered.includes("password") ? "password" : "";
+    }
+    else if (provider === "mysql") {
+        // This server asks for the password itself when it does not remember it.
+        if (offered.includes("password")) {
+            if (yes(m, "/encrypted")) { way = "password"; } else { advice = "encrypt"; }
+        }
+        else {
+            way = offered.includes("caching_sha2_password") ? "caching_sha2_password" :
+                offered.includes("mysql_native_password") ? "mysql_native_password" : "";
+        }
+    }
+    else if (provider === "mongodb") {
+        if (wanted === "SCRAM-SHA-1" || wanted === "SCRAM-SHA-256") { way = wanted; }
+        else if (wanted === "" || wanted === "DEFAULT") { way = offered.includes("SCRAM-SHA-256") ? "SCRAM-SHA-256" : "SCRAM-SHA-1"; }
+    }
+    // Kafka names its ways only after a wrong guess, so there is one more try.
+    else if (provider === "kafka" && tried === "") { way = "SCRAM-SHA-512"; }
+    else if (provider === "kafka" && tried === "SCRAM-SHA-512") {
+        way = offered.includes("SCRAM-SHA-256") ? "SCRAM-SHA-256" : offered.includes("PLAIN") ? "PLAIN" : "";
+    }
+    else if (provider === "rabbitmq") { way = offered.includes("PLAIN") ? "PLAIN" : ""; }
+    else if (provider === "memcached") {
+        // The text sign-in is a "set". A server without a sign-in would store the password, so ask for its version first.
+        if (wanted !== "ascii") { way = "PLAIN"; }
+        else if (tried === "") { way = "version"; }
+        else if (offered.includes("CLIENT_ERROR")) { way = "set"; }
+        else { advice = "key"; }
+    }
+    return "{\"way\":" + quoted(way) + ",\"advice\":" + quoted(way === "" ? advice : "") + "}";
+}
+
+/// What the refusal of a database means, as a catalog message. The answer is its name and its own code, such as
+/// "postgres 28P01", or a word from Core, such as "unreachable" or "certificate".
+export function databaseOutcome(answer: string): string {
+    const provider = answer.split(" ")[0];
+    const code = answer.stripPrefix(provider + " ");
+    if (["unreachable", "sign_in", "certificate", "encrypt", "unencrypted", "private", "key"].includes(code)) { return "hub_database_" + code; }
+    // Redis starts a refusal with one word, or with ERR and a sentence.
+    const known = provider === "redis" && !code.startsWith("ERR ") ? "redis " + code.split(" ")[0] : answer;
+    if (["postgres 28P01", "postgres 28000", "mysql 1045", "mysql 1698", "mongodb 13", "mongodb 18", "mongodb 8000",
+        "redis WRONGPASS", "redis NOAUTH", "redis ERR invalid password", "kafka 58", "rabbitmq 403", "memcached 8",
+        "memcached 32"].includes(known)) { return "hub_database_key"; }
+    if (["postgres 3D000", "mysql 1049", "redis ERR DB index", "redis ERR invalid DB", "rabbitmq 530"].includes(known)) {
+        return "hub_database_name";
+    }
+    if (["postgres 42501", "mysql 1044", "redis NOPERM"].includes(known)) { return "hub_fail_permission"; }
+    return ["postgres 53300", "mysql 1040"].includes(known) ? "hub_fail_busy" : "hub_database_refused";
+}
+
 /// What a refused request means: {"ok":...,"key":"..."} with a catalog message. The cause is "" for a plain request,
 /// "exchange" or "refresh" for a sign-in server, "reply" for a refusal inside a successful response, or "mail" when the
 /// server has no mail service. Only the status, the provider's error code and a short message arrive here.
@@ -746,6 +866,13 @@ export function connectorRefresh(value: string): string {
     return left <= 0.0 ? "reconnect" : "none";
 }
 
+/// Whether a renewed sign-in replaces the saved one. `/saved` says the account is still there and `/same` that it still
+/// holds the refresh token the renewal used. If not, the user signed in again or removed it meanwhile, and that stays.
+export function connectorRenewed(value: string): string {
+    const m = parsed(value);
+    return yes(m, "/saved") && yes(m, "/same") ? "replace" : "keep";
+}
+
 /// When a new grant ends: {"expires_at":...} in seconds, or null when the sign-in server does not say. The end of the
 /// grant it replaces plays no part, because keeping it would renew the new grant on every request.
 export function connectorExpiry(value: string): string {
@@ -786,6 +913,11 @@ export function connectorStream(value: string): string {
     const m = parsed(value);
     if (yes(m, "/answer")) { return "answer"; }
     return yes(m, "/message") ? "message" : "";
+}
+
+/// What a sign-in service calls the client ID. TikTok calls it a client key.
+export function clientField(provider: string): string {
+    return provider === "tiktok" ? "client_key" : "client_id";
 }
 
 /// Whether a sign-in server granted a token, and the status to report when it did not. Some servers, such as GitHub,

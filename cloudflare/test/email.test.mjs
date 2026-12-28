@@ -248,6 +248,18 @@ test("smtp mail stops when the server refuses a step, and never signs in without
   assert.equal(await smtpDeliver(smtpConfig, letter, quit.connect), true)
 })
 
+test("a policy that fails while mail is sent is a server error, not a refused message", async () => {
+  const { fleet, call } = workspace()
+  fleet.put("owner", { email: "owner@example.org" })
+  await call("email/config", { ...smtpConfig, from: "owner@example.org" }, "PUT")
+  transport.smtp = (config, payload) => smtpDeliver(config, payload, mailServer().connect)
+  assert.equal((await (await call("email/test", {})).json()).ok, true)
+  const restore = faultBlastoOps(["mailStep"])
+  try {
+    await assert.rejects(call("email/test", {}), error => error.name === "BlastoRuntimeError")
+  } finally { restore() }
+})
+
 test("password reset accepts the owner user email when it differs from the saved recovery email", async () => {
   const { fleet, call } = workspace()
   fleet.put("owner", { email: "recovery@example.org" })

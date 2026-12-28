@@ -16,6 +16,7 @@ DETAILS = {
     "zendesk": ["subdomain", "email"],
     "quickbooks": ["realm_id"],
     "bitbucket": ["username"],
+    "kafka": ["username"],
     "railway": ["token_type"],
     "sendgrid": ["region"],
     "woocommerce": ["site", "consumer_key"],
@@ -172,6 +173,10 @@ def plan(e):
     def refusal(missing="", advice=""):
         return dict(missing=missing, advice=advice)
 
+    if provider in DATABASES:
+        # The address holds the user name and the password, so nothing goes into a header.
+        out.update(headers={}, exchange="database")
+        return refusal("connection_url") if absent("connection_url") else out
     # A line break or another character that no key has cannot enter a header.
     if e.get("broken"):
         return refusal(advice="hub_fail_key")
@@ -470,6 +475,101 @@ def handshake(ok, status, version, session=None):
 def stream(answer, message):
     """Which message of an event stream is the reply. See connectorStream."""
     return "answer" if answer else "message" if message else ""
+
+
+# The first words and the usual port of each address.
+DATABASES = dict(postgres=("postgres postgresql", 5432), mysql=("mysql", 3306), mongodb=("mongodb mongodb+srv", 27017),
+                 redis=("redis rediss", 6379), kafka=("kafka kafka+ssl", 9092), rabbitmq=("amqp amqps", 5672),
+                 memcached=("memcache memcache+tls", 11211))
+
+
+def database_plan(e):
+    """How to connect to a database, or why not. See databasePlan."""
+    provider, scheme, encrypt, local = e["provider"], e["scheme"], e["encrypt"].lower(), e["local"]
+    schemes, port = DATABASES.get(provider, ("", 0))
+
+    def advice(key):
+        return dict(advice=key, secure="", port=0, lookup=False)
+
+    if not e["valid"] or scheme not in schemes.split():
+        return advice("hub_database_address")
+    if e["way"] not in ("", "DEFAULT", "SCRAM-SHA-1", "SCRAM-SHA-256"):
+        return advice("hub_database_sign_in")
+    off, on = encrypt in ("disable", "disabled", "false", "0"), encrypt in ("true", "1")
+    if provider in ("postgres", "mysql"):
+        secure = "none" if off else "start"
+    elif provider == "mongodb":
+        secure = "direct" if on or scheme == "mongodb+srv" and not off else "none"
+    else:
+        # A Kafka address has no word for encryption in most tools, so a password turns it on.
+        named = scheme in ("rediss", "kafka+ssl", "amqps", "memcache+tls")
+        secure = "direct" if named or provider == "kafka" and e["login"] and not local else "none"
+    if secure == "none" and e["login"] and not local:
+        return advice("hub_database_encrypt")
+    return dict(advice="", secure=secure, port=5671 if scheme == "amqps" else port, lookup=scheme == "mongodb+srv")
+
+
+def database_sign_in(e):
+    """Which sign-in to use with a database, or a word for database_outcome. See databaseSignIn."""
+    provider, wanted, tried, offered = e["provider"], e["wanted"], e["tried"], e["offered"].split(" ")
+
+    def first(*ways):
+        return next((x for x in ways if x in offered), "")
+
+    way, advice = "", "sign_in"
+    if provider == "postgres":
+        way = first("SCRAM-SHA-256", "md5", "password")
+    elif provider == "mysql":
+        way = first("password", "caching_sha2_password", "mysql_native_password")
+        # This server asks for the password itself when it does not remember it.
+        if way == "password" and not e["encrypted"]:
+            way, advice = "", "encrypt"
+    elif provider == "mongodb":
+        if wanted in ("", "DEFAULT"):
+            way = first("SCRAM-SHA-256") or "SCRAM-SHA-1"
+        elif wanted in ("SCRAM-SHA-1", "SCRAM-SHA-256"):
+            way = wanted
+    elif provider == "kafka":
+        # Kafka names its ways only after a wrong guess, so there is one more try.
+        if not tried:
+            way = "SCRAM-SHA-512"
+        elif tried == "SCRAM-SHA-512":
+            way = first("SCRAM-SHA-256", "PLAIN")
+    elif provider == "rabbitmq":
+        way = first("PLAIN")
+    elif provider == "memcached":
+        # The text sign-in is a "set". A server without a sign-in would store the password, so ask for its version first.
+        if wanted != "ascii":
+            way = "PLAIN"
+        elif not tried:
+            way = "version"
+        else:
+            way, advice = "set" if first("CLIENT_ERROR") else "", "key"
+    return dict(way=way, advice="" if way else advice)
+
+
+REFUSED = {
+    "hub_database_key": "postgres 28P01, postgres 28000, mysql 1045, mysql 1698, mongodb 13, mongodb 18, mongodb 8000, redis WRONGPASS, "
+                        "redis NOAUTH, redis ERR invalid password, kafka 58, rabbitmq 403, memcached 8, memcached 32",
+    "hub_database_name": "postgres 3D000, mysql 1049, redis ERR DB index, redis ERR invalid DB, rabbitmq 530",
+    "hub_fail_permission": "postgres 42501, mysql 1044, redis NOPERM",
+    "hub_fail_busy": "postgres 53300, mysql 1040",
+}
+
+
+def database_outcome(answer):
+    """What a refusal means, such as "postgres 28P01". See databaseOutcome."""
+    provider, _, code = answer.partition(" ")
+    if code in ("unreachable", "sign_in", "certificate", "encrypt", "unencrypted", "private", "key"):
+        return "hub_database_" + code
+    if provider == "redis" and not code.startswith("ERR "):
+        answer = "redis " + code.split(" ")[0]
+    return next((key for key, known in REFUSED.items() if answer in known.split(", ")), "hub_database_refused")
+
+
+def client_field(provider):
+    """What a sign-in service calls the client ID. See clientField."""
+    return "client_key" if provider == "tiktok" else "client_id"
 
 
 def grant(status, token):

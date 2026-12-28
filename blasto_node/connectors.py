@@ -19,7 +19,7 @@ from email.message import EmailMessage
 from urllib.parse import quote, urlencode, urlsplit
 from cryptography.fernet import Fernet, InvalidToken
 
-from . import connector_rules as rules, environment, signing
+from . import connector_rules as rules, databases, environment, signing
 from .connections import CATALOG, broker_url, grant_due, oauth_client
 from .auth import challenge, exchange
 from .human import now
@@ -585,6 +585,12 @@ def operation(a, route, method, d, http):
         raise ConnectorError("hub_fields_needed", field=label_of(p, plan["missing"]))
     if plan["advice"]:
         raise ConnectorError(plan["advice"])
+    if plan["exchange"] == "database":
+        check(action == "profile")
+        local = os.getenv("BLASTO_ALLOW_LOCAL_CONNECTORS") == "1"
+        if failed := databases.test(p, c, a.get("settings") or {}, validate_url, http, local):
+            raise ConnectorError(failed)
+        return {"signed_in": True}
     # OAuth grants keep the plain profile request. Pasted tokens can lack access to it and still be valid.
     if p == "cloudflare" and route == "test" and a["auth_mode"] != "oauth":
         return verify_cloudflare(a, token, http)
@@ -943,7 +949,7 @@ class Hub:
         style = o.get("style")
         basic = style in ("basic", "basic_form")
         if not basic:
-            payload[o.get("client", "client_id")] = key  # TikTok calls it a client key.
+            payload[rules.client_field(p)] = key
             if secret:
                 payload.update(client_secret=secret)
         try:
@@ -1284,7 +1290,7 @@ class Hub:
                 params.update(return_url=callback, client_state=state)
             else:
                 url = o["authorize"]
-                params[o.get("client", "client_id")] = key
+                params[rules.client_field(p)] = key
                 params.update(
                     response_type="code",
                     state=state,
