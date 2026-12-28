@@ -122,6 +122,7 @@
         "A credentials key that holds a secret is stored whole beside its SHA-256, because remote desktop state is encrypted with its key name.",
         "File server secrets were plain text in the fleet document and are encrypted on the way.",
         "A value over 500,000 characters is stored as parts in core_object_chunks, with a pointer in its place. A part never ends in the middle of a character.",
+        "The Worker rejects new task IDs longer than 191 characters before storing any task from the request. The same boundary applies in Durable Object and database mode.",
         "A locally stored object keeps its size in bytes and the SHA-256 of its bytes. An uploaded file was stored with one character for each byte. A checkpoint that a record points to was stored as text, and so was anything with a character no byte can hold: those are measured as UTF-8.",
         "A credential that Core cleared to null is left behind and reported."
       ],

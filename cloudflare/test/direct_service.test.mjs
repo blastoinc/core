@@ -171,6 +171,12 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
     const submitted = await database("/api/tasks/submit", { method: "POST", body: { id: "d-2", prompt: "Written to the database" } })
     assert.equal(submitted.status, 200, JSON.stringify(submitted.body))
     assert.equal((await database("/api/jobs/d-2")).body.prompt, "Written to the database")
+    const width = "t".repeat(191), tooLong = width + "x"
+    const submit = (send, body) => send("/api/tasks/submit", { method: "POST", body })
+    assert.equal((await submit(database, { id: width, prompt: "At the limit" })).status, 200)
+    assert.equal((await submit(database, { id: tooLong, prompt: "Over the limit" })).status, 400)
+    assert.equal((await submit(database, { tasks: [{ id: "batch-fixture", prompt: "Valid" }, { id: tooLong, prompt: "Invalid" }] })).status, 400)
+    assert.deepEqual(await sql("SELECT task_id FROM core_jobs WHERE task_id IN (?,?,?)", [width, tooLong, "batch-fixture"]), [{ task_id: width }])
     assert.equal((await sql("SELECT COUNT(*) AS n FROM core_jobs WHERE task_id='d-2'"))[0].n, 1)
     assert.ok((await sql("SELECT revision FROM core_changes WHERE project_id='default'"))[0].revision >= 1)
     // The Durable Object is frozen and was not asked: it knows nothing of the new task.

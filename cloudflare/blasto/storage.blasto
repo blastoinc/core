@@ -242,6 +242,11 @@ export function storeRoute(value: string): string {
     return step === "heartbeat" || step === "claim" || step === "complete" ? step : "later";
 }
 
+/// Keep submitted IDs within the identifier width shared by D1 and MySQL.
+export function taskIdWidth(id: string): boolean {
+    return id.chars() >= 1 && id.chars() <= 191;
+}
+
 /// What happens to a row of the outbox: work that follows a change and reaches outside Core, such
 /// as an email. `/status` is the row's status, `/attempts` how often it was tried, `/due` whether
 /// its time has come and `/leased` whether someone who took it may still be at work. A row that

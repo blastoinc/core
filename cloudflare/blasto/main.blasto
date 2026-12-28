@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
+import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, taskIdWidth, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -886,6 +886,9 @@ test(storeServes("{\"\":\"o6\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/
 test(storeServes("{\"\":\"o6\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/state\":\"s8:verified\",\"/object\":\"t\",\"/frozen\":\"t\",\"/same\":\"f\"}") === "unavailable");
 test(storeServes("{\"\":\"o5\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/state\":\"s8:verified\",\"/object\":\"t\",\"/frozen\":\"t\"}") === "unavailable");
 test(storeServes("{\"\":\"o5\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/state\":\"s8:verified\",\"/object\":\"t\",\"/same\":\"t\"}") === "unavailable");
+test(taskIdWidth("") === false);
+test(taskIdWidth("ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt") === true);
+test(taskIdWidth("tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt") === false);
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/nodes/tokens\",\"/waits\":\"f\"}") === "token");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/nodes/register\",\"/waits\":\"f\"}") === "register");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s23:/api/nodes/n1/heartbeat\",\"/waits\":\"f\"}") === "heartbeat");
@@ -2560,6 +2563,7 @@ function main(op: string, value: string): void {
     if (op === "storeOutside") { console.log(storeOutside(value)); }
     if (op === "storeServes") { console.log(storeServes(value)); }
     if (op === "storeRoute") { console.log(storeRoute(value)); }
+    if (op === "taskIdWidth") { console.log(taskIdWidth(value)); }
     if (op === "outboxTake") { console.log(outboxTake(value)); }
     if (op === "outboxAgain") { console.log(outboxAgain(value)); }
     if (op === "outboxWait") { console.log(outboxWait(value)); }
