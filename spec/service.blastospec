@@ -359,7 +359,7 @@
     },
     {
       "id": "email-delivery-preferences",
-      "rule": "Email goes through a configured delivery provider: Cloudflare Email Sending (send_email binding or REST), Gmail, Microsoft 365 Graph or SMTP, Apple iCloud SMTP, or custom SMTP, with a standalone outbox fallback. Provider credentials are stored encrypted. Delivery honors per-user preferences; verification and security email cannot be opted out.",
+      "rule": "Email goes through a configured delivery provider: Cloudflare Email Sending (send_email binding or REST), Gmail, Microsoft 365 Graph or SMTP, Apple iCloud SMTP, or custom SMTP, with a standalone outbox fallback. Provider credentials are stored encrypted. SMTP switches to verified encryption with STARTTLS before it signs in, and stops when the server cannot. Delivery honors per-user preferences; verification and security email cannot be opted out.",
       "severity": "must"
     },
     {
