@@ -158,6 +158,11 @@ export function githubQuery(q: string): boolean {
     return q.chars() <= 256 && !hasControl(q);
 }
 
+/// Bound repository listing work. GitHub returns up to 100 repositories in each page.
+export function githubRepoPaging(_value: string): string {
+    return "{\"pageSize\":100,\"maxPages\":100,\"parallel\":4}";
+}
+
 /// True when full_name contains q, ignoring case. Empty q matches every name.
 export function githubMatch(value: string): boolean {
     const m = parsed(value);

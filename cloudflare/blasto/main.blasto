@@ -24,7 +24,7 @@ import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordE
 import { stackRoute, stackAllowed, stackVersion, stackReport, stackConnected, stackAction, stackPending, stackAutomatic, releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
 import { workerNeeds, workerReport, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
-import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubMatch, githubRoute, githubAppId, githubCreate, githubCreateStatus } from "./vcs.blasto";
+import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubRepoPaging, githubMatch, githubRoute, githubAppId, githubCreate, githubCreateStatus } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute } from "./mail.blasto";
@@ -1558,6 +1558,7 @@ test(githubOrg("bad-") === false);
 test(githubOrg("bad_org") === false);
 test(githubQuery("") === true);
 test(githubQuery("core") === true);
+test(githubRepoPaging("") === "{\"pageSize\":100,\"maxPages\":100,\"parallel\":4}");
 test(githubMatch("{\"\":\"o2\",\"/full_name\":\"s13:blastoinc/core\",\"/q\":\"s4:Core\"}") === true);
 test(githubMatch("{\"\":\"o2\",\"/full_name\":\"s13:blastoinc/core\",\"/q\":\"s4:vibe\"}") === false);
 test(githubMatch("{\"\":\"o2\",\"/full_name\":\"s13:blastoinc/core\",\"/q\":\"s0:\"}") === true);
@@ -2672,6 +2673,7 @@ function main(op: string, value: string): void {
     if (op === "vcsMergeable") { console.log(vcsMergeable(value)); }
     if (op === "vcsEndpoint") { console.log(vcsEndpoint(value)); }
     if (op === "githubQuery") { console.log(githubQuery(value)); }
+    if (op === "githubRepoPaging") { console.log(githubRepoPaging(value)); }
     if (op === "githubMatch") { console.log(githubMatch(value)); }
     if (op === "githubRoute") { console.log(githubRoute(value)); }
     if (op === "githubAppId") { console.log(githubAppId(value)); }

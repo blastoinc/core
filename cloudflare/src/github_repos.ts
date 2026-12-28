@@ -1,0 +1,71 @@
+const root = "https://api.github.com"
+const path = "/user/repos"
+
+export interface GitHubRepository {
+  full_name: string
+  private?: boolean
+  html_url?: string
+  name?: string
+  owner?: string
+  default_branch?: string
+}
+
+type Paging = { pageSize: number; maxPages: number; parallel: number }
+
+export class GitHubRepositoryError extends Error {
+  constructor(readonly status: number) {
+    super("GitHub repository list failed")
+  }
+}
+
+function lastPage(link: string | null, pageSize: number) {
+  for (const item of link?.split(",") ?? []) {
+    const match = /^\s*<([^>]+)>;\s*rel="last"\s*$/.exec(item)
+    if (!match) continue
+    let url: URL
+    try { url = new URL(match[1]) } catch { continue }
+    if (url.origin !== root || url.pathname !== path || url.searchParams.get("per_page") !== String(pageSize)) continue
+    const page = Number(url.searchParams.get("page"))
+    if (Number.isSafeInteger(page) && page > 1) return page
+  }
+}
+
+/** Ask GitHub with bounded parallelism when it identifies a last page. */
+export async function fetchGitHubRepositories(token: string, { pageSize, maxPages, parallel }: Paging, request = fetch) {
+  async function read(page: number) {
+    const url = root + path + "?" + new URLSearchParams({ per_page: String(pageSize), page: String(page) })
+    const response = await request(url, { redirect: "manual", headers: {
+      Authorization: "Bearer " + token, Accept: "application/json", "User-Agent": "blasto-node",
+    } })
+    if (!response.ok) throw new GitHubRepositoryError(response.status)
+    const data: unknown = await response.json()
+    if (!Array.isArray(data)) throw new GitHubRepositoryError(502)
+    return { data, last: lastPage(response.headers.get("Link"), pageSize) }
+  }
+  const repositories: GitHubRepository[] = []
+  const append = (data: any[]) => {
+    for (const row of data) {
+      if (typeof row?.full_name !== "string" || !row.full_name) continue
+      repositories.push({
+        full_name: row.full_name, private: row.private, html_url: row.html_url, name: row.name,
+        owner: typeof row.owner === "string" ? row.owner : row.owner?.login, default_branch: row.default_branch,
+      })
+    }
+  }
+  const first = await read(1)
+  append(first.data)
+  if (first.last !== undefined) {
+    const end = Math.min(first.last, maxPages)
+    for (let next = 2; next <= end; next += parallel) {
+      const pages = await Promise.all(Array.from({ length: Math.min(parallel, end + 1 - next) }, (_, i) => read(next + i)))
+      for (const page of pages) append(page.data)
+    }
+  } else if (first.data.length === pageSize) {
+    for (let next = 2; next <= maxPages; next++) {
+      const page = await read(next)
+      append(page.data)
+      if (page.data.length < pageSize) break
+    }
+  }
+  return repositories
+}
