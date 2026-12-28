@@ -121,7 +121,9 @@ export interface Host {
   /** In place of renewing a user's OAuth tokens at once: a host that does it after its change is saved. */
   renewOAuth?: (origin: string, user: string) => Promise<void> | void
   localObjects?: LocalObjects
-  fileEffect?: ReturnType<typeof requestEffects>["run"]
+  objectEffect?: ReturnType<typeof requestEffects>["run"]
+  checkpointOwner?: (token: string, digest: string, scope: string, lease?: string) => Promise<string | undefined>
+  guardCheckpoint?: (token: string, digest: string, scope: string, lease: string, owner: string) => void
   admitTelemetry?: (current: string) => Promise<number>
   telemetryIntake?: (current: string) => IntakeOptions
   propagateStorageErrors?: boolean
@@ -468,25 +470,34 @@ export class CoreService {
       }
       if (checkpoint) {
         const scope = latest ? latest[1] : body.scope_id
-        const resolve = () => admin ? current : get || body.lease_id ?
-          this.host.fleet.checkpointOwner(token, digest, scope, get ? undefined : body.lease_id) : undefined
-        const uid = resolve()
+        const worker = "checkpointOwner" in this.host ? this.host.checkpointOwner! : this.host.fleet.checkpointOwner.bind(this.host.fleet)
+        const resolve = async () => admin ? current : get || body.lease_id ?
+          worker(token, digest, scope, get ? undefined : body.lease_id) : undefined
+        const uid = await resolve()
         if (!uid) return failure(401)
-        const allowed = () => uid === resolve()
+        const allowed = async () => uid === await resolve()
         const key = checkpointKey(uid, scope)
         const vault = this.host.fleet.connections(admin ? "" : token, uid)
+        const local = "localObjects" in this.host ? this.host.localObjects : undefined
+        const effect = "objectEffect" in this.host ? this.host.objectEffect : undefined
         if (latest) {
           const pointer = this.host.fleet.get(key)
           if (!pointer) return failure(404)
-          const record = await latestCheckpoint(this.host.env, this.host.ctx.storage, pointer)
-          if (!allowed()) return failure(409)
+          const load = () => latestCheckpoint(this.host.env, this.host.ctx.storage, pointer, local)
+          const record = effect ? await effect("checkpoint-read", await hash(JSON.stringify([uid, key, pointer])), load) : await load()
+          if (!await allowed()) return failure(409)
           return Response.json({ ...metadata, ...vault.redact(record) })
         }
-        const storage = new Storage(this.host.env, this.host.ctx.storage, this.host.fleet.get("storage") ?? {})
+        const storage = new Storage(this.host.env, this.host.ctx.storage, this.host.fleet.get("storage") ?? {},
+          undefined, undefined, undefined, local)
         const previous = this.host.fleet.get(key)?.id
-        const pointer = await saveCheckpoint(storage, vault.redact(body, true))
+        const payload = vault.redact(body, true)
+        const save = () => saveCheckpoint(storage, payload, !!effect)
+        const pointer = effect ? await effect("checkpoint-save", await hash(JSON.stringify([uid, key, previous, storage.config, payload])), save) : await save()
         // The lease can be revoked during an object upload.
-        if (!allowed() || previous !== this.host.fleet.get(key)?.id) return failure(409)
+        if (!await allowed() || previous !== this.host.fleet.get(key)?.id) return failure(409)
+        if (!admin && "guardCheckpoint" in this.host)
+          this.host.guardCheckpoint!(token, digest, scope, body.lease_id, uid)
         this.host.fleet.put(key, pointer)
         return Response.json({ ...metadata, id: pointer.id, scope_id: scope })
       }
@@ -758,7 +769,7 @@ export class CoreService {
     const { access, storage } = this.objectStore()
     const key = path.slice("/api/files".length).replace(/^\//, "")
     const scope = await fileScope(current)
-    const effect = "fileEffect" in this.host ? this.host.fileEffect : undefined
+    const effect = "objectEffect" in this.host ? this.host.objectEffect : undefined
     const action = () => this.fileRequest(request, storage, key, scope, lang)
     if (!effect) {
       try { return await action() }

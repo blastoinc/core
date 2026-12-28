@@ -9,6 +9,7 @@ import type { Fleet } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
 import { openLocalObjects } from "./objects"
+import { checkpointGuard, checkpointOwner } from "./checkpoints"
 import { drain, queued, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
 import { requestEffects } from "./request_effects"
@@ -127,7 +128,12 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
         propagateStorageErrors: true,
-        ...(kind === "files" ? { localObjects: openLocalObjects(() => openStore(env)), fileEffect: effects!.run } : {}),
+        ...(kind === "storage-io" ? {
+          localObjects: openLocalObjects(() => openStore(env)), objectEffect: effects!.run,
+          checkpointOwner: (token: string, digest: string, scope: string, lease?: string) => checkpointOwner(store, token, digest, scope, lease),
+          guardCheckpoint: (token: string, digest: string, scope: string, lease: string, owner: string) =>
+            unit.beside([checkpointGuard(store.dialect, token, digest, scope, lease, owner)]),
+        } : {}),
         ...(kind === "telemetry" ? {
           admitTelemetry: async (current: string) => {
             telemetry.permit = await admitTelemetry(store, current)
@@ -200,7 +206,7 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   if (down) return storageFailure(down)
   if (kind === "later" || kind === "move") return storageFailure(new StorageUnavailable(request.method + " " + url.pathname + " is not answered from the database yet"))
   try {
-    if (kind === "files") {
+    if (kind === "storage-io") {
       const effects = requestEffects()
       return await effects.respond(() => respond(request.clone(), env, exec, kind, effects))
     }

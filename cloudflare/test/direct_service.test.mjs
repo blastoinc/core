@@ -96,7 +96,7 @@ async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
 }
 
 for (const [backend, skip] of backends) test("files and telemetry remain private after moving to " + backend, { skip }, async t => {
-  const { raw, sql, run, object, database, late } = await pair(t, backend)
+  const { raw, sql, run, object, database, late } = await pair(t, backend, { ttl: "120" })
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
   const telemetry = "/api/intake/telemetry"
   const error = { message: "Failed for private@example.test", exception_class: "FixtureError", status_code: 500 }
@@ -115,6 +115,19 @@ for (const [backend, skip] of backends) test("files and telemetry remain private
   assert.deepEqual(new Uint8Array(await (await send(path)).arrayBuffer()), new Uint8Array([3, 4]))
   assert.equal((await send(path, "DELETE")).status, 200)
   assert.equal((await send(path)).status, 404)
+  const token = (await database("/api/nodes/tokens", { method: "POST", body: {} })).body.token
+  assert.equal((await database("/api/nodes/register", { method: "POST", token, body: { node_id: "checkpoint-node", providers: ["codex"] } })).status, 200)
+  assert.equal((await database("/api/tasks/submit", { method: "POST", body: { id: "checkpoint-fixture", prompt: "Save progress" } })).status, 200)
+  const claimed = await database("/api/nodes/checkpoint-node/claim", { method: "POST", token, body: {} })
+  assert.equal(claimed.body.task.task_id, "checkpoint-fixture")
+  const scope_id = "default:checkpoint-fixture", checkpoint = "/api/state/checkpoints"
+  const data = { scope_id, lease_id: claimed.body.lease_id, diff: "Progress survives a retry." }
+  assert.equal((await database(checkpoint, { method: "POST", token, body: { ...data, lease_id: "incorrect" } })).status, 401)
+  const saved = await database(checkpoint, { method: "POST", token, body: data })
+  assert.equal(saved.status, 200, JSON.stringify(saved.body))
+  const latest = checkpoint + "/" + scope_id + "/latest"
+  assert.deepEqual((await database(latest, { token })).body.diff, data.diff)
+  assert.equal((await database(latest, { headers: { "X-Blasto-User-Id": "file-peer" } })).status, 404)
   const [first, second] = await Promise.all([database(telemetry, upload), late(telemetry, upload)])
   assert.deepEqual([first.status, second.status], [200, 200])
   assert.deepEqual([first.body.item.occurrences, second.body.item.occurrences].sort(), [2, 3])
