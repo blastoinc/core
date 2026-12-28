@@ -1767,7 +1767,7 @@ export class Fleet {
     }
     const allowed = this.jobAccess(current, s)
     const jobs = queues[pid], scoped = Object.values<Data & ReviewJob>(jobs).filter(j => allowed(j, pid))
-    if (method === "POST" && path === "/api/review") return updateReviews(this.sql, pid, jobs, d, j => allowed(j, pid))
+    if (method === "POST" && path === "/api/review") return updateReviews(this.state, pid, jobs, d, j => allowed(j, pid))
     const all = Object.values<Data>(queues).flatMap(q => Object.values<Data & ReviewJob>(q))
     const manual = method === "POST" && path.match(/^\/api\/workers\/([\w.-]+)\/recover$/)
     if (manual && (!safe(manual[1]) || !nodes[manual[1]])) return failure(404)

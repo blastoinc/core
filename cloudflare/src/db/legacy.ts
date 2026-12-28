@@ -423,11 +423,14 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
   for (const job of source.jobs ?? []) {
     let data: any
     try { data = JSON.parse(job.data) } catch { unsound("sync", "table", "jobs/" + job.id); continue }
+    // Each is a piece of state of its own, so a request can load and change one.
+    section = "sync:" + job.id
     const cut = job.id.indexOf("/")
     add("core_sync_jobs", {
       id: job.id, project_id: cut < 0 ? "default" : job.id.slice(0, cut), worker_id: text(job.worker), owner_user_id: owner(data), data: job.data,
     })
   }
+  section = "table:sync"
   for (const event of source.events ?? []) add("core_sync_events", { id: event.id, job_id: event.job, data: event.data })
   // Written in their old order, which the new counter keeps.
   for (const item of source.pending ?? []) add("core_worker_commands", { id: item.id, worker_id: item.worker, kind: item.kind, data: item.data })

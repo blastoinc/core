@@ -137,6 +137,41 @@ for (const [backend, skip] of backends) test("the fleet logic on request-scoped 
     assert.match(outside.threw, /reaches outside Core/)
   })
 
+  await t.test("a review changes the jobs of sync workers one row each", async () => {
+    // More jobs than a request may run again for, to show that all are asked for at once.
+    const ids = Array.from({ length: 40 }, (_, index) => "r" + index)
+    for (const id of ids) await ok("run", ["INSERT INTO core_sync_jobs (id, project_id, worker_id, owner_user_id, data, revision) VALUES (?,?,?,?,?,0)",
+      ["web/" + id, "web", "w-a", "owner", JSON.stringify({ task_id: id, status: "review" })]])
+    const stored = async () => (await rows("SELECT id, data, revision FROM core_sync_jobs WHERE project_id='web' AND id LIKE 'web/r%'"))
+      .map(row => ({ id: row.id, revision: Number(row.revision), review: JSON.parse(row.data).review }))
+    const review = (action, items, value) => ok("review", { project: "web", body: { action, items, ...(value === undefined ? {} : { value }) } })
+    // A record from before reviews starts at a version made from its name.
+    const first = ids.map(id => ({ task_id: id, version: "sync/web/" + id }))
+
+    const approved = await review("approve", first)
+    assert.deepEqual([approved.status, approved.body.count, approved.tries], [200, 40, 2])
+    const after = await stored()
+    assert.equal(after.length, 40)
+    assert.ok(after.every(job => job.revision === 1 && job.review.cleared === true))
+    // The answer names the versions that were stored.
+    const version = Object.fromEntries(approved.body.items.map(item => ["web/" + item.task_id, item.version]))
+    assert.ok(after.every(job => job.review.version === version[job.id]))
+
+    // One stale version refuses the whole batch, and nothing is written.
+    const mixed = await review("add_label", [{ task_id: "r0", version: version["web/r0"] }, { task_id: "r1", version: "sync/web/r1" }], "urgent")
+    assert.equal(mixed.status, 409)
+    assert.deepEqual(await stored(), after)
+    // So does a job that is not stored.
+    assert.equal((await review("trash", [{ task_id: "nowhere", version: "v" }])).status, 409)
+    // A change to one job writes that row only.
+    const labelled = await review("add_label", [{ task_id: "r0", version: version["web/r0"] }], "urgent")
+    assert.deepEqual([labelled.status, labelled.body.count], [200, 1])
+    const last = await stored()
+    assert.deepEqual(last.find(job => job.id === "web/r0").review.labels, ["urgent"])
+    assert.deepEqual(last.filter(job => job.revision !== 1).map(job => [job.id, job.revision]), [["web/r0", 2]])
+    for (const id of ids) await ok("run", ["DELETE FROM core_sync_jobs WHERE id=?", ["web/" + id]])
+  })
+
   await t.test("a request encrypts file server secrets as the fleet logic does", async () => {
     const stored = async node => JSON.parse((await rows("SELECT value FROM core_secrets WHERE original_key=?", ["file_secret:" + node]))[0].value)
     const local = async () => (await rows("SELECT value FROM core_secrets WHERE original_key=?", ["local_key"]))[0]?.value

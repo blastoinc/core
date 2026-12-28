@@ -12,6 +12,7 @@ import { Fleet } from "../fleet"
 import { unitState } from "../fleet_state"
 import type { Env } from "../index"
 import { fleetCalls, withFleet } from "./request"
+import { updateReviews } from "../review"
 
 type Row = Record<string, SqlValue>
 // A statement as the tests write it: plain SQL, or one of the portable builders.
@@ -65,6 +66,13 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
       results.push(await Promise.all(group.map(([method, ...args]) =>
         fleet[method](...args.map(revive)).then(plain, (error: Error) => ({ threw: String(error?.message ?? error) })))))
     return results
+  },
+
+  // The review of jobs that sync workers reported, on a request's own state.
+  async review(_, { project, body }, env) {
+    let tries = 0
+    const response = await withFleet(env as Env, [], (_fleet, unit) => (tries++, updateReviews(unitState(unit), project, {}, body)))
+    return { status: response.status, body: await response.json(), tries }
   },
 
   // A whole request as the service runs it: its own store, state, encryption and retries. `set` writes

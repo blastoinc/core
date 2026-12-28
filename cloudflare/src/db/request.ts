@@ -75,14 +75,15 @@ function onStore<T>(store: Store, env: Env, tools: Tools, names: Set<string>, wo
         failed = { error }
       }
       // The work may have caught the refusal itself and carried on as if the state were empty.
-      const section = unit.missing
-      if (section === undefined) {
+      const missing = unit.missing
+      if (!missing.length) {
         if (failed) throw failed.error
         await unit.commit()
         return value as T
       }
-      if (decide("storeWiden", { known: names.has(section), round }) !== "again") throw failed?.error ?? new NotLoaded(section)
-      names.add(section)
+      if (decide("storeWiden", { known: missing.every(section => names.has(section)), round }) !== "again")
+        throw failed?.error ?? new NotLoaded(missing[0])
+      for (const section of missing) names.add(section)
     }
   })
 }

@@ -18,7 +18,8 @@ export class NotLoaded extends Error {
 type Found = Record<string, any>
 /** One read. `extra` rows help rebuild the state but belong to another section, so they are never written. */
 type Read = { table: string, columns?: string, where?: string, params?: SqlValue[], order?: string, extra?: boolean }
-type Loaded = { doc: Record<string, any>, credentials: Map<string, unknown> }
+type Synced = { worker: string | null, data: string }
+type Loaded = { doc: Record<string, any>, credentials: Map<string, unknown>, jobs: Map<string, Synced> }
 type Shape = { reads: Read[], build(found: Found[][], state: Loaded): void }
 export type Tools = {
   /** LICENSE_TENANT_ID, or "owner". */
@@ -156,6 +157,10 @@ async function shape(name: string): Promise<Shape> {
     } }
     default: throw unknown()
   }
+  // One job a sync worker reported.
+  if (kind === "sync") return { reads: [one("core_sync_jobs", "id=?", [id])], build: ([rows], state) => {
+    if (rows.length) state.jobs.set(id, { worker: rows[0].worker_id, data: rows[0].data })
+  } }
   // Every saved value whose key is `id` or starts with `id` and a colon, such as all AI keys.
   if (kind === "under") {
     const mine = (table: string) => one(table, "original_key=? OR substr(original_key,1,?)=?", [id, id.length + 1, id + ":"])
@@ -222,19 +227,20 @@ export class Unit {
   private prefixes = new Set<string>()
   private current = "{}"
   private credentials = new Map<string, unknown>()
+  private synced = new Map<string, Synced>()
   /** Stored file-server secrets by what they hold, so an unchanged one is not encrypted again. */
   private sealed = new Map<string, unknown>()
   private locks = new Map<string, number>()
   private changed = false
   private done = false
-  private missed?: string
+  private missed = new Set<string>()
 
   private constructor(private store: Store, private tools: Tools) {}
 
-  /** The first section the work reached for and was not given. The work may have caught the refusal and gone on. */
-  get missing() { return this.missed }
+  /** The sections the work reached for and was not given. The work may have caught the refusal and gone on. */
+  get missing() { return [...this.missed] }
   private miss(section: string) {
-    this.missed ??= section
+    this.missed.add(section)
     return new NotLoaded(section)
   }
 
@@ -265,7 +271,7 @@ export class Unit {
     locks.forEach((name, index) => unit.locks.set(name, Number(found[reads.length + index].rows[0]?.revision ?? -1)))
 
     // A value that was split into parts is read whole before anything is rebuilt. The stored row keeps its pointer.
-    const state: Loaded = { doc: {}, credentials: new Map() }
+    const state: Loaded = { doc: {}, credentials: new Map(), jobs: new Map() }
     const split: { table: string, row: Found, column: string, pointer: string, held?: Map<string, Found> }[] = []
     let next = 0
     const rows = shapes.map((item, index) => {
@@ -318,6 +324,7 @@ export class Unit {
       if (unit.stored.has(docSection(name)) && state.doc[name] === undefined) state.doc[name] = structuredClone(value)
     unit.current = JSON.stringify(state.doc)
     unit.credentials = state.credentials
+    unit.synced = state.jobs
     return unit
   }
 
@@ -345,15 +352,34 @@ export class Unit {
 
   /** Make changes that are kept together or not at all. If `change` throws, the state is as it was before. */
   atomic<T>(change: () => T): T {
-    const doc = this.current, changed = this.changed, credentials = new Map(this.credentials)
+    const doc = this.current, changed = this.changed, credentials = new Map(this.credentials), synced = new Map(this.synced)
     try {
       return change()
     } catch (error) {
       this.current = doc
       this.changed = changed
       this.credentials = credentials
+      this.synced = synced
       throw error
     }
+  }
+
+  /**
+   * Jobs that sync workers reported, each as its stored JSON text, or null for one that is not
+   * stored. All that are not loaded are asked for at once, so a list costs one more run, not one each.
+   */
+  jobs(ids: string[]) {
+    const absent = ids.filter(id => !this.stored.has("sync:" + id)).map(id => this.miss("sync:" + id))
+    if (absent.length) throw absent[0]
+    return ids.map(id => this.synced.get(id)?.data ?? null)
+  }
+  /** Replace the stored text of a loaded job. A sync worker creates and removes them, a request only changes one. */
+  saveJob(id: string, data: string) {
+    const held = this.jobs([id]) && this.synced.get(id)
+    if (!held) throw new RangeError("no such synced job: " + id)
+    if (held.data === data) return
+    this.synced.set(id, { ...held, data })
+    this.changed = true
   }
 
   /** The loaded fields of the fleet document, as JSON. */
@@ -401,6 +427,7 @@ export class Unit {
     const { rows } = await legacyRows({
       tenant: this.tools.tenant, doc: JSON.parse(this.current),
       credentials: Object.fromEntries([...this.credentials].filter(([, value]) => value !== null && value !== undefined)),
+      jobs: [...this.synced].map(([id, job]) => ({ id, ...job })),
     }, async value => this.sealed.get(JSON.stringify(value)) ?? this.tools.seal(value))
 
     const wanted = new Map<string, Map<string, Row>>([...this.stored.keys()].map(section => [section, new Map()]))

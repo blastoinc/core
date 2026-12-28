@@ -21,6 +21,10 @@ export interface FleetState {
   list(name: string, own?: boolean): { id: string, data: string }[]
   /** Remove the values under `name` that expired by `now`, and answer when the next one expires. */
   expire(name: string, now: string): number
+  /** Jobs that sync workers reported, by ID, each as its stored JSON text, or null for one that is not stored. */
+  syncedJobs(ids: string[]): (string | null)[]
+  /** Replace the stored text of one of them. */
+  saveSyncedJob(id: string, data: string): void
   /** Save every change made inside, or none of them. */
   atomic<T>(change: () => T): T
   /** Let no other request start until this has finished. */
@@ -71,6 +75,11 @@ export function durableState(sql: SqlStorage, ctx: () => DurableObjectState): Fl
       const [next] = sql.exec("SELECT min(json_extract(data, '$.expires_at')) AS expiry FROM credentials WHERE " + under(name)).toArray()
       return Date.parse(String(next?.expiry))
     },
+    syncedJobs: ids => ids.map(id => {
+      const [row] = sql.exec("SELECT data FROM jobs WHERE id=?", id).toArray()
+      return row ? String(row.data) : null
+    }),
+    saveSyncedJob(id, data) { sql.exec("UPDATE jobs SET data=? WHERE id=?", data, id) },
     atomic: change => ctx().storage.transactionSync(change),
     alone: work => ctx().blockConcurrencyWhile(work),
   }
@@ -101,6 +110,8 @@ export function unitState(unit: Unit): FleetState {
       }
       return Date.parse(String(next))
     },
+    syncedJobs: ids => unit.jobs(ids),
+    saveSyncedJob(id, data) { unit.saveJob(id, data) },
     atomic: change => unit.atomic(change),
     // Requests do not wait for each other here. The commit decides which of two that clash is kept.
     alone: work => work(),
