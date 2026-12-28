@@ -214,35 +214,43 @@ function mime(payload: Payload) {
     "\r\n--blasto\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n" + payload.html + "\r\n--blasto--"
 }
 
-function b64url(value: string) {
-  return btoa(unescape(encodeURIComponent(value))).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")
+function base64(value: string) {
+  return btoa(unescape(encodeURIComponent(value)))
 }
 
-async function smtpDeliver(config: Record<string, any>, payload: Payload) {
+function b64url(value: string) {
+  return base64(value).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")
+}
+
+type Wire = { readable: ReadableStream<Uint8Array>, writable: WritableStream<Uint8Array>, startTls(): Wire, close(): Promise<void> }
+type Connect = (address: { hostname: string, port: number }, options: { secureTransport: "starttls", allowHalfOpen: boolean }) => Wire
+
+export async function smtpDeliver(config: Record<string, any>, payload: Payload, connect?: Connect) {
   const spec = config.provider === "apple" ? catalogEntry("apple")?.endpoints?.smtp || "smtp.mail.me.com:587" :
     config.provider === "gmail" ? catalogEntry("google")?.endpoints?.smtp || "smtp.gmail.com:587" :
     config.provider === "microsoft" ? catalogEntry("microsoft")?.endpoints?.smtp || "smtp.office365.com:587" :
     String(config.smtp_host) + ":" + String(config.smtp_port || 587)
   const [hostname, portText] = spec.split(":")
   const port = Number(portText || 587)
-  const { connect } = await (new Function("return import('cloudflare:sockets')")() as Promise<{
-    connect: (address: { hostname: string, port: number }, options: { secureTransport: string, allowHalfOpen: boolean }) => any
-  }>)
+  // Only a Worker has these sockets.
+  connect ??= (await import("cloudflare:sockets").catch(() => { throw Error("smtp") })).connect as unknown as Connect
   let socket = connect({ hostname, port }, { secureTransport: "starttls", allowHalfOpen: false })
   let reader = socket.readable.getReader()
   let writer = socket.writable.getWriter()
-  const decoder = new TextDecoder()
+  let decoder = new TextDecoder()
   const encoder = new TextEncoder()
   let buffer = ""
+  // A reply can arrive in pieces. Its last line has a space after the code, and every line before it a hyphen.
   const read = async () => {
-    while (!/\r?\n/.test(buffer) || /^\d{3}-/m.test(buffer.split(/\r?\n/).filter(Boolean).at(-1) || "")) {
+    let end: RegExpExecArray | null
+    while (!(end = /^\d{3}(?: [^\r\n]*)?\r?\n/m.exec(buffer))) {
       const { value, done } = await reader.read()
-      if (done) break
+      if (done || buffer.length > 100_000) throw Error("smtp")
       buffer += decoder.decode(value, { stream: true })
     }
-    const lines = buffer.split(/\r?\n/)
-    buffer = lines.pop() ?? ""
-    return lines.join("\n")
+    const reply = end[0]
+    buffer = buffer.slice(end.index + reply.length)
+    return reply
   }
   const cmd = async (line: string) => {
     await writer.write(encoder.encode(line + "\r\n"))
@@ -251,24 +259,33 @@ async function smtpDeliver(config: Record<string, any>, payload: Payload) {
   const expect = (reply: string, code: string) => {
     if (!reply.startsWith(code)) throw Error("smtp")
   }
-  expect(await read(), "220")
-  expect(await cmd("EHLO blasto.core"), "250")
-  expect(await cmd("STARTTLS"), "220")
-  socket = socket.startTls()
-  reader = socket.readable.getReader()
-  writer = socket.writable.getWriter()
-  buffer = ""
-  expect(await cmd("EHLO blasto.core"), "250")
-  expect(await cmd("AUTH LOGIN"), "334")
-  expect(await cmd(btoa(config.username || config.from || payload.from.email)), "334")
-  expect(await cmd(btoa(config.password || config.app_password)), "235")
-  expect(await cmd("MAIL FROM:<" + payload.from.email + ">"), "250")
-  expect(await cmd("RCPT TO:<" + payload.to + ">"), "250")
-  expect(await cmd("DATA"), "354")
-  expect(await cmd(mime(payload) + "\r\n."), "250")
-  await cmd("QUIT")
-  await writer.close()
-  return true
+  try {
+    expect(await read(), "220")
+    expect(await cmd("EHLO blasto.core"), "250")
+    expect(await cmd("STARTTLS"), "220")
+    // Nothing may arrive before encryption starts, or it could be someone else speaking.
+    if (buffer) throw Error("smtp")
+    reader.releaseLock()
+    writer.releaseLock()
+    socket = socket.startTls()
+    reader = socket.readable.getReader()
+    writer = socket.writable.getWriter()
+    decoder = new TextDecoder()
+    expect(await cmd("EHLO blasto.core"), "250")
+    expect(await cmd("AUTH LOGIN"), "334")
+    expect(await cmd(base64(config.username || config.from || payload.from.email)), "334")
+    expect(await cmd(base64(config.password || config.app_password)), "235")
+    expect(await cmd("MAIL FROM:<" + payload.from.email + ">"), "250")
+    expect(await cmd("RCPT TO:<" + payload.to + ">"), "250")
+    expect(await cmd("DATA"), "354")
+    // A line with only a dot ends the message, so a line of the text that starts with one gets a second.
+    expect(await cmd(mime(payload).replace(/\r?\n/g, "\r\n").replace(/^\./gm, "..") + "\r\n."), "250")
+    // The server has the message now, so a problem with the goodbye does not matter.
+    await cmd("QUIT").catch(() => {})
+    return true
+  } finally {
+    socket.close().catch(() => {})
+  }
 }
 
 async function post(url: string, token: string, body: unknown) {
