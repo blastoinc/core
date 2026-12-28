@@ -130,11 +130,11 @@ export class ForemanState extends DurableObject<Env> {
     return write
   }
 
-  private async wakeSchedules() {
+  private async wakeSchedules(state = this.fleet.current()) {
     let first = Infinity
-    for (const record of this.fleet.schedules())
+    for (const record of this.fleet.schedules(state))
       if (record.status === "active" && record.next_run_at) first = Math.min(first, Date.parse(record.next_run_at))
-    const lease = this.fleet.nextLeaseExpiry()
+    const lease = this.fleet.nextLeaseExpiry(state)
     if (Number.isFinite(lease)) first = Math.min(first, Math.ceil(lease * 1000) + 1000)
     if (Number.isFinite(first)) await this.scheduleAlarm(first)
   }
@@ -888,10 +888,10 @@ export class ForemanState extends DurableObject<Env> {
         notify(recipient(this.fleet, owner, claimOwner), "notification", "Open Blasto Core to review a task (" + body.status + ").",
           body.status === "needs_human" ? "human_needed" : "activity")
       if (res?.ok && post && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(path)) {
-        await this.wakeSchedules()
-        const id = path.split("/")[3]
-        const access = this.fleet.fileAccess()
-        if (access.nodes[id]?.role === "file_server") {
+        const state = this.fleet.current(), id = path.split("/")[3]
+        await this.wakeSchedules(state)
+        if (state.nodes[id]?.role === "file_server") {
+          const access = this.fleet.fileAccess()
           const store = new Storage(this.env, this.ctx.storage, this.fleet.get("storage") ?? {},
             access.nodes, access.secrets, Number(this.env.LEASE_TTL) || 120)
           await store.catchUp(id)
