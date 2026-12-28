@@ -11,9 +11,9 @@ import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDa
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
 import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
-import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
+import { turnstileMode, turnstilePath, turnstileAttempt, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
-import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
+import { accountGate, githubBrowser, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
 import { signupReply, offlineInvite, signupLease } from "./signup.blasto";
 import { scheduleRoute, scheduleTrigger, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
 import { contextScrub, importLimits, importFile, importZip, importFormat, importAuthor, importCandidate, importCommit, importChoice, contextRoute, contextEntry, contextMerge, globalContextAdmin, contextPlan, contextEpoch, contextWrite, contextVisible, contextPeer, contextCard, contextMemory, contextBudget, peerUrl, learnsFromJob } from "./context.blasto";
@@ -425,6 +425,12 @@ test(tenantUser("{\"\":\"s3:a/b\"}") === false);
 test(tenantUser("{\"\":\"s1:a\"}") === true);
 test(tenantUser("{\"\":\"s0:\"}") === false);
 test(tenantUser("{\"\":\"s101:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}") === true);
+test(githubBrowser("{\"\":\"o5\",\"/step\":\"s4:flow\",\"/cookie_match\":\"t\",\"/state_match\":\"t\",\"/expires\":\"i1000\",\"/now\":\"i999\"}") === "ok");
+test(githubBrowser("{\"\":\"o5\",\"/step\":\"s4:flow\",\"/cookie_match\":\"t\",\"/state_match\":\"t\",\"/expires\":\"i1000\",\"/now\":\"i1001\"}") === "deny");
+test(githubBrowser("{\"\":\"o5\",\"/step\":\"s4:flow\",\"/cookie_match\":\"f\",\"/state_match\":\"t\",\"/expires\":\"i1000\",\"/now\":\"i999\"}") === "deny");
+test(githubBrowser("{\"\":\"o4\",\"/step\":\"s7:account\",\"/owner_current\":\"t\",\"/login\":\"s3:sam\",\"/expected\":\"s3:Sam\"}") === "ok");
+test(githubBrowser("{\"\":\"o4\",\"/step\":\"s7:account\",\"/owner_current\":\"f\",\"/login\":\"s3:sam\",\"/expected\":\"s3:Sam\"}") === "deny");
+test(githubBrowser("{\"\":\"o4\",\"/step\":\"s7:account\",\"/owner_current\":\"t\",\"/login\":\"s2:Jo\",\"/expected\":\"s3:Sam\"}") === "deny");
 test(passwordOk("{\"\":\"i7\"}") === false);
 test(passwordOk("{\"\":\"i8\"}") === true);
 test(passwordOk("{\"\":\"i1024\"}") === true);
@@ -933,6 +939,11 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/auth/q
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/auth/sso/callback\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s31:/api/admin/sso/clients/id/extra\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s15:/api/email/test\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s18:/auth/github/login\",\"/waits\":\"f\"}") === "github-browser");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s21:/auth/github/callback\",\"/waits\":\"f\"}") === "github-browser");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/auth/github/callback\",\"/waits\":\"f\"}") === "github-browser");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s18:/auth/github/login\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/github/repos\",\"/waits\":\"f\"}") === "later");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i0\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i4\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i5\",\"/due\":\"t\",\"/leased\":\"f\"}") === "dead");
@@ -978,8 +989,6 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s12:/api/jobs/
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s6:DELETE\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/tasks/submit/x\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s16:/api/tasks/other\",\"/waits\":\"f\"}") === "later");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s11:/auth/login\",\"/waits\":\"f\"}") === "later");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s1:/\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s16:api/nodes/tokens\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/x/api/nodes/tokens\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/API/nodes/tokens\",\"/waits\":\"f\"}") === "later");
@@ -1033,6 +1042,9 @@ test(turnstilePath("{\"\":\"o2\",\"/path\":\"s10:/authorize\",\"/password\":\"t\
 test(turnstilePath("{\"\":\"o2\",\"/path\":\"s10:/authorize\",\"/password\":\"f\"}") === "{\"limit\":20,\"counted\":false,\"action\":\"\"}");
 test(turnstilePath("{\"\":\"o2\",\"/path\":\"s11:/auth/setup\",\"/password\":\"t\"}") === "{\"limit\":0,\"counted\":false,\"action\":\"setup\"}");
 test(turnstilePath("{\"\":\"o2\",\"/path\":\"s24:/api/auth/reset-password\",\"/password\":\"t\"}") === "{\"limit\":10,\"counted\":true,\"action\":\"\"}");
+test(turnstileAttempt("{\"/now\":\"i1000000\",\"/limit\":\"i2\",\"/hits\":\"a2\",\"/hits/0\":\"i100000\",\"/hits/1\":\"i100001\"}") === "{\"allowed\":true,\"hits\":[100001,1000000],\"expires\":1900000}");
+test(turnstileAttempt("{\"/now\":\"i1000000\",\"/limit\":\"i2\",\"/hits\":\"a2\",\"/hits/0\":\"i100001\",\"/hits/1\":\"i999999\"}") === "{\"allowed\":false,\"hits\":[100001,999999],\"expires\":1899999}");
+test(turnstileAttempt("{\"/now\":\"i1000000\",\"/limit\":\"i2\",\"/hits\":\"z\"}") === "null");
 test(turnstileVerdict("{\"\":\"o5\",\"/success\":\"t\",\"/result_hostname\":\"s6:h.test\",\"/result_action\":\"s5:login\",\"/hostname\":\"s6:H.TEST\",\"/expected_action\":\"s5:login\"}") === true);
 test(turnstileVerdict("{\"\":\"o5\",\"/success\":\"t\",\"/result_hostname\":\"s6:h.test\",\"/result_action\":\"s5:login\",\"/hostname\":\"s0:\",\"/expected_action\":\"s5:login\"}") === false);
 test(turnstileVerdict("{\"\":\"o5\",\"/success\":\"t\",\"/result_hostname\":\"s6:h.test\",\"/result_action\":\"s5:login\",\"/hostname\":\"s6:H.TEST\",\"/expected_action\":\"s5:setup\"}") === false);
@@ -1072,6 +1084,7 @@ test(offlineInvite("{\"\":\"o2\",\"/codes\":\"s3:ABC\",\"/code\":\"s3:ABC\"}") =
 test(offlineInvite("{\"\":\"o2\",\"/codes\":\"s1:,\",\"/code\":\"s3:ABC\"}") === false);
 test(offlineInvite("{\"\":\"o2\",\"/codes\":\"s7:X , ABC\",\"/code\":\"s3:ABC\"}") === true);
 test(signupLease("invite") === "60");
+test(signupLease("sso-policy") === "60");
 test(signupLease("") === "");
 test(mailAddress("a@b.c") === true);
 test(mailAddress("") === false);
@@ -2606,6 +2619,7 @@ function main(op: string, value: string): void {
     if (op === "cutoverFrom") { console.log(cutoverFrom(value)); }
     if (op === "turnstileMode") { console.log(turnstileMode(value)); }
     if (op === "turnstilePath") { console.log(turnstilePath(value)); }
+    if (op === "turnstileAttempt") { console.log(turnstileAttempt(value)); }
     if (op === "turnstileVerdict") { console.log(turnstileVerdict(value)); }
     if (op === "browserRoute") { console.log(browserRoute(value)); }
     if (op === "browserAction") { console.log(browserAction(value)); }
@@ -2624,6 +2638,7 @@ function main(op: string, value: string): void {
     if (op === "qrRedeem") { console.log(qrRedeem(value)); }
     if (op === "qrApprove") { console.log(qrApprove(value)); }
     if (op === "qrStatus") { console.log(qrStatus(value)); }
+    if (op === "githubBrowser") { console.log(githubBrowser(value)); }
     if (op === "passwordOk") { console.log(passwordOk(value)); }
     if (op === "signInProviders") { console.log(signInProviders(value)); }
     if (op === "accessClaims") { console.log(accessClaims(value)); }

@@ -208,6 +208,7 @@ export async function route(fleet: Fleet, access: Access, request: Request, call
       const challenge = await digest(required(data.verifier)), grants = live(fleet,"sso_handoffs"), grant = grants[key]
       check(grant && grant.state === data.state && grant.challenge === challenge)
       delete grants[key]
+      fleet.guardAuthFlow("sso_handoffs", key)
       fleet.put("sso_handoffs",grants)
       save(grant)
       return json({ token, expires_in:86400 })

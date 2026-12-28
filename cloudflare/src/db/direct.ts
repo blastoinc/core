@@ -10,6 +10,7 @@ import type { Env } from "../index"
 import { Licensing } from "../licensing"
 import { resolveLanguage } from "../languages"
 import { authEffects } from "./auth_effects"
+import { databaseGithubBrowser } from "./github_browser"
 import { introspectFromStore } from "./identity"
 import { drain, outboxFor, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
@@ -102,7 +103,8 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
   if (kind === "secrets") await renewSecrets(request, env, body)
   const store = await openStore(env)
   const auth = authEffects(store)
-  const broker = kind === "sso" ? databaseSso(store) : undefined
+  const broker = kind === "sso" || kind === "github-browser" ? databaseSso(store) : undefined
+  const githubBrowser = kind === "github-browser" && broker ? databaseGithubBrowser(store, broker.effects) : undefined
   try {
     const refusal: Refusal = {}
     const later = (what: string): never => {
@@ -122,7 +124,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     const outbox = outboxFor(env, store)
     let changed = new Set<string>(), last: Fleet | undefined, queue: string[] = []
     const ticket = crypto.randomUUID()
-    const signIn = ["account", "identity", "identity-admin", "sso", "qr", "access", "recovery", "profile"].includes(kind)
+    const signIn = ["account", "identity", "identity-admin", "sso", "github-browser", "qr", "access", "recovery", "profile"].includes(kind)
     const run = () => workOn(store, env, "route:" + kind, async (fleet, unit) => {
       refusal.error = undefined
       for (const [node, partials] of heard ?? []) fleet.hear(node, partials)
@@ -136,7 +138,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
         guard: signIn ? auth.guard : undefined, verifyAccess: auth.verifyAccess,
         redeemInvite: auth.redeem, propagateStorageErrors: true,
-        ssoEffects: broker?.effects,
+        ssoEffects: kind === "sso" ? broker?.effects : undefined, githubBrowser,
         ctx: only<DurableObjectState>({
           waitUntil: (promise: Promise<unknown>) => exec.waitUntil(promise),
           // What the handler saves here is written with the state it changed, or not at all.

@@ -2,8 +2,8 @@
 import { ask } from "../blasto-policy"
 import { accessLogin } from "../auth"
 import { redeem } from "../signup"
-import { guard } from "../turnstile"
 import { claimAuthFlow } from "./auth_claim"
+import { databaseGuard } from "./auth_rate"
 import { Conflict, StorageUnavailable, type Store } from "./store"
 import type { Unit } from "./unit"
 
@@ -24,7 +24,7 @@ export function authEffects(store: Store) {
   let redeemed = false
   const verified = new Map<string, boolean>()
   return {
-    guard: once(guard),
+    guard: once(databaseGuard(store)),
     async verifyAccess(...args: Parameters<typeof accessLogin>): Promise<boolean> {
       const key = JSON.stringify(args[0])
       const answer = verified.get(key)

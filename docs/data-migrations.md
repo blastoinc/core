@@ -92,7 +92,7 @@ The Core Worker is moving from its Durable Object to its own tables on D1 or on 
 
 Set the Worker variable `BLASTO_SERVE_FROM` to `database` to answer from the database. Core then checks three things: the variable, the mark, and that the Durable Object is still frozen by the same freeze. If one of them fails, every request answers `503` with `{"error":"storage_unavailable"}`. Core never switches back by itself. To go back, remove the variable and run the script with `--unfreeze`. A Worker that was serving the database checks again every 30 seconds, so it stops within half a minute of a thaw.
 
-Keep this setting off in production until the full migration is ready. Database mode serves worker registration and job routes, Core sign-in and recovery, accounts and access settings, MFA, QR, OpenID Connect and broker sign-in. Dashboard data and live updates remain pending. The steps of the move work in both modes.
+Keep this setting off in production until the full migration is ready. Database mode serves worker registration and job routes, Core browser and GitHub sign-in, account recovery, accounts and access settings, MFA, QR, OpenID Connect and broker sign-in. Dashboard data and live updates remain pending. The steps of the move work in both modes.
 
 Email and the renewal of OAuth tokens no longer happen inside the request. Core writes them to the `core_outbox` table together with the change they follow, and does them right after. If one fails, the cron trigger tries it again a minute later, up to five times. After that the row stays in the table with the status `dead`, for you to look at. An email can arrive twice if Core stops right after sending it.
 

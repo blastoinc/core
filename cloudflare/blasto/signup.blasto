@@ -1,9 +1,9 @@
 // Invite-only signup. Each successful redemption consumes one use, so the host never retries one.
 import { parsed, text, yes, isFlag, isText, whole, trimmed } from "./facts.blasto";
 
-/// How long the first owner setup may hold its place while Admin redeems the invite.
+/// How long Core keeps a reservation while Admin redeems an invite or the broker sets its policy.
 export function signupLease(step: string): string {
-    return step === "invite" ? "60" : "";
+    return step === "invite" || step === "sso-policy" ? "60" : "";
 }
 
 /// How to pass on a reply from Admin: "unavailable", "limited", "refused" and "accepted" keep its meaning.

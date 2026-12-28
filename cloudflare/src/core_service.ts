@@ -34,7 +34,7 @@ import { AuthPause } from "./db/auth_effects"
 import type { Env } from "./index"
 import { tenantRoute, validateUserId, userKey } from "./tenants"
 import { BrowserSessions, reply } from "./browser"
-import { Fleet, transition } from "./fleet"
+import { Fleet, transition, type GithubBrowserEffects } from "./fleet"
 import { taskTitle } from "./titles"
 import { API, Busy, ComponentUpdates } from "./component_updates"
 import { StackUpdates, stackPath } from "./stack_updates"
@@ -124,6 +124,7 @@ export interface Host {
   verifyAccess?: typeof accessLogin
   redeemInvite?: typeof redeem
   ssoEffects?: sso.BrokerEffects
+  githubBrowser?: GithubBrowserEffects
   propagateStorageErrors?: boolean
   /** In place of renewing a user's OAuth tokens at once: a host that does it after its change is saved. */
   renewOAuth?: (origin: string, user: string) => Promise<void> | void
@@ -502,7 +503,7 @@ export class CoreService {
         const api = admin && path.startsWith("/api/github/")
         if (api) await this.host.fleet.refreshOAuth(url.origin, current)
         const hub = api ? await this.host.hub.github(current, url.origin) : []
-        const res = await this.host.fleet.github(url, request, body, admin, notify, lang, current, hub)
+        const res = await this.host.fleet.github(url, request, body, admin, notify, lang, current, hub, this.host.githubBrowser)
         if (res.ok && post && path.startsWith("/api/github/pulls/")) {
           this.host.broadcast(pid)
           const database = this.host.fleet.get("storage")?.database

@@ -1456,6 +1456,30 @@
       },
       "endpoints": [
         {
+          "method": "GET",
+          "path": "/security",
+          "auth": "none",
+          "notes": "Serves Core's sign-in card or the owner's security settings using the current session. The page uses no-store caching."
+        },
+        {
+          "method": "GET",
+          "path": "/auth/github/login",
+          "auth": "none",
+          "notes": "Starts the owner's configured GitHub sign-in. Saves a short-lived browser-bound state and redirects to GitHub."
+        },
+        {
+          "method": "GET",
+          "path": "/auth/github/callback",
+          "auth": "none",
+          "notes": "Checks the browser binding and renders the same-origin callback POST. Invalid or cancelled flows return to sign-in with the existing OAuth error flag."
+        },
+        {
+          "method": "POST",
+          "path": "/auth/github/callback",
+          "auth": "none",
+          "notes": "Consumes the browser-bound flow before exchanging the code, checks that GitHub names the configured owner, then sets the Core session cookie."
+        },
+        {
           "method": "POST",
           "path": "/api/auth/login",
           "auth": "none",

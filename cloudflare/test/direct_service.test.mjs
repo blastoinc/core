@@ -56,7 +56,7 @@ const renamed = `
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-async function pair(t, backend, { ttl = "1", admin, mail, extraBindings } = {}) {
+async function pair(t, backend, { ttl = "1", admin, mail, extraBindings, outbound } = {}) {
   const mysql = backend === "mysql"
   const shared = name => ({
     name, modules: [...(mysql ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
@@ -64,6 +64,8 @@ async function pair(t, backend, { ttl = "1", admin, mail, extraBindings } = {}) 
     compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
     d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
     outboundService: async request => {
+      const reply = await outbound?.(request)
+      if (reply) return reply
       // The mail provider keeps what it was asked to send.
       if (mail && request.url === "https://api.cloudflare.com/client/v4/accounts/acct/email/sending/send")
         return (mail.push(await request.json()), Response.json({ success: true }))
@@ -383,7 +385,20 @@ for (const [backend, skip] of backends) test("what a request keeps beside the st
 })
 
 for (const [backend, skip] of backends) test("sign-in and account state stay consistent across database Workers, on " + backend, { skip }, async t => {
-  const { request, run, sql } = await pair(t, backend, { extraBindings: { BLASTO_INVITE_CODES: "TEST" } })
+  const github = { id: "github-browser-test", secret: randomUUID(), user: "Sam" }
+  let exchanges = 0, profileReads = 0, duringExchange
+  const outbound = async request => {
+    if (request.url === "https://github.com/login/oauth/access_token") {
+      exchanges++
+      await duringExchange?.()
+      return Response.json({ access_token: randomUUID() })
+    }
+    if (request.url === "https://api.github.com/user") {
+      profileReads++
+      return Response.json({ login: "sam" })
+    }
+  }
+  const { request, run, sql } = await pair(t, backend, { extraBindings: { BLASTO_INVITE_CODES: "TEST" }, outbound })
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
   const legacy = authRequests(await request("object"))
   const first = authRequests(await request("database"))
@@ -395,8 +410,9 @@ for (const [backend, skip] of backends) test("sign-in and account state stay con
 
   // Preserve a real browser session and a pending authorization code across the move.
   assert.equal((await legacy("/.well-known/openid-configuration", { status: 200 })).data.issuer, origin)
-  await legacy("/auth/setup", { method: "POST", status: 200,
-    body: { username: "owner", password: randomUUID(), invite_code: "TEST", setup_token: "admin-token" } })
+  const { response: setup } = await legacy("/auth/setup", { method: "POST", status: 200,
+    body: { username: "owner", password: randomUUID(), invite_code: "TEST", setup_token: "admin-token", github } })
+  const ownerBrowser = { Cookie: coreCookie(setup) }
   await legacy("/api/users", { method: "POST", body: account, headers: admin, status: 200 })
   const { data: client } = await legacy("/api/admin/sso/clients", { method: "POST", status: 200, headers: admin,
     body: { client_id: clientId, app: "vibe", redirect_uris: [redirect] } })
@@ -479,6 +495,52 @@ for (const [backend, skip] of backends) test("sign-in and account state stay con
     assert.deepEqual(await inspect(second, issued.access_token), { active: false })
   })
 
+  await t.test("GitHub callbacks exchange each saved flow once and require current owner settings", async () => {
+    const begin = async () => {
+      const { response } = await first("/auth/github/login", { status: 302 })
+      const location = new URL(response.headers.get("Location"))
+      assert.equal(location.origin + location.pathname, "https://github.com/login/oauth/authorize")
+      assert.equal(location.searchParams.get("client_id"), github.id)
+      assert.equal(location.searchParams.get("redirect_uri"), origin + "/auth/github/callback")
+      const state = location.searchParams.get("state"), cookie = cookies(response).find(value => value.startsWith("gh_flow="))
+      assert.ok(state && cookie)
+      return { path: "/auth/github/callback?" + new URLSearchParams({ code: randomUUID(), state }), headers: { Cookie: cookie } }
+    }
+    const flow = await begin()
+    const { response: missing } = await second(flow.path, { status: 302 })
+    assert.equal(missing.headers.get("Location"), "/?oauth=error")
+    const { response: continuation } = await second(flow.path, { headers: flow.headers, status: 200 })
+    assert.match(continuation.headers.get("Content-Type"), /^text\/html/)
+    assert.deepEqual([exchanges, profileReads], [0, 0])
+    const callbacks = await Promise.all([first, second].map(send =>
+      send(flow.path, { method: "POST", body: {}, headers: flow.headers, status: 302 })))
+    assert.deepEqual(callbacks.map(({ response }) => response.headers.get("Location")).sort(), ["/", "/?oauth=error"])
+    assert.deepEqual([exchanges, profileReads], [1, 1])
+    assert.deepEqual(await sql("SELECT id FROM core_auth_flows WHERE kind='gh_flow'"), [])
+    const signedIn = callbacks.find(({ response }) => response.headers.get("Location") === "/")
+    const { data: profile } = await second("/api/auth/me", { status: 200, headers: { Cookie: coreCookie(signedIn.response) } })
+    assert.equal(profile.user.id, "owner")
+
+    const staleFlow = await begin()
+    duringExchange = () => second("/api/auth/providers", { method: "POST", headers: ownerBrowser, status: 200,
+      body: { github: { ...github, user: "Another" } } })
+    const { response: stale } = await first(staleFlow.path, { method: "POST", body: {}, headers: staleFlow.headers, status: 302 })
+    assert.equal(stale.headers.get("Location"), "/?oauth=error")
+    assert.equal(coreCookie(stale), undefined)
+    assert.deepEqual([exchanges, profileReads], [2, 2])
+  })
+
+  await t.test("the last password attempt is reserved by only one Worker", async () => {
+    const ip = "192.0.2.80", path = "/auth/login", now = Date.now()
+    const id = createHash("sha256").update(JSON.stringify(["core", ip, path])).digest("hex")
+    await sql("INSERT INTO core_auth_flows (kind,id,data,expires_at) VALUES (?,?,?,?)", ["auth-attempts", id,
+      JSON.stringify(Array(19).fill(now)), now + 900_000])
+    const attempts = await Promise.all([first, second].map(send => send(path, { method: "POST", headers: { "CF-Connecting-IP": ip },
+      body: { username: account.username, password: "wrong" } })))
+    assert.deepEqual(attempts.map(({ response }) => response.status).sort(), [401, 429])
+    assert.equal(attempts.find(({ response }) => response.status === 429).data.code, "RATE_LIMITED")
+  })
+
   await t.test("MFA challenges and one-time QR codes work across Workers", async () => {
     const { data: policy } = await first("/api/mfa/policy", { headers: admin, status: 200 })
     assert.equal(policy.policy.mode, "optional")
@@ -508,4 +570,51 @@ for (const [backend, skip] of backends) test("sign-in and account state stay con
     assert.equal(linkedSession.coreUrl, origin)
     assert.ok(linkedSession.tokens.accessToken)
   })
+})
+
+for (const [backend, skip] of backends) test("only one database Worker redeems the first-owner invite, on " + backend, { skip }, async t => {
+  const requested = Promise.withResolvers(), reply = Promise.withResolvers()
+  const turnstile = new Set()
+  let redemptions = 0
+  const { request, run, sql } = await pair(t, backend, {
+    extraBindings: { ADMIN_API_URL: "https://invites.test", BLASTO_INVITE_SERVICE_SECRET: "local-invite-fixture",
+      TURNSTILE_SITE_KEY: "local-site", TURNSTILE_SECRET_KEY: "local-secret" },
+    async outbound(call) {
+      if (call.url === "https://challenges.cloudflare.com/turnstile/v0/siteverify") {
+        const token = new URLSearchParams(await call.text()).get("response")
+        assert.ok(token && !turnstile.has(token))
+        turnstile.add(token)
+        return Response.json({ success: true, hostname: "core.test", action: "setup" })
+      }
+      if (call.url === "https://invites.test/api/v1/invites/redeem") {
+        redemptions++
+        requested.resolve()
+        await reply.promise
+        return Response.json({ ok: true, data: { redeemed: true } })
+      }
+    },
+  })
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const move = await run("--skip-backup")
+  assert.equal(move.code, 0, move.lines.join("\n"))
+  const first = authRequests(await request("database")), second = authRequests(await request("late"))
+  const setup = (send, username) => send("/auth/setup", { method: "POST", body: {
+    username, password: randomUUID(), invite_code: "FIRST", setup_token: "admin-token", "cf-turnstile-response": username,
+  } })
+
+  const winner = setup(first, "first-owner")
+  try {
+    assert.ok(await Promise.race([requested.promise.then(() => true), winner.then(() => false)]))
+    assert.equal((await setup(second, "second-owner")).response.status, 409)
+    assert.deepEqual(await sql("SELECT id FROM core_owner"), [])
+  } finally {
+    reply.resolve()
+  }
+  const { response } = await winner
+  assert.equal(response.status, 200)
+  assert.ok(coreCookie(response))
+  assert.deepEqual([redemptions, [...turnstile].sort()], [1, ["first-owner", "second-owner"]])
+  const [owner] = await sql("SELECT data FROM core_owner WHERE id=1")
+  assert.equal(JSON.parse(owner.data).username, "first-owner")
+  assert.deepEqual(await sql("SELECT id FROM core_auth_flows WHERE kind='owner-setup'"), [])
 })

@@ -240,6 +240,7 @@ export function storeRoute(value: string): string {
     if (["forgot", "reset", "verify-request", "verify-confirm"].includes(mailRoute(call))) { return "recovery"; }
     if (["GET /", "GET /security", "GET /api/auth/settings", "POST /auth/setup", "POST /auth/login", "POST /auth/logout",
          "POST /api/auth/password", "POST /api/auth/providers", "POST /api/auth/token"].includes(call)) { return "account"; }
+    if (["GET /auth/github/login", "GET /auth/github/callback", "POST /auth/github/callback"].includes(call)) { return "github-browser"; }
     if (["GET /api/auth/sso/providers", "GET /api/auth/sso/start", "GET /api/auth/sso/callback", "POST /api/auth/sso/link/confirm",
          "POST /api/auth/sso/handoff", "POST /api/auth/sso/logout", "POST /api/auth/sso/backchannel-logout",
          "GET /api/admin/sso/config", "PUT /api/admin/sso/config"].includes(call)) { return "sso"; }
