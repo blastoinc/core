@@ -122,6 +122,13 @@ export function unfinished(d: Map<string,string>): boolean {
     return choice(d, "/status", "waiting running paused needs_human");
 }
 
+/// Job states eligible for archival and restoration of an archived job.
+export function archiveStatuses(): string { return "completed stopped"; }
+
+export function jobArchiveTerminal(status: string): boolean {
+    return archiveStatuses().split(" ").includes(status);
+}
+
 /// How many milliseconds a reader waits for a job to change, or 0 to answer at once. The reader names the revision
 /// it already has and 1 to 25 seconds. Core holds 20 waits per person and 200 in total. blasto_node/job_waits.py
 /// has the same rule.
