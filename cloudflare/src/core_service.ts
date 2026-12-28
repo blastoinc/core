@@ -14,7 +14,7 @@ import { mailRoute, notifier, publicMail, recipient, type MailState, type Notify
 import { versioned } from "./assets"
 import { switcher } from "./switcher"
 import { Licensing } from "./licensing"
-import { databaseChoice, metadata, failure } from "./contract"
+import { metadata, failure } from "./contract"
 import { WORKER_STORAGE_RULES } from "./storage_policy"
 import { Storage, checkKey, fileScope, type Config, type LocalObjects } from "./storage"
 import { checkpointKey, latestCheckpoint, saveCheckpoint } from "./state_sync"
@@ -550,7 +550,12 @@ export class CoreService {
         const selected = "selectedDatabase" in this.host ? this.host.selectedDatabase : undefined
         const current = selected ? { ...saved, ...selected } : saved
         const requested = get || !Object.keys(body).length ? current : body.config ?? body
-        if (selected && requested.database && databaseChoice(requested) !== databaseChoice(selected)) return failure(409)
+        if (selected && !allows("storeConfigSelection", {
+          selected_database: selected.database, selected_dialect: selected.dialect,
+          requested_database: typeof requested.database === "string" ? requested.database : undefined,
+          requested_dialect: typeof requested.dialect === "string" ? requested.dialect : undefined,
+          requested_present: Boolean(requested.database),
+        })) return failure(409)
         const input = selected ? { ...requested, ...selected } : requested
         const access = this.host.fleet.fileAccess()
         const local = "localObjects" in this.host ? this.host.localObjects : undefined

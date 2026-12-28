@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { cloudMode, cloudSetup, cloudSeats, cloudCheck, cloudStorage, storageTarget, storagePolicy, storageConfig, objectKey, plainScope, checkpointLookup, checkpointEligible, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, storeGitHubCacheChange, storeAuthRuntime, dashboardTiming, dashboardPage, dashboardCursor, dashboardPageTail, dashboardNext, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
+import { cloudMode, cloudSetup, cloudSeats, cloudCheck, cloudStorage, storageTarget, storagePolicy, storageConfig, objectKey, plainScope, checkpointLookup, checkpointEligible, replicaCount, storeBackend, storeConfigSelection, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, storeGitHubCacheChange, storeAuthRuntime, dashboardTiming, dashboardPage, dashboardCursor, dashboardPageTail, dashboardNext, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileAttempt, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, githubBrowser, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -696,6 +696,15 @@ test(storeBackend("{\"\":\"o2\",\"/database\":\"s14:durable_object\",\"/bindings
 test(storeBackend("{\"\":\"o3\",\"/database\":\"s2:d1\",\"/bindings\":\"o2\",\"/bindings/d1\":\"t\",\"/bindings/mysql\":\"t\",\"/saved\":\"s2:d1\"}") === "d1");
 test(storeBackend("{\"\":\"o3\",\"/database\":\"s2:d1\",\"/bindings\":\"o2\",\"/bindings/d1\":\"t\",\"/bindings/mysql\":\"t\",\"/saved\":\"s5:mysql\"}") === "");
 test(storeBackend("{\"\":\"o3\",\"/database\":\"s16:hyperdrive_mysql\",\"/bindings\":\"o2\",\"/bindings/d1\":\"t\",\"/bindings/mysql\":\"t\",\"/saved\":\"s2:d1\"}") === "");
+test(storeConfigSelection("{\"\":\"o2\",\"/selected_database\":\"s2:d1\",\"/requested_present\":\"f\"}") === true);
+test(storeConfigSelection("{\"\":\"o3\",\"/selected_database\":\"s2:d1\",\"/requested_present\":\"t\",\"/requested_database\":\"s2:d1\"}") === true);
+test(storeConfigSelection("{\"\":\"o4\",\"/selected_database\":\"s2:d1\",\"/requested_present\":\"t\",\"/requested_database\":\"s10:hyperdrive\",\"/requested_dialect\":\"s5:mysql\"}") === false);
+test(storeConfigSelection("{\"\":\"o5\",\"/selected_database\":\"s10:hyperdrive\",\"/selected_dialect\":\"s5:mysql\",\"/requested_present\":\"t\",\"/requested_database\":\"s10:hyperdrive\",\"/requested_dialect\":\"s5:mysql\"}") === true);
+test(storeConfigSelection("{\"\":\"o4\",\"/selected_database\":\"s10:hyperdrive\",\"/selected_dialect\":\"s5:mysql\",\"/requested_present\":\"t\",\"/requested_database\":\"s10:hyperdrive\"}") === false);
+test(storeConfigSelection("{\"\":\"o4\",\"/selected_database\":\"s10:hyperdrive\",\"/selected_dialect\":\"s5:mysql\",\"/requested_present\":\"t\",\"/requested_database\":\"s16:hyperdrive_mysql\"}") === true);
+test(storeConfigSelection("{\"\":\"o3\",\"/selected_database\":\"s2:d1\",\"/requested_present\":\"t\",\"/requested_database\":\"z\"}") === false);
+test(storeConfigSelection("{\"\":\"o1\",\"/selected_database\":\"s2:d1\"}") === false);
+test(storeConfigSelection("{\"\":\"o2\",\"/selected_database\":\"s14:durable_object\",\"/requested_present\":\"f\"}") === false);
 test(storeFault("{\"\":\"o1\",\"/errno\":\"i1062\"}") === "duplicate");
 test(storeFault("{\"\":\"o1\",\"/unique\":\"t\"}") === "duplicate");
 test(storeFault("{\"\":\"o2\",\"/guard\":\"t\",\"/unique\":\"t\"}") === "guard");
@@ -3107,6 +3116,7 @@ function main(op: string, value: string): void {
     if (op === "checkpointEligible") { console.log(checkpointEligible(value)); }
     if (op === "replicaCount") { console.log(replicaCount(value)); }
     if (op === "storeBackend") { console.log(storeBackend(value)); }
+    if (op === "storeConfigSelection") { console.log(storeConfigSelection(value).toString()); }
     if (op === "storeFault") { console.log(storeFault(value)); }
     if (op === "storeRetry") { console.log(storeRetry(value)); }
     if (op === "storeAdmit") { console.log(storeAdmit(value)); }

@@ -151,6 +151,19 @@ export function storeBackend(value: string): string {
     return backend;
 }
 
+/// An object storage edit or probe must keep the selected authoritative database.
+export function storeConfigSelection(value: string): boolean {
+    const m = parsed(value);
+    const selected = configDatabase(text(m, "/selected_database"), text(m, "/selected_dialect"));
+    if ((selected !== "d1" && selected !== "hyperdrive_mysql") || !isFlag(m, "/requested_present")) { return false; }
+    if (!yes(m, "/requested_present")) { return true; }
+    return configDatabase(text(m, "/requested_database"), text(m, "/requested_dialect")) === selected;
+}
+
+export function configDatabase(database: string, dialect: string): string {
+    return database === "hyperdrive" && dialect === "mysql" ? "hyperdrive_mysql" : database;
+}
+
 /// What a failed statement means. A duplicate key, a failed batch guard and a lock that another
 /// writer holds are conflicts. Anything else means the database cannot be used right now.
 export function storeFault(value: string): string {

@@ -59,6 +59,8 @@ for (const [backend, skip] of backends) test("files and telemetry remain private
   assert.equal((await database("/api/storage/test", { method: "POST", body: {} })).status, 200)
   assert.equal((await database("/api/storage/config", { method: "PUT", body: { ...config, prefix: "fixture" } })).status, 200)
   assert.equal((await database("/api/storage/config", { method: "PUT", body: { ...config, database: "durable_object" } })).status, 409)
+  const other = backend === "mysql" ? { database: "d1" } : { database: "hyperdrive", dialect: "mysql" }
+  assert.equal((await database("/api/storage/test", { method: "POST", body: { config: { ...config, ...other } } })).status, 409)
   assert.equal((await database("/api/storage/config", { method: "PUT", body: config })).status, 200)
   const fixtureImage = Buffer.alloc(5 * 1024 * 1024, 241)
   Buffer.from("89504e470d0a1a0a", "hex").copy(fixtureImage)
