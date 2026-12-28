@@ -83,6 +83,48 @@ for (const [backend, skip] of backends) test("the fleet logic on request-scoped 
     assert.equal((await node("n1")).retry_at, 9)
   })
 
+  await t.test("a whole request loads, changes and commits, and runs again when it loses a race", async () => {
+    const request = input => ok("request", input)
+    assert.deepEqual(await request({ sections: ["doc:nodes"], calls: [["saveFileNodes", { n1: { retry_at: 11 } }]] }), { results: [null], tries: 1 })
+    assert.equal((await node("n1")).retry_at, 11)
+    // Another request changes the same node first. This one loads again and sees that change.
+    const other = { sections: ["doc:nodes"], set: [[["nodes", "n1", "raced"], true]] }
+    assert.equal((await request({ sections: ["doc:nodes"], calls: [["saveFileNodes", { n1: { retry_at: 12 } }]], between: other })).tries, 2)
+    const after = await node("n1")
+    assert.deepEqual([after.retry_at, after.raced], [12, true])
+    // Work that fails commits nothing.
+    const failed = await call("request", { sections: ["doc:nodes"], set: [[["nodes", "n1", "retry_at"], 13]], calls: [["projects"]] })
+    assert.deepEqual([failed.error, failed.section], ["not_loaded", "doc:projects"])
+    assert.equal((await node("n1")).retry_at, 12)
+  })
+
+  await t.test("a request encrypts file server secrets as the fleet logic does", async () => {
+    const stored = async node => JSON.parse((await rows("SELECT value FROM core_secrets WHERE original_key=?", ["file_secret:" + node]))[0].value)
+    const local = async () => (await rows("SELECT value FROM core_secrets WHERE original_key=?", ["local_key"]))[0]?.value
+    const read = async env => (await ok("request", { sections: ["doc:nodes", "doc:file_secrets"], calls: [["fileAccess"]], env })).results[0].secrets
+    // Start as an installation that has encrypted nothing yet.
+    await ok("run", ["DELETE FROM core_secrets WHERE kind=? OR original_key=?", ["file_secret", "local_key"]])
+    // Without a connector key Core makes its own, once, and keeps it.
+    assert.equal(await local(), undefined)
+    await ok("request", { sections: ["doc:file_secrets"], set: [[["file_secrets", "n7"], "first-token"]] })
+    const key = await local()
+    assert.match(JSON.parse(key), /^[0-9a-f-]{72}$/)
+    assert.deepEqual(Object.keys(await stored("n7")).sort(), ["data", "iv", "local"])
+    assert.equal((await stored("n7")).local, true)
+    const first = await stored("n7")
+    assert.ok(!JSON.stringify(first).includes("first-token"))
+    await ok("request", { sections: ["doc:file_secrets"], set: [[["file_secrets", "n8"], "second-token"]] })
+    assert.equal(await local(), key)
+    assert.deepEqual(await read(), { n7: "first-token", n8: "second-token" })
+    // With a connector key new secrets are encrypted under it, and the earlier ones are still read.
+    const env = { BLASTO_CONNECTOR_KEY: "connector-key-for-tests" }
+    await ok("request", { sections: ["doc:file_secrets"], set: [[["file_secrets", "n9"], "third-token"]], env })
+    assert.equal((await stored("n9")).local, false)
+    assert.deepEqual(await read(env), { n7: "first-token", n8: "second-token", n9: "third-token" })
+    // An unchanged secret is not encrypted again.
+    assert.deepEqual(await stored("n7"), first)
+  })
+
   await t.test("changes made together that fail leave nothing behind", async () => {
     const undone = await ok("unitAtomic", { sections: ["doc:paused", "cred:preferred_language"], put: { preferred_language: "en" }, set: [[["paused"], true]] })
     assert.deepEqual(undone, { threw: true, doc: { paused: false }, credentials: { preferred_language: "es" }, statements: 0 })

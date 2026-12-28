@@ -449,6 +449,12 @@ export class Fleet {
     this.aiKeys = new AIKeys(env)
   }
 
+  /** The fleet logic on state that is not the Durable Object's SQLite, such as one request's state from the database. */
+  static on(env: Env, state: FleetState) {
+    // Only what goes with the Durable Object reads the two that are left out here.
+    return new Fleet(undefined as never, env, undefined as never, state)
+  }
+
   private cached: Connections["accounts"] = []
   private refreshing = new Map<string, Promise<void>>()
 

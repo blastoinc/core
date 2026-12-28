@@ -10,6 +10,8 @@ import {
 import { NotLoaded, Unit, type Tools } from "./unit"
 import { Fleet } from "../fleet"
 import { unitState } from "../fleet_state"
+import type { Env } from "../index"
+import { withFleet } from "./request"
 
 type Row = Record<string, SqlValue>
 // A statement as the tests write it: plain SQL, or one of the portable builders.
@@ -39,7 +41,40 @@ const revive = (value: any) => value && typeof value === "object" && Array.isArr
 const plain = async (value: any) => value instanceof Response ? { status: value.status, body: await value.json() }
   : value instanceof Map ? { $map: [...value] } : value ?? null
 
-const operations: Record<string, (store: Store, input: any) => Promise<unknown>> = {
+// Call methods of the fleet logic by name. A call that throws is answered with its message.
+async function called(fleet: any, calls: [string, ...unknown[]][]) {
+  const results = []
+  for (const [method, ...args] of calls) {
+    try {
+      results.push(await plain(await fleet[method](...args.map(revive))))
+    } catch (error) {
+      if (error instanceof NotLoaded) throw error
+      results.push({ threw: String((error as Error)?.message ?? error) })
+    }
+  }
+  return results
+}
+
+const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => Promise<unknown>> = {
+  // A whole request as the service runs it: its own store, state, encryption and retries. `set` writes
+  // paths of the fleet document. `between` is another request that commits during the first try.
+  async request(_, { sections, calls = [], set = [], between, env: extra = {} }, env) {
+    const all = { ...env, ...extra } as Env
+    let tries = 0
+    const results = await withFleet(all, sections, async (fleet, unit) => {
+      if (++tries === 1 && between) await operations.request(_, between, env)
+      const doc = unit.guarded(JSON.parse(unit.doc))
+      for (const [path, value] of set as [string[], unknown][]) {
+        let at: any = doc
+        for (const key of path.slice(0, -1)) at = at[key] ??= {}
+        at[path[path.length - 1]] = value
+      }
+      if (set.length) unit.doc = JSON.stringify(doc)
+      return called(fleet, calls)
+    })
+    return { results, tries }
+  },
+
   // Changes made together that then fail: none of them may be left in the unit.
   async unitAtomic(store, { sections, put = {}, set = [] }) {
     const unit = await Unit.open(store, sections, tools())
@@ -66,16 +101,7 @@ const operations: Record<string, (store: Store, input: any) => Promise<unknown>>
   // that throws is answered with its message, and the request still commits what the others changed.
   async fleet(store, { sections, initial, env = {}, calls, between }) {
     const unit = await Unit.open(store, sections, tools({ initial }))
-    const fleet: any = new Fleet(undefined as never, env, undefined as never, unitState(unit))
-    const results = []
-    for (const [method, ...args] of calls) {
-      try {
-        results.push(await plain(await fleet[method](...args.map(revive))))
-      } catch (error) {
-        if (error instanceof NotLoaded) throw error
-        results.push({ threw: String((error as Error)?.message ?? error) })
-      }
-    }
+    const results = await called(Fleet.on(env, unitState(unit)), calls)
     if (between) await operations.fleet(store, between)
     return { results, statements: await unit.commit() }
   },
@@ -239,7 +265,7 @@ export default {
     let store: Store | undefined
     try {
       store = await openStore(env)
-      return Response.json({ result: await operations[op](store, input) ?? null })
+      return Response.json({ result: await operations[op](store, input, env) ?? null })
     } catch (error) {
       if (error instanceof Conflict || error instanceof StorageUnavailable) {
         const response = storageFailure(error)
