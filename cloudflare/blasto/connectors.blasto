@@ -227,13 +227,6 @@ export function taskGithub(value: string): boolean {
     return text(m, "/repo") !== "" && !yes(m, "/bot") && !yes(m, "/requested") && !yes(m, "/saved");
 }
 
-/// Whether to renew a sign-in now: it has a refresh token and expires within a minute.
-export function grantDue(value: string): boolean {
-    const m = parsed(value);
-    return yes(m, "/refresh_token") && isNumber(m, "/expires_at") && isNumber(m, "/now") &&
-        amount(m, "/expires_at", 0.0) <= amount(m, "/now", 0.0) + 60.0;
-}
-
 /// Projects that may use an account: "*" on its own, or project IDs.
 export function connectionProjects(value: string): boolean {
     const m = parsed(value);

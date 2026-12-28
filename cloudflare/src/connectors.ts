@@ -591,7 +591,6 @@ export class Hub {
   async github(current: string, origin?: string): Promise<Account[]> {
     const hub = new Hub(this.fleet, this.env, current)
     const rows = () => Object.values<Account>(hub.db.accounts).filter((a) => a.provider === "github")
-    const due = () => rows().filter((a) => a.auth_mode === "oauth" && grantDue(a.credentials))
     try {
       await hub.load()
     } catch (e) {
@@ -599,6 +598,7 @@ export class Hub {
       return []  // A missing or changed connector key must not hide the accounts in Connections.
     }
     const client = origin && oauthClient(this.env, origin, "github", this.fleet.githubApp())
+    const due = () => rows().filter((a) => grantDue(a.auth_mode, a.credentials, client))
     if (client && due().length) {
       const task = this.queue.then(async () => {
         // An earlier request may have renewed the sign-in. A refresh token can work only once.
@@ -625,7 +625,7 @@ export class Hub {
     await this.load().catch(e => { if (isBlastoRuntimeError(e)) throw e })
     const client = oauthClient(this.env, origin, "github", this.fleet.githubApp())
     const due = Object.values<Account>(this.db.accounts ?? {})
-      .filter(a => a.provider === "github" && a.auth_mode === "oauth" && grantDue(a.credentials))
+      .filter(a => a.provider === "github" && grantDue(a.auth_mode, a.credentials, client))
     if (!client || !due.length) return
     return { refresh: async (failed: (status: number) => void) => {
       const renewed: { id: string, before: unknown, credentials: Data }[] = []

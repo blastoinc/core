@@ -28,7 +28,7 @@ import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute } from "./mail.blasto";
-import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, taskGithub, grantDue, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, callbackCompany, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
+import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, callbackCompany, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
 import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
 import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
@@ -1705,12 +1705,6 @@ test(taskGithub("{\"\":\"o4\",\"/repo\":\"s0:\",\"/bot\":\"f\",\"/requested\":\"
 test(taskGithub("{\"\":\"o4\",\"/repo\":\"s8:team/app\",\"/bot\":\"t\",\"/requested\":\"f\",\"/saved\":\"f\"}") === false);
 test(taskGithub("{\"\":\"o4\",\"/repo\":\"s8:team/app\",\"/bot\":\"f\",\"/requested\":\"t\",\"/saved\":\"f\"}") === false);
 test(taskGithub("{\"\":\"o4\",\"/repo\":\"s8:team/app\",\"/bot\":\"f\",\"/requested\":\"f\",\"/saved\":\"t\"}") === false);
-test(grantDue("{\"\":\"o3\",\"/refresh_token\":\"t\",\"/expires_at\":\"i1000\",\"/now\":\"n1000.5\"}") === true);
-test(grantDue("{\"\":\"o3\",\"/refresh_token\":\"t\",\"/expires_at\":\"n1060.5\",\"/now\":\"n1000.5\"}") === true);
-test(grantDue("{\"\":\"o3\",\"/refresh_token\":\"t\",\"/expires_at\":\"i1061\",\"/now\":\"n1000.5\"}") === false);
-test(grantDue("{\"\":\"o3\",\"/refresh_token\":\"f\",\"/expires_at\":\"i1\",\"/now\":\"i1000\"}") === false);
-test(grantDue("{\"\":\"o2\",\"/refresh_token\":\"t\",\"/now\":\"i1000\"}") === false);
-test(grantDue("{\"\":\"o3\",\"/refresh_token\":\"t\",\"/expires_at\":\"z\",\"/now\":\"i1000\"}") === false);
 test(connectionProjects("{\"\":\"o2\",\"/projects\":\"a1\",\"/projects/0\":\"s1:a\",\"/single\":\"t\"}") === true);
 test(connectionProjects("{\"\":\"o2\",\"/projects\":\"a1\",\"/projects/0\":\"i5\",\"/single\":\"t\"}") === false);
 test(connectionProjects("{\"\":\"o2\",\"/projects\":\"a2\",\"/projects/0\":\"s1:a\",\"/projects/1\":\"s1:a\",\"/single\":\"f\"}") === true);
@@ -2737,7 +2731,6 @@ function main(op: string, value: string): void {
     if (op === "githubLink") { console.log(githubLink(value)); }
     if (op === "githubAccount") { console.log(githubAccount(value)); }
     if (op === "taskGithub") { console.log(taskGithub(value)); }
-    if (op === "grantDue") { console.log(grantDue(value)); }
     if (op === "connectionProjects") { console.log(connectionProjects(value)); }
     if (op === "connectionLabel") { console.log(connectionLabel(value)); }
     if (op === "connectionName") { console.log(connectionName(value)); }
