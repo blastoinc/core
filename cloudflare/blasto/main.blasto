@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease, outboxQueue, outboxQueueLane, outboxQueueId, outboxQueueDelay } from "./storage.blasto";
+import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease, outboxBatch, outboxQueue, outboxQueueLane, outboxQueueId, outboxQueueDelay } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -898,6 +898,8 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s18:/api/nodes
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i0\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i4\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i5\",\"/due\":\"t\",\"/leased\":\"f\"}") === "dead");
+test(outboxTake("{\"\":\"o4\",\"/status\":\"s6:leased\",\"/attempts\":\"i4\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
+test(outboxTake("{\"\":\"o4\",\"/status\":\"s6:leased\",\"/attempts\":\"i5\",\"/due\":\"t\",\"/leased\":\"t\"}") === "wait");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i9\",\"/due\":\"t\",\"/leased\":\"f\"}") === "dead");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i0\",\"/due\":\"f\",\"/leased\":\"f\"}") === "wait");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i0\",\"/due\":\"t\",\"/leased\":\"t\"}") === "wait");
@@ -925,6 +927,7 @@ test(outboxLease("") === "");
 test(outboxLease("Email") === "");
 test(outboxLease("telemetry") === "");
 test(outboxQueue("blasto-core-jobs") === "jobs");
+test(outboxBatch() === 20);
 test(outboxQueue("blasto-core-telemetry") === "telemetry");
 test(outboxQueue("blasto-core-jobs-dlq") === "");
 test(outboxQueueLane("telemetry") === "telemetry");
@@ -2574,6 +2577,7 @@ function main(op: string, value: string): void {
     if (op === "outboxWait") { console.log(outboxWait(value)); }
     if (op === "outboxLease") { console.log(outboxLease(value)); }
     if (op === "outboxQueue") { console.log(outboxQueue(value)); }
+    if (op === "outboxBatch") { console.log(outboxBatch()); }
     if (op === "outboxQueueLane") { console.log(outboxQueueLane(value)); }
     if (op === "outboxQueueId") { console.log(outboxQueueId(value)); }
     if (op === "outboxQueueDelay") { console.log(outboxQueueDelay(value)); }

@@ -1,6 +1,6 @@
 // What Core does by the clock once the database holds its data. Until then the Durable Object's alarm does it.
 import type { Env } from "./index"
-import { drain } from "./db/outbox"
+import { publishDueOutbox } from "./db/outbox_queue"
 import { withFleet } from "./db/request"
 import { serves } from "./db/serve"
 import { openStore, StorageUnavailable } from "./db/store"
@@ -26,5 +26,5 @@ export async function scheduled(_: ScheduledController, env: Env) {
     await store.close()
   }
   // Last, since it waits on other services: the email and token renewals that are due.
-  await drain(env)
+  await publishDueOutbox(env)
 }

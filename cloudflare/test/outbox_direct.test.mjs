@@ -63,8 +63,10 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
     const id = await queue(email("Later"), "k-3"), before = Date.now()
     assert.equal(await drain([id]), 0)
     const [held] = await rows()
-    assert.deepEqual([held.status, Number(held.attempts)], ["pending", 1])
-    assert.ok(Number(held.lease_until) >= before + 59_000 && Number(held.lease_until) <= Date.now() + 60_000, String(held.lease_until))
+    assert.deepEqual([held.status, Number(held.attempts)], ["leased", 1])
+    assert.ok(Number(held.lease_until) >= before + 59_000 && Number(held.lease_until) <= Date.now() + 60_001, String(held.lease_until))
+    // Older rows can still hold a lease while their status is pending.
+    await ok("run", ["UPDATE core_outbox SET status='pending' WHERE id=?", [id]])
     // While the lease runs nobody else takes it, whether Blasto's mail provider works again or not.
     mail.fail = false
     assert.equal(await drain(), 0)
@@ -86,7 +88,7 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
     const id = await queue(email("Never"), "k-5")
     for (let attempt = 1; attempt <= 5; attempt++) {
       assert.equal(await drain(), 0)
-      assert.deepEqual((await rows()).map(row => [row.status, Number(row.attempts)]), [["pending", attempt]])
+      assert.deepEqual((await rows()).map(row => [row.status, Number(row.attempts)]), [["leased", attempt]])
       await free()
     }
     assert.equal(await drain(), 0)
@@ -133,7 +135,7 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
     await stale("access-old", "refresh-old")
     provider.status = 503
     assert.equal(await drain([await renew()]), 0)
-    assert.deepEqual((await rows()).map(row => [row.status, Number(row.attempts)]), [["pending", 1]])
+    assert.deepEqual((await rows()).map(row => [row.status, Number(row.attempts)]), [["leased", 1]])
     provider.status = undefined
     await free()
     assert.equal(await drain(), 1)

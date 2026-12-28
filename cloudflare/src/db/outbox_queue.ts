@@ -1,6 +1,6 @@
 import { decide, holds } from "../blasto-policy"
 import type { Env } from "../index"
-import { drain } from "./outbox"
+import { drain, dueOutbox } from "./outbox"
 import { serves } from "./serve"
 import { marks, openStore } from "./store"
 
@@ -22,13 +22,23 @@ export async function publishOutbox(env: Env, ids: string[], topic: "jobs" | "te
   const queue = topic === "telemetry" ? env.CORE_TELEMETRY : env.CORE_JOBS
   if (queue) {
     try {
-      await queue.sendBatch(ids.map(id => ({ body: { id } })))
+      for (let from = 0; from < ids.length; from += 100)
+        await queue.sendBatch(ids.slice(from, from + 100).map(id => ({ body: { id } })))
       return
     } catch {
       console.error("outbox queue could not publish")
     }
   }
   await drain(env, ids)
+}
+
+export async function publishDueOutbox(env: Env) {
+  const rows = await dueOutbox(env), jobs: string[] = [], telemetry: string[] = []
+  for (const row of rows) {
+    const ids = decide("outboxQueueLane", String(row.topic)) === "telemetry" ? telemetry : jobs
+    ids.push(String(row.id))
+  }
+  await Promise.all([publishOutbox(env, jobs), publishOutbox(env, telemetry, "telemetry")])
 }
 
 export async function consumeOutbox(batch: MessageBatch<unknown>, env: Env) {

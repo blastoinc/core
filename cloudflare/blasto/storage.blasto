@@ -252,6 +252,8 @@ export function outboxQueueLane(topic: string): string {
     return topic === "telemetry" ? "telemetry" : "jobs";
 }
 
+export function outboxBatch(): i64 { return 20; }
+
 export function outboxQueueId(value: string): boolean {
     const parts: string[] = value.slice(0, 37).split("-");
     const widths: i64[] = [8, 4, 4, 4, 12];
@@ -278,7 +280,7 @@ export function outboxQueueDelay(value: string): i64 {
 /// with missing facts, "skip".
 export function outboxTake(value: string): string {
     const m = parsed(value);
-    if (text(m, "/status") !== "pending" || !isWhole(m, "/attempts") || !isFlag(m, "/due") || !isFlag(m, "/leased")) { return "skip"; }
+    if (!["pending", "leased"].includes(text(m, "/status")) || !isWhole(m, "/attempts") || !isFlag(m, "/due") || !isFlag(m, "/leased")) { return "skip"; }
     const attempts = whole(m, "/attempts", 0 - 1);
     if (attempts < 0) { return "skip"; }
     if (!yes(m, "/due") || yes(m, "/leased")) { return "wait"; }
