@@ -73,8 +73,8 @@ export async function withFleet<T>(env: Env, sections: string[], work: (fleet: F
 
 /** withFleet on a store the caller holds open, for work of a named kind. */
 export async function workOn<T>(store: Store, env: Env, kind: string, work: (fleet: Fleet, unit: Unit) => T | Promise<T>,
-    locks: string[] = [], loadConnections = true): Promise<T> {
-  const names = new Set([...(loadConnections ? ACCOUNTS : []), ...seen.get(kind) ?? []])
+    locks: string[] = [], loadConnections = true, sections: string[] = []): Promise<T> {
+  const names = new Set([...sections, ...(loadConnections ? ACCOUNTS : []), ...seen.get(kind) ?? []])
   const tools = serviceTools(env, store)
   if (locks.length) {
     tools.locks = [...new Set(locks)].sort()
