@@ -103,7 +103,9 @@ export async function fixtureSql(t, backend, mf, name) {
     return async (text, params = []) => (await connection.query(text, params))[0]
   }
   const db = await mf.getD1Database("DB", name)
-  for (const statement of schema("d1")) await db.prepare(statement).run()
+  const migrations = schema("d1")
+  for (let start = 0; start < migrations.length; start += 24)
+    await db.batch(migrations.slice(start, start + 24).map(statement => db.prepare(statement)))
   return async (text, params = []) => (await db.prepare(text).bind(...params).all()).results
 }
 

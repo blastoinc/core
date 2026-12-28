@@ -43,9 +43,12 @@ for (const [backend, skip] of backends) test("files and telemetry remain private
   progress("creating database and Worker")
   const { raw, request, sql, run, object, database, late, getObject } = await pair(t, backend,
     { ttl: "120", telemetryStream: true, httpDispatch: true })
-  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
   const telemetryOwners = ["file-peer", "owner"]
-  await sql("DELETE FROM core_telemetry WHERE owner_user_id IN (?,?)", telemetryOwners)
+  if (backend === "mysql") {
+    for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+    await sql("DELETE FROM core_telemetry WHERE owner_user_id IN (?,?)", telemetryOwners)
+  }
+  progress("seeding original file and telemetry records")
   const telemetry = "/api/intake/telemetry"
   const error = { message: "Failed for private@example.test", exception_class: "FixtureError", status_code: 500 }
   const upload = { method: "POST", body: { events: [error] } }
