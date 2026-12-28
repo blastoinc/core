@@ -6,6 +6,7 @@ import { ask, decide } from "../blasto-policy"
 import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown } from "./legacy"
 import { readFrozenLegacySnapshot } from "./reverse"
 import { openReverseImport, planFrozenReverse, type ReverseReceipt } from "./reverse_plan"
+import { acquireDirectActivity, freezeDirect, withDirectActivity } from "./reverse_freeze"
 import {
   insertIfAbsent, lockGuard, openStore, retrying, revise, storageFailure, upsert,
   Conflict, StorageUnavailable, type SqlValue, type Statement, type Store, type StoreEnv,
@@ -63,7 +64,44 @@ async function called(fleet: any, calls: [string, ...unknown[]][], swallow = fal
   return results
 }
 
-const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => Promise<unknown>> = {
+const operations: Record<string, (store: Store, input: any, env?: StoreEnv, ctx?: ExecutionContext) => Promise<unknown>> = {
+  reverseFreeze: (store, { expected, id, now }) => freezeDirect(store, expected, id, now),
+  async reverseRacingActivity(store, { expected, id }) {
+    let first = true
+    const racing: Store = { ...store, async query(sql, params) {
+      const rows = await store.query(sql, params)
+      if (first) {
+        first = false
+        await freezeDirect(store, expected, id)
+      }
+      return rows
+    } }
+    return acquireDirectActivity(racing, "request", expected)
+  },
+  async reverseRacingFreeze(store, { expected, id }) {
+    let first = true
+    const racing: Store = { ...store, async query(sql, params) {
+      const rows = await store.query(sql, params)
+      if (first) {
+        first = false
+        // A forward verifier can replace its receipt with a row at the same starting revision.
+        await store.run("UPDATE core_meta SET v=? WHERE k='moved'", [JSON.stringify({ ...expected, state: "verified",
+          frozen_at: expected.frozen_at + 1 })])
+      }
+      return rows
+    } }
+    return freezeDirect(racing, expected, id)
+  },
+  reverseActivity: (_, { kind, expected, foreground, background, nested, uncertain }, env, ctx) =>
+    withDirectActivity(() => openStore(env!), kind, ctx!, async (tracked, unknown) => {
+      const gate = async (step: string) => { await (await fetch("https://reverse-fixture.test/" + step)).text() }
+      if (foreground) await gate(foreground)
+      if (background) tracked.waitUntil(gate(background).then(() => {
+        if (nested) tracked.waitUntil(gate(nested))
+      }))
+      if (uncertain) unknown()
+      return { admitted: true }
+    }, expected),
   // Methods of the fleet logic called one after another on the request's store, each its own piece of work.
   // Calls in one inner list are started together. A call that fails is answered with its message.
   async calls(store, { groups }, env) {
@@ -398,12 +436,12 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
 }
 
 export default {
-  async fetch(request: Request, env: StoreEnv): Promise<Response> {
+  async fetch(request: Request, env: StoreEnv, ctx: ExecutionContext): Promise<Response> {
     const { op, input } = await request.json<{ op: string; input: unknown }>()
     let store: Store | undefined
     try {
       store = await openStore(env)
-      return Response.json({ result: await operations[op](store, input, env) ?? null })
+      return Response.json({ result: await operations[op](store, input, env, ctx) ?? null })
     } catch (error) {
       if (error instanceof Conflict || error instanceof StorageUnavailable) {
         const response = storageFailure(error)
