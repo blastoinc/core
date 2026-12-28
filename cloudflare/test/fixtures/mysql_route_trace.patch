@@ -1,0 +1,133 @@
+diff --git a/cloudflare/src/connectors.ts b/cloudflare/src/connectors.ts
+index 67403ea..8ff2306 100644
+--- a/cloudflare/src/connectors.ts
++++ b/cloudflare/src/connectors.ts
+@@ -0,0 +1 @@
++import { probe } from "./db/mysql_fixture_probe"
+@@ -645,0 +647 @@ export class Hub {
++    probe("hub-github-start")
+@@ -671,0 +674 @@ export class Hub {
++    probe("hub-github-end")
+diff --git a/cloudflare/src/db/direct.ts b/cloudflare/src/db/direct.ts
+index 5664a9f..cc29d9a 100644
+--- a/cloudflare/src/db/direct.ts
++++ b/cloudflare/src/db/direct.ts
+@@ -0,0 +1 @@
++import { probe } from "./mysql_fixture_probe"
+@@ -329,0 +331 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
++        probe("service-start")
+@@ -336,0 +339 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
++      probe("service-end")
+@@ -388,0 +392 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
++  probe("database-dispatch")
+diff --git a/cloudflare/src/db/mysql.ts b/cloudflare/src/db/mysql.ts
+index fae5440..7ec43a2 100644
+--- a/cloudflare/src/db/mysql.ts
++++ b/cloudflare/src/db/mysql.ts
+@@ -0,0 +1 @@
++import { probe } from "./mysql_fixture_probe"
+@@ -32 +33,4 @@ export function mysqlStore(binding: MySQLBinding): Store {
+-      return await createConnection({ host, port, user, password, database, disableEval: true }) as unknown as Connection
++      probe("mysql-connect-start")
++      const client = await createConnection({ host, port, user, password, database, disableEval: true }) as unknown as Connection
++      probe("mysql-connect-end")
++      return client
+@@ -40,0 +45,2 @@ export function mysqlStore(binding: MySQLBinding): Store {
++    const operation = sql.split(" ")[0]
++    probe("mysql-" + operation + "-start")
+@@ -42 +48,3 @@ export function mysqlStore(binding: MySQLBinding): Store {
+-      return result((await client.query(sql, params))[0])
++      const answer = await client.query(sql, params)
++      probe("mysql-" + operation + "-end")
++      return result(answer[0])
+@@ -104,0 +113 @@ export function mysqlStore(binding: MySQLBinding): Store {
++      probe("mysql-close-start")
+@@ -105,0 +115 @@ export function mysqlStore(binding: MySQLBinding): Store {
++      probe("mysql-close-end")
+diff --git a/cloudflare/src/db/mysql_fixture_probe.ts b/cloudflare/src/db/mysql_fixture_probe.ts
+new file mode 100644
+index 0000000..68e691e
+--- /dev/null
++++ b/cloudflare/src/db/mysql_fixture_probe.ts
+@@ -0,0 +1,5 @@
++// Checkpoints used only in the isolated hosted MySQL diagnostic.
++export function probe(stage: string) {
++  const hooks = globalThis as typeof globalThis & { coreFixtureProbe?: (stage: string) => void }
++  hooks.coreFixtureProbe?.(stage)
++}
+diff --git a/cloudflare/src/db/request.ts b/cloudflare/src/db/request.ts
+index b784e43..26f047a 100644
+--- a/cloudflare/src/db/request.ts
++++ b/cloudflare/src/db/request.ts
+@@ -0,0 +1 @@
++import { probe } from "./mysql_fixture_probe"
+@@ -94,0 +96 @@ function onStore<T>(store: Store, env: Env, tools: Tools, names: Set<string>, wo
++      probe("unit-load-start")
+@@ -95,0 +98 @@ function onStore<T>(store: Store, env: Env, tools: Tools, names: Set<string>, wo
++      probe("unit-load-end")
+@@ -100,0 +104 @@ function onStore<T>(store: Store, env: Env, tools: Tools, names: Set<string>, wo
++        probe("saved-connections-start")
+@@ -101,0 +106 @@ function onStore<T>(store: Store, env: Env, tools: Tools, names: Set<string>, wo
++        probe("saved-connections-end")
+@@ -109,0 +115 @@ function onStore<T>(store: Store, env: Env, tools: Tools, names: Set<string>, wo
++        probe("commit-start")
+@@ -110,0 +117 @@ function onStore<T>(store: Store, env: Env, tools: Tools, names: Set<string>, wo
++        probe("commit-end")
+diff --git a/cloudflare/src/db/serve.ts b/cloudflare/src/db/serve.ts
+index 9b77107..ef8abfc 100644
+--- a/cloudflare/src/db/serve.ts
++++ b/cloudflare/src/db/serve.ts
+@@ -0,0 +1 @@
++import { probe } from "./mysql_fixture_probe"
+@@ -37,0 +39 @@ export async function serves(env: Env): Promise<"object" | "database"> {
++    probe("verified-mark-start")
+@@ -38,0 +41 @@ export async function serves(env: Env): Promise<"object" | "database"> {
++    probe("verified-mark-end")
+@@ -46,0 +50 @@ export async function serves(env: Env): Promise<"object" | "database"> {
++    probe("legacy-confirm-start")
+@@ -47,0 +52 @@ export async function serves(env: Env): Promise<"object" | "database"> {
++    probe("legacy-confirm-end")
+diff --git a/cloudflare/src/index.ts b/cloudflare/src/index.ts
+index e2c517c..f284a5b 100644
+--- a/cloudflare/src/index.ts
++++ b/cloudflare/src/index.ts
+@@ -0,0 +1 @@
++import { probe } from "./db/mysql_fixture_probe"
+@@ -114,0 +116 @@ const worker = {
++    probe("serve-start")
+@@ -118,0 +121 @@ const worker = {
++    probe("serve-end")
+diff --git a/cloudflare/src/licensing.ts b/cloudflare/src/licensing.ts
+index afc2883..c0fa442 100644
+--- a/cloudflare/src/licensing.ts
++++ b/cloudflare/src/licensing.ts
+@@ -0,0 +1 @@
++import { probe } from "./db/mysql_fixture_probe"
+@@ -155,0 +157 @@ export class Licensing {
++    probe("license-start")
+@@ -156,0 +159 @@ export class Licensing {
++    probe("license-end")
+diff --git a/cloudflare/test/fixtures/service.mjs b/cloudflare/test/fixtures/service.mjs
+index 8c34265..daf4ec9 100644
+--- a/cloudflare/test/fixtures/service.mjs
++++ b/cloudflare/test/fixtures/service.mjs
+@@ -48,0 +49 @@ const workerEntry = (mysql, host) => `
++  import { AsyncLocalStorage } from "node:async_hooks"
+@@ -49,0 +51,5 @@ const workerEntry = (mysql, host) => `
++  const diagnosticContext = new AsyncLocalStorage()
++  globalThis.coreFixtureProbe = stage => {
++    const trace = diagnosticContext.getStore()
++    if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " " + stage)
++  }
+@@ -67 +73 @@ const workerEntry = (mysql, host) => `
+-      const response = await worker.fetch(request, named(env), ctx)
++      const response = await diagnosticContext.run(trace, () => worker.fetch(request, named(env), ctx))
+@@ -136 +142,5 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
+-    if (event) traces.get(Number(event[1]))?.push(event[2])
++    if (event) {
++      const stages = traces.get(Number(event[1]))
++      if (stages?.length === 80) stages.shift()
++      stages?.push(event[2])
++    }
+@@ -205,0 +216 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
++          if (process.env.CORE_MYSQL_TRACE_ALL === "1" && label === "GET /api/connections") console.log(stages?.join(" -> "))
