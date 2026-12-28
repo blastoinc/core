@@ -2,6 +2,8 @@
 
 ## Install without technical setup
 
+With **Blasto Cloud**, open the link in your welcome email. Set your password and sign in at the address you chose, such as `acme.core.blasto.dev`. Blasto supplies the address and sets up storage. Count the owner and each active person once across apps. Adding a computer does not use a seat. [Read about managed workspaces](managed-cloud.md).
+
 Use the [Blasto stack installer](https://github.com/blastoinc/stack-installer) to install Blasto. It has a graphical and a command-line version and handles the technical setup, including the database. You need at most the domain name you want to use, and you do not paste keys. Keep **Hyperdrive with MySQL**, the recommended database, or choose **D1**. Then create your owner account and continue with [Connect an execution machine](#4-connect-an-execution-machine).
 
 The rest of this guide is for operators and developers who deploy Core by hand.
