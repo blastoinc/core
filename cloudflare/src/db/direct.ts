@@ -5,7 +5,7 @@ import { hash } from "../auth"
 import { Hub } from "../connectors"
 import { CoreService, type Host } from "../core_service"
 import { notifier } from "../email"
-import type { Fleet } from "../fleet"
+import type { Fleet, GitHubPullHooks } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
 import type { VcsRequestEffect } from "../vcs"
@@ -20,7 +20,7 @@ import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure
 import { NotLoaded } from "./unit"
 
 type Refusal = { error?: StorageUnavailable }
-type DeferredRequest = { effects: ReturnType<typeof requestEffects>; licensing?: Licensing }
+type DeferredRequest = { effects: ReturnType<typeof requestEffects>; licensing?: Licensing; admitted?: boolean }
 
 /** What the Durable Object keeps beside its tables and the handler still reads: the license record and the machine it was activated on. */
 function licenseKeys(store: Store, tenant: string, later: (what: string) => never) {
@@ -127,6 +127,19 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       github.refresh = undefined
       for (const [node, partials] of heard ?? []) fleet.hear(node, partials)
       const projects = new Set<string>(), staged = new Map<string, unknown>(), waiting: string[] = []
+      let admission = false, providerPause: unknown
+      const admitProvider = (reserve: () => void) => {
+        if (deferred?.admitted) return
+        reserve()
+        admission = true
+      }
+      const runProvider = async <T>(step: string, fingerprint: string, perform: () => Promise<T>): Promise<T> => {
+        try { return await effects!.run(step, fingerprint, perform) }
+        catch (error) {
+          if (isRequestEffectPause(error)) providerPause = error
+          throw error
+        }
+      }
       // Work for the outbox. Its row is written with what this run changes, and a run that is thrown away queues nothing.
       const afterwards = (effect: Effect, key: string) => {
         const { id, statement } = queued(store.dialect, effect, key)
@@ -161,9 +174,16 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
             () => repositoryCreated(open, scope, create))
         },
       })
-      const hub = connectorSettings || kind === "secrets" || kind === "github-repos" ? new Hub(fleet, env) : undefined
+      const pulls = (user: string): GitHubPullHooks => ({
+        renew: () => effects!.run("github-pull-renew", user, () => renewFirst(env, new URL(request.url).origin, () => user)),
+        async request(connection, target, perform) {
+          const scope = await repoScope(user, connection)
+          return runProvider("github-pull-provider", await hash(JSON.stringify([scope, target])), perform)
+        },
+      })
+      const hub = connectorSettings || ["secrets", "github-repos", "github-pulls"].includes(kind) ? new Hub(fleet, env) : undefined
       const vcsDispatch: VcsRequestEffect = async (scope, providerRequest, perform) =>
-        effects!.run("vcs-provider", await hash(JSON.stringify([scope, providerRequest])), perform)
+        runProvider("vcs-provider", await hash(JSON.stringify([scope, providerRequest])), perform)
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
         ctx: only<DurableObjectState>({
@@ -187,8 +207,10 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
           ...(connectorSettings ? { handle: hub.handle.bind(hub) } : {}),
         }, later, "hub") } : {}),
         ...(kind === "github-repos" ? { githubRepos: repos } : {}),
+        ...(kind === "github-pulls" ? { githubPulls: pulls } : {}),
         ...(kind === "vcs" ? { vcsDispatch } : {}),
         ...(modelCalls ? { modelEffects: modelCalls.on(unit) } : {}),
+        ...(["github-pulls", "vcs"].includes(kind) ? { admitProvider } : {}),
         renewOAuth: (origin: string, user: string) => {
           if (kind === "github-repos") return effects!.run("github-renew", user, () => renewFirst(env, origin, () => user))
           if (kind === "vcs") return effects!.run("vcs-renew", user, () => renewFirst(env, origin, () => user))
@@ -201,8 +223,9 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       try {
         answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }), reader)
       } catch (error) {
-        // The AI admission is an intentional write. Release its provider call only once the Unit commits.
-        if (modelCalls && isRequestEffectPause(error) && !refusal.error) return { pause: error }
+        // A provider admission commits before dispatch. Earlier pauses, such as OAuth renewal, discard the attempt.
+        const admitted = admission && providerPause === error
+        if ((admitted || modelCalls) && isRequestEffectPause(error) && !refusal.error) return { pause: error, admitted }
         throw error
       }
       // The handler turned the refusal into an answer. What it changed before that is not kept.
@@ -216,7 +239,10 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     })
     const attempt = async () => {
       const answer = await run()
-      if (!(answer instanceof Response)) throw answer.pause
+      if (!(answer instanceof Response)) {
+        if (answer.admitted) deferred!.admitted = true
+        throw answer.pause
+      }
       return answer
     }
     const response = await (modelCalls ? modelCalls.respond(attempt) : attempt())
@@ -251,7 +277,7 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   if (down) return storageFailure(down)
   if (kind === "later" || kind === "move") return storageFailure(new StorageUnavailable(request.method + " " + url.pathname + " is not answered from the database yet"))
   try {
-    if (kind === "github-repos" || kind === "vcs") {
+    if (["github-repos", "github-pulls", "vcs"].includes(kind)) {
       const deferred: DeferredRequest = { effects: requestEffects() }
       return await deferred.effects.respond(() => respond(request.clone(), env, exec, kind, deferred))
     }

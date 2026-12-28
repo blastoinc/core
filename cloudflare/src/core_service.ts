@@ -33,7 +33,7 @@ import { clientIp, guard, loginCsp, siteKey } from "./turnstile"
 import type { Env } from "./index"
 import { tenantRoute, validateUserId, userKey } from "./tenants"
 import { BrowserSessions, reply } from "./browser"
-import { Fleet, transition } from "./fleet"
+import { Fleet, transition, type GitHubPullHooks } from "./fleet"
 import { taskTitle } from "./titles"
 import { API, Busy, ComponentUpdates } from "./component_updates"
 import { StackUpdates, stackPath } from "./stack_updates"
@@ -124,8 +124,11 @@ export interface Host {
   /** The storage host can renew after its commit, or use the saved tokens for a settings request. */
   renewOAuth?: (origin: string, user: string) => Promise<void> | void
   githubRepos?: (user: string) => GitHubRepoHooks
+  githubPulls?: (user: string) => GitHubPullHooks
   vcsDispatch?: VcsRequestEffect
   modelEffects?: ModelEffects
+  /** A database provider request keeps its trust admission through the replay of its result. */
+  admitProvider?: (reserve: () => void) => void
 }
 
 /** Core's request handling: sign-in, permissions and every route. It keeps nothing between requests. */
@@ -333,7 +336,9 @@ export class CoreService {
             this.host.fleet.get("browser")?.sessions?.[path.split("/")[4]] : undefined
           const bot = session && (session.owner_user_id ?? "owner") === current ? session.bot_id : undefined
           const prepared = await prepare(bot ? { ...command, bot_id: bot } : command)
-          this.host.fleet.trust(current, source, policy => policy.gate(command, prepared, bot))
+          const reserve = () => this.host.fleet.trust(current, source, policy => policy.gate(command, prepared, bot))
+          if ("admitProvider" in this.host && this.host.admitProvider) this.host.admitProvider(reserve)
+          else reserve()
         }
         if (key) return await this.host.fleet.keySettings(request.method, key[2], body, pid, key[1] === "user" ? current : undefined)
         if (help) {
@@ -500,9 +505,10 @@ export class CoreService {
       if (path.startsWith("/api/github/") || path.startsWith("/auth/github/")) {
         const api = admin && path.startsWith("/api/github/")
         const cache = api && "githubRepos" in this.host ? this.host.githubRepos?.(current) : undefined
-        if (api) await renewOAuth(current)
+        const pulls = api && "githubPulls" in this.host ? this.host.githubPulls?.(current) : undefined
+        if (api && !pulls) await renewOAuth(current)
         const hub = api ? await this.host.hub.github(current, url.origin) : []
-        const res = await this.host.fleet.github(url, request, body, admin, notify, lang, current, hub, cache)
+        const res = await this.host.fleet.github(url, request, body, admin, notify, lang, current, hub, cache, pulls)
         if (res.ok && post && path.startsWith("/api/github/pulls/")) {
           this.host.broadcast(pid)
           const database = this.host.fleet.get("storage")?.database

@@ -943,6 +943,10 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/tasks
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"f\"}") === "job");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/github/repos\",\"/waits\":\"f\"}") === "github-repos");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/github/repos\",\"/waits\":\"f\"}") === "github-repos");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/github/pulls\",\"/waits\":\"f\"}") === "github-pulls");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/github/pulls/link\",\"/waits\":\"f\"}") === "github-pulls");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s23:/api/github/pulls/merge\",\"/waits\":\"f\"}") === "github-pulls");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s29:/api/github/pulls/merge/extra\",\"/waits\":\"f\"}") === "later");
 test(storeGitHubCacheChange("{\"\":\"o2\",\"/method\":\"s5:PATCH\",\"/path\":\"s24:/api/connections/account\"}") === true);
 test(storeGitHubCacheChange("{\"\":\"o2\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/vcs/bindings\"}") === false);
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s16:/api/v1/ai/route\",\"/waits\":\"f\"}") === "ai-app");

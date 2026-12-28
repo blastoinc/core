@@ -225,6 +225,8 @@ export function storeRoute(value: string): string {
     if (!isText(m, "/method") || !isText(m, "/path") || !isFlag(m, "/waits")) { return "later"; }
     const method = text(m, "/method");
     if ((method === "GET" || method === "POST") && text(m, "/path") === "/api/github/repos") { return "github-repos"; }
+    if ((method === "GET" && text(m, "/path") === "/api/github/pulls") ||
+        (method === "POST" && ["/api/github/pulls/link", "/api/github/pulls/merge"].includes(text(m, "/path")))) { return "github-pulls"; }
     if (method === "POST" && text(m, "/path") === "/api/v1/ai/route") { return "ai-app"; }
     if (method === "POST" && ["/api/nodes/ai-chat", "/api/nodes/workers-ai"].includes(text(m, "/path"))) { return "ai-worker"; }
     const parts: string[] = text(m, "/path").slice(0, 1000).split("/");

@@ -136,6 +136,88 @@ for (const [backend, skip] of backends) test("GitHub repository responses reuse 
   assert.equal(listed, 3)
 })
 
+for (const [backend, skip] of backends) test("GitHub pulls preserve job metadata and commit provider admission on " + backend, { skip }, async t => {
+  const repo = "octo/source", pr = `https://github.com/${repo}/pull/42`, path = `/repos/${repo}/pulls`
+  const requests = []
+  let inFlight, merged = false, audit
+  const { object, database, late, run, sql } = await pair(t, backend, { ttl: "120", github: async request => {
+    const endpoint = new URL(request.url)
+    requests.push([request.method, endpoint.pathname])
+    const during = inFlight
+    inFlight = undefined
+    if (during) await during()
+    if (request.method === "PUT" && endpoint.pathname === path + "/42/merge") {
+      const admitted = await audit("github.merge")
+      assert.equal(admitted.length, requests.filter(([method]) => method === "PUT").length)
+      assert.ok(admitted.every(entry => entry.outputs?.committed && entry.outputs.approval_id))
+      assert.deepEqual(await request.json(), { sha: "head" })
+      merged = true
+      return Response.json({ merged: true, sha: "merge-commit" })
+    }
+    if (request.method === "POST" && endpoint.pathname === path) {
+      assert.equal((await audit("vcs.review")).length, 1)
+      return Response.json({ number: 43 })
+    }
+    if (endpoint.pathname === path) return Response.json([{ number: 42, title: "A pull request" }])
+    assert.equal(endpoint.pathname, path + "/42")
+    return Response.json({ number: 42, state: merged ? "closed" : "open", merged, title: "A pull request",
+      head: { sha: "head", ref: "change" }, merge_commit_sha: merged ? "merge-commit" : null })
+  } })
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  audit = async action => (await sql("SELECT data FROM core_audit WHERE user_id='owner' AND kind='trust' ORDER BY id"))
+    .map(row => JSON.parse(row.data)).filter(row => row.action === action && row.decision === "allow")
+  const post = (body, token) => ({ method: "POST", body, token })
+  const api = async (send, path, input, status = 200) => {
+    const answer = await send(path, input)
+    assert.equal(answer.status, status, path)
+    return answer.body
+  }
+  await api(object, "/api/projects/default", { method: "PUT", body: { repos: [repo] } })
+  const connection = await api(object, "/api/connections", post({ provider: "github", token: "pulls-fixture-token" }))
+  const { token } = await api(object, "/api/nodes/tokens", post({}))
+  await api(object, "/api/nodes/register", post({ node_id: "pr-worker", providers: ["codex"] }, token))
+  await api(object, "/api/tasks/submit", post({ id: "linked-job", prompt: "A reviewed task", repo }))
+  const { lease_id } = await api(object, "/api/nodes/pr-worker/claim", post({}, token))
+  await api(object, "/api/nodes/pr-worker/complete", post({ lease_id, status: "review", pr_url: pr }, token))
+  const move = await run("--skip-backup")
+  assert.equal(move.code, 0, move.lines.join("\n"))
+
+  const pulls = "/api/github/pulls", target = { repo, number: 42, task_id: "linked-job" }
+  const job = () => api(late, "/api/jobs/linked-job")
+  const unlink = () => api(late, pulls + "/link", post({ ...target, number: null }))
+  assert.deepEqual(await api(database, `${pulls}?repo=${repo}&account_id=${connection.id}`), [{ number: 42, title: "A pull request" }])
+  await api(database, `${pulls}?repo=octo/forbidden`, undefined, 400)
+  await api(database, `${pulls}?repo=${repo}&account_id=missing`, undefined, 403)
+  assert.deepEqual(await api(database, pulls + "/link", post(target)), { ok: true })
+  const linked = await job()
+  assert.deepEqual([linked.pr, linked.pr_head, linked.branch], [pr, "head", "change"])
+
+  assert.deepEqual(await api(database, pulls + "/merge", post({ ...target, sha: "head" })), { merged: true, sha: "merge-commit" })
+  const completed = await job()
+  assert.deepEqual([completed.status, completed.merge_status, completed.merge_commit, completed.pr_head],
+    ["review", "merged", "merge-commit", "head"])
+  assert.equal((await audit("github.merge")).length, 1)
+
+  const beforeUnlink = requests.length
+  await unlink()
+  assert.equal(requests.length, beforeUnlink)
+  assert.equal((await job()).pr_unlinked, true)
+  await api(database, pulls + "/link", post(target))
+  inFlight = unlink
+  await api(database, pulls + "/link", post(target), 409)
+  const unlinked = await job()
+  assert.deepEqual([unlinked.pr, unlinked.pr_unlinked, unlinked.merge_status], [undefined, true, undefined])
+
+  inFlight = () => api(late, "/api/connections/" + connection.id, { method: "PATCH", body: { token: "pulls-replacement-token" } })
+  await api(database, pulls + "/merge", post({ ...target, sha: "head" }), 409)
+  assert.equal(requests.filter(([method]) => method === "PUT").length, 2)
+  assert.equal((await audit("github.merge")).length, 2)
+  assert.equal((await job()).pr_unlinked, true)
+
+  assert.deepEqual(await api(database, `/api/vcs/prs?repo=${repo}`, post({ title: "VCS pull", head: "change", base: "main" })), { number: 43 })
+  assert.equal((await audit("vcs.review")).length, 1)
+})
+
 for (const [backend, skip] of backends) test("the Worker answers from the database once the move is checked, on " + backend, { skip }, async t => {
   const { object, database, unknown, late, stale, call, run, sql, tick, mark } = await pair(t, backend)
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)

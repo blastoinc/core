@@ -31,7 +31,7 @@ const verdictLimit = (license: Data, usage: { daily: number, burst: number[] }, 
   })
 import { checkpointKey, scopeId } from "./state_sync"
 import * as vcs from "./vcs"
-import { fetchGitHubRepositories, type GitHubRepoHooks, type GitHubRepoPaging } from "./github_repos"
+import { fetchGitHubRepositories, type GitHubRepoConnection, type GitHubRepoHooks, type GitHubRepoPaging } from "./github_repos"
 import { advertisement, matches, registry } from "./toolchains"
 import { WorkspaceManager } from "./workspaces"
 import type { Env } from "./index"
@@ -48,6 +48,12 @@ import { resolveVoice, updateVoice } from "./voice"
 import { ensureReview, updateReviews, type ReviewJob } from "./review"
 
 type Data = Record<string, any>
+type GitHubPullRequest = { project: string; path: string; sha?: string;
+  link?: { task: string; pr?: string; head?: string; unlinked?: boolean } }
+export interface GitHubPullHooks {
+  renew(): Promise<void>
+  request(connection: GitHubRepoConnection, request: GitHubPullRequest, send: () => Promise<Data>): Promise<Data>
+}
 const DEFER_S = 30 // how long a job waits for a better worker to claim it
 function redirect(location: string, header: string) {
   return new Response(null, { status: 302, headers: {
@@ -949,12 +955,13 @@ export class Fleet {
     const account = vault.vcs(pid, target.provider, d.account_id)
     if (!account) return fail(403)
     const token = account.env[target.provider.toUpperCase() + "_TOKEN"]
+    if (effect && method === "POST") this.state.hold?.(pid)
     return json(vault.redact(await vcs.execute(target.provider, target.repo, token, method, path, d, this.env.ORIGIN_API_URL,
       effect && ((request, send) => effect({ user: current, project: pid, account: account.id }, request, send)))))
   }
 
   async github(url: URL, request: Request, d: Data, admin: boolean, notify?: Notify, lang: Language = "en", current = "owner",
-      hub: Data[] = [], repoHooks?: GitHubRepoHooks) {
+      hub: Data[] = [], repoHooks?: GitHubRepoHooks, pullHooks?: GitHubPullHooks) {
     const fail = reject(lang)
     const owner: Owner | null = this.get("owner")
     const method = request.method
@@ -1044,6 +1051,8 @@ export class Fleet {
     const { s } = this.read()
     const p = s.projects[pid]
     valid(safe(pid) && p)
+    const link = action === "pulls/link", unlink = link && d.number === null
+    if (pullHooks && !unlink) await pullHooks.renew()
     const vault = this.connections("", current).link(hub)
     const accountId = url.searchParams.get("account_id") || d.account_id
     const account = vault.github(pid, accountId)
@@ -1055,14 +1064,14 @@ export class Fleet {
         oauth_configured: !!oauthClient(this.env, url.origin, "github", this.githubApp()),
         browser_login: legacyGithub(this.env),
       }))
-    const link = action === "pulls/link"
     const job = link && s.queues[pid][d.task_id]
     if (job && !this.jobAccess(current, s)(job, pid)) return fail(404)
     if (link) {
       valid(safe(d.task_id) && job && (job.kind ?? "code") === "code" && ["review", "completed"].includes(job.status))
-      if (d.number === null) {
+      if (unlink) {
         if (job.pr_url) job.pr_unlinked = true
         for (const k of ["pr", "pr_head", "branch", "pr_title", "merge_status", "merge_commit"]) delete job[k]
+        this.state.hold?.(pid)
         this.write(JSON.stringify(s))
         return json({ ok: true })
       }
@@ -1111,10 +1120,16 @@ export class Fleet {
         { status: 201, headers: { "Cache-Control": "no-store" } })
     }
     const repo = d.repo ?? url.searchParams.get("repo")
-    const allowedRepo = (p: Data) => !p.repos.length || p.repos.includes(repo)
+    const allowedRepo = (p: Data | undefined) => !!p && (!p.repos.length || p.repos.includes(repo))
     valid(repository(repo) && allowedRepo(p))
     const path = "repos/" + repo + "/pulls"
-    if (action === "pulls") return json(vault.redact(await githubApi(path + "?per_page=100", token)))
+    const sendPull = (endpoint: string, sha?: string) => {
+      const send = () => githubApi(endpoint, token, sha === undefined ? undefined : { sha })
+      return pullHooks ? pullHooks.request(connection, { project: pid, path: endpoint, sha,
+        ...(link && { link: { task: d.task_id, pr: job.pr, head: job.pr_head, unlinked: job.pr_unlinked } }),
+      }, send) : send()
+    }
+    if (action === "pulls") return json(vault.redact(await sendPull(path + "?per_page=100")))
     valid(positive(d.number))
     const pr = "https://github.com/" + repo + "/pull/" + d.number
     const same = (j: Data) => j.pr?.toLowerCase() === pr.toLowerCase()
@@ -1122,7 +1137,7 @@ export class Fleet {
     if (link) {
       valid(!job.repo || job.repo === repo)
       if (job.pr && !same(job)) return fail(409)
-      const pull = await githubApi(path + "/" + d.number, token)
+      const pull = await sendPull(path + "/" + d.number)
       valid(pull.number === d.number && ["open", "closed"].includes(pull.state) &&
         typeof pull.merged === "boolean" && typeof pull.head?.sha === "string" && pull.head.sha)
       update = {
@@ -1135,7 +1150,8 @@ export class Fleet {
       result = { ok: true }
     } else {
       valid(action === "pulls/merge" && typeof d.sha === "string" && d.sha)
-      result = await githubApi(path + "/" + d.number + "/merge", token, { sha: d.sha })
+      if (pullHooks) this.state.hold?.(pid)
+      result = await sendPull(path + "/" + d.number + "/merge", d.sha)
       if (result.merged !== true) return json(vault.redact(result))
       update = { merge_status: "merged", merge_commit: result.sha ?? null, pr_head: d.sha }
     }
@@ -1143,11 +1159,12 @@ export class Fleet {
     // Other requests can change the queue while GitHub responds.
     const { s: latest } = this.read()
     const jobs = latest.queues[pid]
+    if (!jobs || !allowedRepo(latest.projects[pid])) return fail(409)
     const allowed = this.jobAccess(current, latest)
     if (link) {
       const updated = jobs[d.task_id]
-      if (!updated || !allowed(updated, pid) || !allowedRepo(latest.projects[pid]) ||
-          updated.pr !== job.pr || updated.pr_head !== job.pr_head)
+      if (!updated || !allowed(updated, pid) || updated.pr !== job.pr || updated.pr_head !== job.pr_head ||
+          updated.pr_unlinked !== job.pr_unlinked)
         return fail(409)
       delete updated.pr_unlinked
       updated.pr = pr
@@ -1155,7 +1172,10 @@ export class Fleet {
     const linked = Object.values<Data>(jobs).filter(j => allowed(j, pid) && same(j))
     if (update.merge_status !== "merged" && linked.some(j => j.merge_status === "merged")) return fail(409)
     for (const j of linked) Object.assign(j, update)
-    if (linked.length) this.write(JSON.stringify(latest))
+    if (linked.length) {
+      this.state.hold?.(pid)
+      this.write(JSON.stringify(latest))
+    }
     return json(vault.redact(result))
   }
 
