@@ -1,7 +1,7 @@
 // A Worker that exposes the direct store to the contract tests in test/direct_*.test.mjs. It opens
 // one store per request and closes it afterwards, the way the service does. Nothing imports it, so it
 // is never part of a deployed bundle.
-import { drain, queued } from "./outbox"
+import { drain, queued, renewFirst } from "./outbox"
 import { ask, decide } from "../blasto-policy"
 import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown } from "./legacy"
 import {
@@ -9,6 +9,8 @@ import {
   Conflict, StorageUnavailable, type SqlValue, type Statement, type Store, type StoreEnv,
 } from "./store"
 import { NotLoaded, Unit, type Tools } from "./unit"
+import { seal as encrypt } from "../vault"
+import { Hub } from "../connectors"
 import { Fleet } from "../fleet"
 import { unitState } from "../fleet_state"
 import type { Env } from "../index"
@@ -100,6 +102,14 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
     return id
   },
   outboxDrain: (_, { ids }, env) => drain(env as Env, ids),
+  // What a request does before it reads a user's tokens.
+  renewFirst: (_, { user = "owner", origin = "https://core.test" }, env) => renewFirst(env as Env, origin, () => user),
+  // A GitHub sign-in saved in Connectors, and what is saved now.
+  githubSave: (_, { credentials }, env) => withFleet(env as Env, [], async fleet => {
+    fleet.initialize()
+    fleet.put("connectors", await encrypt({ accounts: { gh: { id: "gh", provider: "github", auth_mode: "oauth", credentials } }, custom: {}, pending: {} }, (env as Env).BLASTO_CONNECTOR_KEY))
+  }),
+  githubSaved: (_, __, env) => withFleet(env as Env, [], async fleet => (await new Hub(fleet, env as Env).github("owner")).map(account => account.credentials)),
   // A saved OAuth account as a provider's callback leaves it, or a change to its grant, and what is saved now.
   oauthSave: (_, { user = "owner", provider, grant }, env) => withFleet(env as Env, [], async fleet => {
     const vault = fleet.connections("", user)

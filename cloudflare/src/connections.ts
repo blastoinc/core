@@ -274,15 +274,16 @@ export class Connections {
     return this.redact({ project, connections, custom_secrets, prompt_snippet })
   }
 
-  // Renew OAuth access tokens that expire within a minute when a refresh token exists.
+  /** The accounts whose token is about to run out and can be renewed. */
+  due(env: Env, origin: string, app?: Data) {
+    return this.accounts.filter(a => a.oauth && grantDue(a.auth_mode, a.oauth, oauthClient(env, origin, a.provider, app)))
+  }
+
   /** Renew the tokens that are due. `failed` hears the status of each refusal, 0 when the provider did not answer. */
   async refresh(env: Env, origin: string, app?: Data, failed?: (status: number) => void) {
     let changed = false
-    for (const a of this.accounts) {
-      const g = a.oauth
-      if (a.auth_mode !== "oauth" || !g || !grantDue(g)) continue
-      const client = oauthClient(env, origin, a.provider, app)
-      if (!client) continue
+    for (const a of this.due(env, origin, app)) {
+      const g = a.oauth!, client = oauthClient(env, origin, a.provider, app)!
       try {
         const next: Grant = await refreshGrant(client, g)
         a.env[client.oauth.env_var] = next.access_token
