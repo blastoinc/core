@@ -14,7 +14,7 @@ const bad = () => new ReverseTransportError(400, "invalid_reverse_request")
 const large = () => new ReverseTransportError(413, "reverse_request_too_large")
 const targetChanged = () => new ReverseTransportError(409, "reverse_freeze_changed")
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value)
-const id = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 128
+const id = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 191
 const digest = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)
 const integer = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
