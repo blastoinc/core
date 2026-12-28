@@ -1,0 +1,137 @@
+import assert from "node:assert/strict"
+import { createHash, randomBytes, randomUUID } from "node:crypto"
+import { performance } from "node:perf_hooks"
+
+const maximumLatency = 60_000
+
+function percentile(buckets, count, fraction) {
+  if (!count) return null
+  const rank = Math.ceil(count * fraction)
+  for (let index = 0, total = 0; index < buckets.length; index++) {
+    total += buckets[index]
+    if (total >= rank) return index
+  }
+  return maximumLatency
+}
+
+/** Exercise a local Worker with independently paced clients and a bounded latency histogram. */
+export async function runLoad(actions, { concurrency = 100, duration = 300_000 } = {}) {
+  const stats = actions.map(action => ({ ...action, count: 0, serverErrors: 0, unexpected: 0, statuses: new Map(),
+    latencies: new Uint32Array(maximumLatency + 1) }))
+  const end = performance.now() + duration
+  await Promise.all(Array.from({ length: concurrency }, async (_, client) => {
+    for (let round = 0; performance.now() < end; round++) {
+      const action = stats[(client + round) % stats.length], start = performance.now()
+      let status
+      try {
+        const response = await action.request(client, round)
+        status = response.status
+        await response.arrayBuffer()
+      } catch {
+        status = 0
+      }
+      const latency = Math.min(maximumLatency, Math.ceil(performance.now() - start))
+      action.latencies[latency]++
+      action.count++
+      action.statuses.set(status, (action.statuses.get(status) ?? 0) + 1)
+      if (status >= 500 || status === 0) action.serverErrors++
+      if (!action.allowed.includes(status)) action.unexpected++
+    }
+  }))
+  return Object.fromEntries(stats.map(action => [action.name, { count: action.count,
+    p95Ms: percentile(action.latencies, action.count, 0.95), serverErrors: action.serverErrors, unexpected: action.unexpected,
+    statuses: Object.fromEntries(action.statuses) }]))
+}
+
+export function assertDirectLoad(result) {
+  const detail = JSON.stringify(result)
+  for (const name of ["introspection", "job", "heartbeat", "telemetry"]) {
+    const action = result[name]
+    assert.ok(action?.count > 0, detail)
+    assert.equal(action.serverErrors, 0, detail)
+    assert.equal(action.unexpected, 0, detail)
+  }
+  assert.ok(result.introspection.p95Ms < 200, detail)
+  assert.ok(result.job.p95Ms < 300, detail)
+}
+
+/** Prepare synthetic legacy data and exercise the deployed routes in a local two-store fixture. */
+export async function exerciseDirectLoad({ send, object, database, run, sql, origin }) {
+  const json = (body, headers = {}) => ({ method: "POST", headers: { Origin: origin, "Content-Type": "application/json", ...headers },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) })
+  const admin = { Authorization: "Bearer admin-token" }
+  const legacy = await send("object"), direct = await send("database")
+  const account = { id: "load-app-user", username: "load-app-user", email: "load-app@example.test", password: randomUUID(), vibe_role: "developer" }
+  const setup = await legacy("/auth/setup", json({ username: "owner", password: randomUUID(), invite_code: "LOAD", setup_token: "admin-token" }))
+  assert.equal(setup.status, 200, "fixture owner setup")
+  assert.equal((await object("/api/users", { method: "POST", body: account })).status, 200)
+  const clientId = "load-vibe", redirect = "https://vibe.test/auth/callback"
+  const client = await object("/api/admin/sso/clients", { method: "POST", body: { client_id: clientId, app: "vibe", redirect_uris: [redirect] } })
+  assert.equal(client.status, 200, "fixture client registration")
+  const loggedIn = await legacy("/auth/login", json({ username: account.username, password: account.password }))
+  assert.equal(loggedIn.status, 200)
+  const cookie = loggedIn.headers.getSetCookie().find(value => value.startsWith("blasto_core="))?.split(";")[0]
+  assert.ok(cookie, "fixture session cookie")
+  const verifier = randomBytes(32).toString("base64url")
+  const query = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: redirect, scope: "openid", state: "load",
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256" })
+  const authorized = await legacy("/authorize?" + query, { redirect: "manual", headers: { Cookie: cookie } })
+  assert.equal(authorized.status, 302)
+  const code = new URL(authorized.headers.get("Location")).searchParams.get("code")
+  assert.ok(code)
+
+  const jobs = Array.from({ length: 72 }, (_, index) => ({ id: "load-active-" + index,
+    prompt: "Record the synthetic load test run. ".repeat(2350) + index }))
+  assert.ok(Buffer.byteLength(JSON.stringify(jobs)) >= 5.44 * 1024 * 1024)
+  for (const job of jobs) assert.equal((await object("/api/tasks/submit", { method: "POST", body: job })).status, 200)
+  const moved = await run("--skip-backup")
+  assert.equal(moved.code, 0, moved.lines.join("\n"))
+
+  const archivedAt = Date.now() - 12 * 86_400_000
+  for (let start = 0; start < 10_000; start += 16) {
+    const ids = Array.from({ length: Math.min(16, 10_000 - start) }, (_, offset) => "load-archived-" + (start + offset))
+    await sql("INSERT INTO core_job_archive (project_id,task_id,tenant_id,owner_user_id,status,created_at,updated_at,finished_at,data,archived_at) VALUES " +
+      ids.map(() => "('default',?,'owner','owner','completed',?,?,?,?,?)").join(","),
+    ids.flatMap(id => [id, archivedAt, archivedAt, archivedAt, JSON.stringify({ task_id: id, status: "completed", owner_user_id: "owner" }), archivedAt]))
+  }
+  const [archived] = await sql("SELECT COUNT(*) AS n FROM core_job_archive")
+  assert.equal(Number(archived.n), 10_000)
+
+  const form = { client_id: clientId, client_secret: client.body.client_secret }
+  const postForm = values => ({ method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ ...form, ...values }), signal: AbortSignal.timeout(20_000) })
+  const token = await direct("/token", postForm({ grant_type: "authorization_code", code, redirect_uri: redirect, code_verifier: verifier }))
+  assert.equal(token.status, 200)
+  const { access_token: access } = await token.json()
+  const check = await direct("/introspect", postForm({ token: access }))
+  assert.equal(check.status, 200)
+  assert.equal((await check.json()).active, true)
+
+  const workers = []
+  for (let index = 0; index < 100; index++) {
+    const node = "load-node-" + index
+    const minted = await database("/api/nodes/tokens", { method: "POST", body: {} })
+    assert.equal(minted.status, 200)
+    const token = minted.body.token
+    assert.equal((await database("/api/nodes/register", { method: "POST", token, body: { node_id: node, providers: ["codex"] } })).status, 200)
+    workers.push({ path: "/api/nodes/" + node + "/heartbeat", headers: { Authorization: "Bearer " + token } })
+  }
+  const telemetryUser = client => ({ ...admin, "X-Blasto-User-Id": "load-telemetry-" + client })
+  const event = (client, round) => ({ message: "Synthetic fault " + client + "/" + round, exception_class: "LoadError", status_code: 503 })
+  const telemetry = (client, events) => direct("/api/intake/telemetry", json({ events }, telemetryUser(client)))
+  for (let batch = 0; batch < 8; batch++) {
+    const response = await telemetry("isolation-" + (batch % 2), Array.from({ length: 25 }, (_, index) => event(batch, index)))
+    assert.equal(response.status, 200, "separate users can each send telemetry batches")
+    await response.arrayBuffer()
+  }
+  return runLoad([
+    { name: "introspection", allowed: [200], request: () => direct("/introspect", postForm({ token: access })) },
+    { name: "job", allowed: [200], request: (client, round) => direct("/api/jobs/" +
+      (round % 2 ? jobs[client % jobs.length].id : "load-archived-" + (client * 100 + round % 100)), { headers: admin }) },
+    { name: "heartbeat", allowed: [200], request: (client) => {
+      const worker = workers[client]
+      return direct(worker.path, json({}, worker.headers))
+    } },
+    { name: "telemetry", allowed: [200, 429], request: (client, round) => telemetry(client, [event(client, round)]) },
+  ])
+}

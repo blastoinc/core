@@ -9,6 +9,7 @@ import { Miniflare, Response } from "miniflare"
 import { migrate, options } from "../../scripts/migrate-to-mysql.mjs"
 import { backends, bundle, schema, secret, url } from "./fixtures/direct.mjs"
 import { TABLES } from "./fixtures/legacy_source.mjs"
+import { assertDirectLoad, exerciseDirectLoad } from "./fixtures/load.mjs"
 import { checkin, licenseEnv, modules } from "./licensed.mjs"
 
 const unavailable = { error: "storage_unavailable" }
@@ -30,10 +31,11 @@ const renamed = `
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
+async function pair(t, backend, { ttl = "1", admin, mail, extraBindings = {} } = {}) {
   const mysql = backend === "mysql"
   const shared = name => ({
     name, modules: [...(mysql ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
+    ...(name === "object" ? { routes: ["core.test/*"] } : {}),
     compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
     d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
     outboundService: async request => {
@@ -46,7 +48,7 @@ async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
     },
   })
   // A lease of one second: a worker that stops reporting loses its job soon enough to test.
-  const bindings = { ...licenseEnv, CORE_API_TOKEN: "admin-token", BLASTO_DATABASE: mysql ? "hyperdrive_mysql" : "d1",
+  const bindings = { ...licenseEnv, ...extraBindings, CORE_API_TOKEN: "admin-token", BLASTO_DATABASE: mysql ? "hyperdrive_mysql" : "d1",
     CORE_MIGRATION_SECRET: secret, LEASE_TTL: ttl, ...(mail ? { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
       CLOUDFLARE_EMAIL_API_TOKEN: "mail-token", EMAIL_FROM: "core@example.test" } : {}) }
   const mf = new Miniflare({ workers: [
@@ -73,10 +75,15 @@ async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
     for (const statement of schema("d1")) await db.prepare(statement).run()
     sql = async (text, params = []) => (await db.prepare(text).bind(...params).all()).results
   }
-  const sender = async name => {
+  const origin = "https://core.test"
+  const send = async name => {
     const worker = await mf.getWorker(name)
+    return (path, request) => worker.fetch(origin + path, request)
+  }
+  const sender = async name => {
+    const raw = await send(name)
     return async (path, { method = "GET", body, token = "admin-token", headers = {} } = {}) => {
-      const response = await worker.fetch("https://core.test" + path, { method, body: body && JSON.stringify(body),
+      const response = await raw(path, { method, body: body && JSON.stringify(body),
         headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", ...headers } })
       return { status: response.status, retry: response.headers.get("Retry-After"), body: await response.json().catch(() => null) }
     }
@@ -91,8 +98,20 @@ async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
   }
   const tick = async (name = "database") => (await mf.getWorker(name)).scheduled({ cron: "* * * * *" })
   const mark = async () => (await sql("SELECT v FROM core_meta WHERE k='moved'")).map(row => JSON.parse(row.v))
-  return { object, database, unknown, late, stale, call, run, sql, tick, mark }
+  return { object, database, unknown, late, stale, call, run, sql, tick, mark, send, origin }
 }
+
+for (const [backend, skip] of backends) test("direct migration load on " + backend, {
+  skip: skip || (process.env.CORE_DIRECT_LOAD !== "1" && "Set CORE_DIRECT_LOAD=1 to run the five-minute workload"), timeout: 15 * 60_000,
+}, async t => {
+  if (backend === "mysql") assert.match(new URL(url).hostname, /^(localhost|127\.0\.0\.1|\[::1\])$/)
+  const fixture = await pair(t, backend, { ttl: "120", extraBindings: { BLASTO_INVITE_CODES: "LOAD" } })
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox", "core_job_archive"])
+    await fixture.sql("DELETE FROM " + table)
+  const result = await exerciseDirectLoad(fixture)
+  t.diagnostic(JSON.stringify(result))
+  assertDirectLoad(result)
+})
 
 for (const [backend, skip] of backends) test("the Worker answers from the database once the move is checked, on " + backend, { skip }, async t => {
   const { object, database, unknown, late, stale, call, run, sql, tick, mark } = await pair(t, backend)

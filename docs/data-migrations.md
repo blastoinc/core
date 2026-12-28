@@ -100,6 +100,16 @@ The Worker now has a cron trigger that runs every minute. While the Durable Obje
 
 **The backup.** The files are under `cutover/<Durable Object ID>/<freeze time>/` in the object store. `manifest.json` lists them, with the rows and SHA-256 of every table. Each export writes its files into a folder of its own and replaces `manifest.json` last, so an export that fails leaves the one before it readable. Files that `manifest.json` no longer lists belong to an earlier export and can be deleted. The table `cutover_live` holds what was only in memory at the freeze: the text agents were writing and the last report of each sync worker. Each file holds lines of JSON and is encrypted with AES-256-GCM. Its first 12 bytes are the nonce. The key is derived from the migration secret with HKDF-SHA-256, the salt in the manifest and the label `blasto-core-cutover-backup`. Keep the secret for as long as you keep the backup.
 
+## Local database load test
+
+Run the load test from `cloudflare` after the migrated routes are integrated. It creates a local Durable Object, copies more than 5.44 MiB of synthetic state, adds 10,000 archived jobs and runs 100 clients for five minutes per database. The test logs latency and HTTP status counts for introspection, job reads, heartbeats and telemetry. Its MySQL schema is a disposable fixture.
+
+```sh
+CORE_DIRECT_LOAD=1 node --test --test-name-pattern='direct migration load' test/direct_service.test.mjs
+```
+
+Set `MYSQL_TEST_URL` to a loopback MySQL 8 test schema configured for READ COMMITTED to include both database engines.
+
 ## Core to Vibe coding data
 
 Projects and coding are in Blasto Vibe for users. Core still runs the jobs and stays the source for these records. Vibe keeps its own copy.
