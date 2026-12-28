@@ -111,3 +111,40 @@ export function replicaCount(value: string): string {
     const wanted = text(m, "/replication") === "" ? 2.0 : float(text(m, "/replication")) ?? 2.0;
     return `${Math.min(wanted, float(ranked))}`;
 }
+
+/// The database one deployment writes to: "d1", "mysql", or nothing when storage is unavailable.
+/// BLASTO_DATABASE names it and its binding must exist. Once a database records its own backend,
+/// a setting that names the other one is refused, so Core never writes to a second database.
+export function storeBackend(value: string): string {
+    const m = parsed(value);
+    const named = text(m, "/database");
+    const backend = named === "d1" ? "d1" : named === "hyperdrive_mysql" ? "mysql" : "";
+    if (backend === "" || !yes(m, "/bindings/" + backend)) { return ""; }
+    if (nonEmpty(m, "/saved") && text(m, "/saved") !== backend) { return ""; }
+    return backend;
+}
+
+/// What a failed statement means. A duplicate key, a failed batch guard and a lock that another
+/// writer holds are conflicts. Anything else means the database cannot be used right now.
+export function storeFault(value: string): string {
+    const m = parsed(value);
+    const code = whole(m, "/errno", 0);
+    if (yes(m, "/guard")) { return "guard"; }
+    if (yes(m, "/unique") || code === 1062) { return "duplicate"; }
+    if (code === 1213 || code === 1205) { return "busy"; }
+    return "unavailable";
+}
+
+/// What to do after a fault. Work that only touches the database is retried up to three times
+/// with a short random wait, then answers 409. A duplicate key answers 409 at once. An unavailable
+/// database answers 503 and asks the caller to come back.
+export function storeRetry(value: string): string {
+    const m = parsed(value);
+    const fault = text(m, "/fault");
+    const attempt = whole(m, "/attempt", 4);
+    if (fault === "unavailable") { return "{\"again\":false,\"status\":503,\"retry_after\":5}"; }
+    if (fault !== "revision" && fault !== "guard" && fault !== "busy") { return "{\"again\":false,\"status\":409}"; }
+    if (attempt < 1 || attempt > 3) { return "{\"again\":false,\"status\":409}"; }
+    const wait = attempt === 1 ? 25 : (attempt === 2 ? 100 : 400);
+    return "{\"again\":true,\"wait_ms\":" + wait.toString() + "}";
+}

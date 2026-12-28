@@ -47,6 +47,22 @@ The source data is still there, so there are two choices.
 
 Fix the migration, give it a new id and run it again. Do not edit a migration that has already been applied.
 
+## Core direct storage on D1 or MySQL
+
+The Core Worker is moving from its Durable Object to its own tables on D1 or on MySQL 8 through Hyperdrive. This follows [the database contract](../spec/database.blasto.blastospec). The tables and the storage layer are in place. The Worker still serves from the Durable Object, so applying the schema changes nothing for users yet.
+
+**The schema.** `migrations/d1/001_direct.sql` and `migrations/mysql/001_direct.sql` create the same 54 `core_` tables. Both only add tables and can run again safely.
+
+- **D1.** Set `"migrations_dir": "../migrations/d1"` on the `DB` binding in `cloudflare/wrangler.jsonc`. From `cloudflare/`, run `npx wrangler d1 migrations apply core --remote`. The storage tables from earlier releases are now `0000_storage.sql` in the same directory. Wrangler runs that file once more under its new name, which changes nothing.
+- **MySQL 8.** Run `mysql --host=HOST --user=USER --password core < migrations/mysql/001_direct.sql`. The tables need MySQL 8.0.19 or later.
+
+**One database.** `BLASTO_DATABASE` selects `hyperdrive_mysql` or `d1`. Core never falls back to the other one. A missing binding or an unreachable database answers 503 with `Retry-After`.
+
+**The move, in two releases.**
+
+1. Freeze the Durable Object, copy its data to the selected database, compare the counts and serve from the database. The frozen Durable Object stays as the way back.
+2. In a later release, after the retention period and a new backup, delete the Durable Object class. Cloudflare removes its data for good at that point, so this step is never in the release that copies the data.
+
 ## Core to Vibe coding data
 
 Projects and coding are in Blasto Vibe for users. Core still runs the jobs and stays the source for these records. Vibe keeps its own copy.

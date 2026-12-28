@@ -16,7 +16,7 @@
   // "send_email": [{ "name": "EMAIL" }],
   "observability": {"enabled": true},
   // Optional storage bindings. Replace example IDs and uncomment the desired lines.
-  // "d1_databases": [{"binding":"DB","database_name":"core","database_id":"YOUR_D1_ID","migrations_dir":"migrations"}],
+  // "d1_databases": [{"binding":"DB","database_name":"core","database_id":"YOUR_D1_ID","migrations_dir":"../migrations/d1"}],
   // "r2_buckets": [{"binding":"STORAGE_BUCKET","bucket_name":"blastoinc-core"}],
   // Hyperdrive with MySQL is recommended. Set BLASTO_DATABASE to hyperdrive_mysql or d1 and uncomment the matching binding.
   // "vars": {"BLASTO_DATABASE": "hyperdrive_mysql"},

@@ -44,7 +44,8 @@ test("the shipped program answers every Blasto test and every operation has one"
 })
 
 test("the Worker asks its own program for every policy operation", () => {
-  const files = [...readdirSync(new URL("src/", root)).map((name) => "src/" + name), "sso-broker/src/keys.ts", "sso-broker/src/validate.ts"]
+  const files = [...["src/", "src/db/"].flatMap((directory) => readdirSync(new URL(directory, root)).map((name) => directory + name)),
+    "sso-broker/src/keys.ts", "sso-broker/src/validate.ts"]
   const source = files.filter((name) => name.endsWith(".ts")).map((name) => readFileSync(new URL(name, root), "utf8")).join("\n")
   const main = readFileSync(new URL("blasto/main.blasto", root), "utf8")
   const unused = [...main.matchAll(/op === "(\w+)"/g)].map(([, op]) => op).filter((op) => !source.includes('"' + op + '"'))

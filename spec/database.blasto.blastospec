@@ -51,5 +51,36 @@
     "service_prefixes": ["CORE", "ADMIN", "BOTS", "PULSE", "COMMAND_CENTER", "VIBE"],
     "databases": ["core", "admin", "bots", "pulse", "command_center", "vibe"]
   },
-  "core_data": "Checkpoint records and fleet and health snapshots. The Durable Object or fleet.json keeps queues, leases, settings and accounts."
+  "core_data": "Checkpoint records and fleet and health snapshots. The Durable Object or fleet.json keeps queues, leases, settings and accounts.",
+  "direct_storage": {
+    "status": "Planned: the schemas, the store interface, its rules and its contract tests are in place. The Worker still serves from the Durable Object until the service moves to this store.",
+    "purpose": "The Core Worker reads and writes its own tables on D1 or on MySQL 8 through Hyperdrive, one request at a time, with no Durable Object in between.",
+    "selection": "BLASTO_DATABASE names the one database. hyperdrive_mysql uses the HYPERDRIVE binding and d1 uses the DB binding. Core never falls back to the other database. At cutover the database records its backend in core_settings (scope global, key storage_backend) and afterwards serves only that backend.",
+    "unavailable": "An unset or unknown value, a missing binding, a different recorded backend or a database that cannot answer returns 503 {\"error\":\"storage_unavailable\"} with Retry-After. Nothing is written elsewhere.",
+    "schemas": {
+      "mysql": "migrations/mysql/001_direct.sql",
+      "d1": "migrations/d1/001_direct.sql",
+      "tables": 54,
+      "rule": "Both files describe the same core_ tables, columns, keys and indexes. Identifiers are VARCHAR(191) on MySQL and TEXT on D1, timestamps are epoch milliseconds, and JSON is LONGTEXT or TEXT. MySQL tables use InnoDB with utf8mb4 and the utf8mb4_0900_bin collation, so both databases compare keys byte for byte. Every table that changes in place has a revision column."
+    },
+    "interface": {
+      "file": "cloudflare/src/db/store.ts",
+      "adapters": ["cloudflare/src/db/d1.ts", "cloudflare/src/db/mysql.ts"],
+      "methods": ["query", "run", "atomic", "transaction (MySQL only)", "close"],
+      "rule": "A request opens one store and closes it when it ends. An atomic write applies every statement or none. D1 sends it as one batch of at most 100 statements, and each statement takes at most 100 parameters. MySQL runs it in one READ COMMITTED transaction with the text protocol."
+    },
+    "concurrency": [
+      "A row is changed only if its revision is the one that was read, and the write adds one to it.",
+      "Writes that must agree change the same named row in core_locks in the same atomic write.",
+      "On D1 a write that must change an exact number of rows is followed by a guard insert into core_tx_guard. A wrong count breaks its CHECK and rolls the whole batch back.",
+      "A lost race, a deadlock (MySQL 1213) or a lock wait timeout (MySQL 1205) is a conflict. Work that only touches the database reloads and is retried up to three times with jitter, then answers 409.",
+      "A duplicate key is a conflict and is not retried."
+    ],
+    "rules": {
+      "module": "cloudflare/blasto/storage.blasto",
+      "operations": ["storeBackend", "storeFault", "storeRetry"]
+    },
+    "tests": ["cloudflare/test/direct_store.test.mjs", "cloudflare/test/direct_concurrency.test.mjs"],
+    "cutover": "Two releases. The first freezes the Durable Object, copies its data to the selected database, checks the counts and serves from the database while the frozen Durable Object stays as the way back. A later release deletes the Durable Object class."
+  }
 }
