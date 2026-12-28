@@ -4,6 +4,10 @@ import {
     lowerNumeric, isAlnum, numeric, trimmed, onlyFields, nonEmpty, isFlag
 } from "./facts.blasto";
 import { workspaceAction } from "./workspaces.blasto";
+import { remoteRoute } from "./remote.blasto";
+import { browserRoute } from "./browser.blasto";
+import { rolloutRoute } from "./rollouts.blasto";
+import { componentRoute, stackRoute } from "./updates.blasto";
 
 export function ephemeral(): string { return "git_checkout sdk_cache build_cache browser_runtime scratch_tmp"; }
 export function durable(): string { return "bot_attachment bot_icon conversation_snapshot context_checkpoint build_artifact audit_log workspace_backup"; }
@@ -221,15 +225,36 @@ export function storeServes(value: string): string {
 /// `/waits` says the caller asked to wait for the job to change, which has not moved. The steps
 /// of the move itself stay with the Durable Object and answer "move". Everything else, and
 /// missing facts, answer "later".
+interface BrowserFacts { known: boolean; id: string; route: string; }
+interface RolloutFacts { route: string; worker_id: string; }
+
 export function storeRoute(value: string): string {
     const m = parsed(value);
     if (!isText(m, "/method") || !isText(m, "/path") || !isFlag(m, "/waits")) { return "later"; }
     const method = text(m, "/method");
-    const parts: string[] = text(m, "/path").slice(0, 1000).split("/");
+    const path = text(m, "/path").slice(0, 1000);
+    const parts: string[] = path.split("/");
     if ((parts[0] ?? "x") !== "" || (parts[1] ?? "") !== "api") { return "later"; }
     const group = parts[2] ?? "";
     const name = parts[3] ?? "";
     if (group === "workspaces" && workspaceAction(method, parts) !== "") { return "workspaces"; }
+    if (group === "browser") {
+        const browser: BrowserFacts = JSON.parse(browserRoute(method + " " + path));
+        if (browser.known) { return browser.route === "GET stream" ? "browser-stream" : "browser"; }
+    }
+    if (group === "trust" && name !== "") { return "trust"; }
+    if (group === "update" && stackRoute(method + " " + path) !== "") { return "stack-update"; }
+    if (method === "GET" && componentRoute(method + " " + path.stripPrefix("/api/"))) { return "component-read"; }
+    if (group === "updates") {
+        const rollout: RolloutFacts = JSON.parse(rolloutRoute(method + " " + path.stripPrefix("/api/updates/")));
+        if (rollout.route !== "") { return "worker-updates"; }
+    }
+    if (group === "remote-sessions") {
+        if (parts.length === 3 && (method === "GET" || method === "POST")) { return "remote"; }
+        if (!alnum(name, "_.-")) { return "later"; }
+        const step = remoteRoute(method + " " + parts.slice(4, parts.length).join("/"));
+        return step === "404" || step === "405" ? "later" : "remote";
+    }
     if (name === "") { return "later"; }
     if (group === "migration") { return parts.length === 4 ? "move" : "later"; }
     if (method === "GET") {

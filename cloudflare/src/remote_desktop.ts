@@ -4,6 +4,14 @@ import { allows, ask, decide } from "./blasto-policy"
 import { check, host, matches, seal, unseal, totp, vault, type Data } from "./secrets_vault"
 import { Connector } from "./onepassword"
 import { bridge } from "./webauthn_bridge"
+import { StorageUnavailable } from "./db/store"
+
+export interface RemoteFrames {
+  read(id: string, now: number): Promise<Data | undefined>
+  create(id: string): void
+  write(id: string, frame: Data, previous: number | undefined, context: string): Promise<void>
+  remove(id: string): Promise<void>
+}
 
 export const info = {
   api_version: "2026-12-22",
@@ -39,7 +47,7 @@ function input(b: Data, s: Data) {
   check(allows("remoteInput", { type, fractions }))
   return e
 }
-function project({ queue, challenges, ...session }: Data) {
+function project({ queue, challenges, ...session }: Data): Data {
   return {
     ...session,
     pending_count: queue.length,
@@ -55,6 +63,7 @@ export class Remote {
     private fleet: Fleet,
     private env: Env,
     private storeId: string,
+    private frameRows?: RemoteFrames,
   ) {}
   async handle(url: URL, method: string, b: Data, current = "owner") {
     const path = url.pathname.slice(5),
@@ -68,6 +77,7 @@ export class Remote {
     const context = current === "owner" ? "remote:" + owner.length + ":" + owner + ":" + workspace :
       "remote-user:" + encodeURIComponent(current) + ":" + workspace,
       key = this.env.BLASTO_MASTER_KEY || this.env.CORE_SECRET_KEY || this.env.FOREMAN_SECRET_KEY || this.storeId
+    if (!key) throw new StorageUnavailable("missing key for remote workspace")
     const before = this.fleet.get(context)
     const state = before ? await unseal(key, before, context) : { sessions: {}, items: {}, config: {} }
     let r
@@ -93,6 +103,7 @@ export class Remote {
         b,
         now,
         new Connector(state.config, this.env.ONEPASSWORD_ADAPTER_URL),
+        context,
       )
     if (r instanceof Response) return r
     if (method === "GET" && path.endsWith("/frame") && q.compact && "frame" in r) r = { frame: r.frame }
@@ -100,6 +111,9 @@ export class Remote {
       const after = await seal(key, state, context)
       if (before !== this.fleet.get(context)) return fail(409)
       this.fleet.put(context, after)
+      if (this.frameRows && method === "POST" && path === "remote-sessions" && "session" in r && r.session?.id)
+        this.frameRows.create(r.session.id)
+      if (this.frameRows && method === "DELETE" && /^remote-sessions\/[^/]+$/.test(path)) await this.frameRows.remove(path.split("/")[1])
     }
     return Response.json({ ok: true, ...r }, { headers: { "Cache-Control": "no-store" } })
   }
@@ -110,6 +124,7 @@ export class Remote {
     b: Data,
     now: number,
     connector: Connector,
+    context: string,
   ) {
     const sessions = state.sessions
     const [, id, ...parts] = path.split("/")
@@ -161,12 +176,14 @@ export class Remote {
     }
     const step = ask("remoteRoute", method + " " + route)
     if (step === "frame") {
-      let f: Data = this.frames.get(id) ?? { seq: 0, updated_at: now }
+      const previous = this.frameRows ? await this.frameRows.read(id, now) : this.frames.get(id)
+      let f: Data = previous?.seq ? previous : { seq: 0, updated_at: now }
       if (method === "POST") {
         f = { seq: f.seq + 1, updated_at: now }
         for (const k of ["frame_data_url", "frame_url", "width", "height", "scale", "quality", "fps"])
           if (k in b) f[k] = b[k]
-        this.frames.set(id, f)
+        if (this.frameRows) await this.frameRows.write(id, f, previous?.seq, context)
+        else this.frames.set(id, f)
       }
       const frame = {
         width: s.viewport_width,
@@ -191,7 +208,7 @@ export class Remote {
     if (step === "read") return { session: project(s) }
     if (step === "delete") {
       delete sessions[id]
-      this.frames.delete(id)
+      if (!this.frameRows) this.frames.delete(id)
       return {}
     }
     if (step === "update" || step === "focus") {
@@ -234,6 +251,7 @@ export class Remote {
       if (s.controller === "paused") return fail(409)
       const { provider, item_id, vault_id, fields = ["username", "password"] } = b
       check(allows("remoteFill", { provider, kind: state.items[item_id]?.kind, fields }))
+      if (this.frameRows && provider === "1password") throw new StorageUnavailable("1Password lookup has not moved to the database")
       const item =
         provider === "1password" ? await connector.resolve(vault_id, item_id) : state.items[item_id]
       check(!s.url || !(item.domains?.length || item.urls?.length) || matches(item, s.url))

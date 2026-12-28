@@ -87,6 +87,13 @@
         "storeHome", "storeUpsert", "storeFits", "storeNames", "storeSound", "cutoverGate", "storeKept", "storeOnce", "storeBatch", "storeValues", "cutoverFrom", "storeWiden", "storeOutside", "storeServes", "storeRoute", "cutoverMark", "outboxTake", "outboxAgain", "outboxWait", "outboxLease"
       ]
     },
+    "control_surfaces": {
+      "browser": "Browser sessions and their viewing key use core_components. The stream opens a new request unit and validates access before reading each frame.",
+      "remote": "Remote session state keeps its previous encryption and workspace scope. A frame write advances the sequence while guarding its session. Large frames can be split into database parts. Reads stop returning a frame after one minute, and cron removes its data. Deleting a session removes its frame in the same write.",
+      "trust": "An emergency stop writes the policy change, lease revocations, and affected sync worker commands atomically. The command reset and task stops follow the authenticated stop scope.",
+      "updates": "Stack update requests, worker rollout state, and read-only component status use the selected database. Stack update commands are sent to the polling installer.",
+      "tests": ["cloudflare/test/direct_service.test.mjs"]
+    },
     "tests": ["cloudflare/test/direct_store.test.mjs", "cloudflare/test/direct_concurrency.test.mjs",
       "cloudflare/test/migrate_direct.test.mjs", "cloudflare/test/unit_direct.test.mjs", "cloudflare/test/fleet_direct.test.mjs", "cloudflare/test/cutover.test.mjs"
     ],

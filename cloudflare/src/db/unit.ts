@@ -380,6 +380,15 @@ export class Unit {
     this.extra.push(...statements)
   }
 
+  /** Fence a write that is authorized by an unchanged, loaded secret. */
+  guardSecret(id: string) {
+    if (!this.holds(id)) throw this.miss("cred:" + id)
+    const row = [...this.section("cred:" + id).entries()].find(([key]) => key.startsWith("core_secrets\0"))?.[1]
+    if (!row) throw new Conflict("revision")
+    this.beside([{ sql: "UPDATE core_secrets SET revision=revision+1 WHERE key_hash=? AND revision=?",
+      params: [row.key_hash, row.revision], requireChanges: 1 }])
+  }
+
   /** Make changes that are kept together or not at all. If `change` throws, the state is as it was before. */
   atomic<T>(change: () => T): T {
     const doc = this.current, changed = this.changed, credentials = new Map(this.credentials), synced = new Map(this.synced)

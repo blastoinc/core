@@ -26,7 +26,7 @@ import { workerNeeds, workerReport, smartRouting, routeCandidates, voiceSettings
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
 import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubMatch, githubRoute, githubAppId, githubCreate, githubCreateStatus } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspaceCommandUpdate, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
-import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
+import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFrameLifetime, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute } from "./mail.blasto";
 import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, callbackCompany, connectionProjects, connectionLabel, connectionName, clientField } from "./connectors.blasto";
 import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
@@ -1644,6 +1644,15 @@ test(remoteRoute("GET ") === "read");
 test(remoteRoute("PUT ") === "405");
 test(remoteRoute("PATCH ") === "update");
 test(remoteRoute("GET frame") === "frame");
+test(remoteFrameLifetime() === 60000);
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s20:/api/remote-sessions\",\"/waits\":\"f\"}") === "remote");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s28:/api/remote-sessions/r/frame\",\"/waits\":\"f\"}") === "remote");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s21:/api/browser/sessions\",\"/waits\":\"f\"}") === "browser");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s31:/api/browser/sessions/id/stream\",\"/waits\":\"f\"}") === "browser-stream");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s28:/api/trust/kill-switch/pause\",\"/waits\":\"f\"}") === "trust");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s24:/api/update/stack/report\",\"/waits\":\"f\"}") === "stack-update");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s23:/api/updates/components\",\"/waits\":\"f\"}") === "component-read");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:PUT\",\"/path\":\"s19:/api/updates/policy\",\"/waits\":\"f\"}") === "worker-updates");
 test(remoteRoute("POST focus") === "focus");
 test(remoteRoute("POST control") === "control");
 test(remoteRoute("POST fill-credential") === "fill");
@@ -2698,6 +2707,7 @@ function main(op: string, value: string): void {
     if (op === "remoteControl") { console.log(remoteControl(value)); }
     if (op === "remoteAdmission") { console.log(remoteAdmission(value)); }
     if (op === "remoteRoute") { console.log(remoteRoute(value)); }
+    if (op === "remoteFrameLifetime") { console.log(remoteFrameLifetime()); }
     if (op === "remoteFill") { console.log(remoteFill(value)); }
     if (op === "passkeyChallenge") { console.log(passkeyChallenge(value)); }
     if (op === "passkeyAnswer") { console.log(passkeyAnswer(value)); }

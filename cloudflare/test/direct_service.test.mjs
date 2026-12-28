@@ -3,6 +3,7 @@
 // store, as two deployments of one Core would. On MySQL this file writes rows with fixed keys, so
 // it runs on its own, not beside the other database tests.
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import test from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { Miniflare, Response } from "miniflare"
@@ -92,8 +93,92 @@ async function pair(t, backend, { ttl = "1", admin, mail, workspaceExecutor } = 
   }
   const tick = async (name = "database") => (await mf.getWorker(name)).scheduled({ cron: "* * * * *" })
   const mark = async () => (await sql("SELECT v FROM core_meta WHERE k='moved'")).map(row => JSON.parse(row.v))
-  return { object, database, unknown, late, stale, call, run, sql, tick, mark }
+  const raw = async (name, path, init) => (await mf.getWorker(name)).fetch("https://core.test" + path, init)
+  return { object, database, unknown, late, stale, call, run, sql, tick, mark, raw }
 }
+
+for (const [backend, skip] of backends) test("trust stops scope commands and updates read selected rows on " + backend, { skip }, async t => {
+  const { database, late, run, sql } = await pair(t, backend, { ttl: "120" })
+  for (const table of [...TABLES, "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  assert.equal((await run("--skip-backup")).code, 0)
+  const now = new Date().toISOString(), own = "trust-fixture/own", peer = "user_sync:member/trust-fixture/peer"
+  for (const [worker, user] of [[own, "owner"], [peer, "member"]]) {
+    await sql("INSERT INTO core_sync_workers (id,seen,data) VALUES (?,?,'{}')", [worker, now])
+    await sql("INSERT INTO core_sync_jobs (id,project_id,worker_id,owner_user_id,data) VALUES (?,?,?,?,?)",
+      [worker + "/fixture", "default", worker, user, JSON.stringify({ task_id: user + "-fixture", status: "running" })])
+    await sql("INSERT INTO core_worker_commands (id,worker_id,kind,data) VALUES (?,?,?,?)",
+      [worker + "-resume", worker, "control", JSON.stringify({ action: "resume" })])
+  }
+  const kill = "/api/trust/kill-switch", body = { scope: "user", reason: "Synthetic stop fixture" }
+  const stopped = await database(kill + "/pause", { method: "POST", body })
+  assert.equal(stopped.status, 200, JSON.stringify(stopped.body))
+  assert.equal((await late(kill)).body.paused, true)
+  const commands = await sql("SELECT worker_id,kind,data FROM core_worker_commands ORDER BY seq")
+  assert.deepEqual(commands.map(row => [row.worker_id, row.kind, JSON.parse(row.data).action]),
+    [[peer, "control", "resume"], [own, "control", "pause"], [own, "task", "stop"]])
+  assert.equal((await database(kill + "/resume", { method: "POST", body })).status, 200)
+  assert.equal((await late(kill)).body.paused, false)
+  assert.equal((await late("/api/updates/components")).status, 200)
+  assert.equal((await late("/api/update/stack")).body.known, false)
+})
+
+for (const [backend, skip] of backends) test("browser sessions and viewers reload saved changes on " + backend, { skip }, async t => {
+  const { object, database, late, run, sql, raw } = await pair(t, backend, { ttl: "120" })
+  for (const table of [...TABLES, "core_node_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const post = (send, path, body, token) => send(path, { method: "POST", body, token })
+  const minted = await post(object, "/api/nodes/tokens", {})
+  const node = { node_id: "browser-fixture", providers: ["codex"], capabilities: { os: "linux", arch: "x86_64", features: ["browser"] } }
+  assert.equal((await post(object, "/api/nodes/register", node, minted.body.token)).status, 200)
+  const created = await post(object, "/api/browser/sessions", { initial_url: "https://example.test/start" })
+  assert.equal(created.status, 200, JSON.stringify(created.body))
+  const path = "/api/browser/sessions/" + created.body.id
+  assert.equal((await run("--skip-backup")).code, 0)
+  const moved = await post(database, path + "/action", { action: "navigate", url: "https://example.test/moved" })
+  assert.equal(moved.status, 200, JSON.stringify(moved.body))
+  assert.equal((await late(path)).body.url, "https://example.test/moved")
+  assert.equal((await late(path, { headers: { "X-Blasto-User-Id": "browser-peer" } })).status, 404)
+  const view = await database(path + "/stream")
+  assert.equal(view.status, 200, JSON.stringify(view.body))
+  const response = await raw("late", path + "/stream?format=sse&view_token=" + encodeURIComponent(view.body.view_token))
+  assert.equal(response.headers.get("Content-Type"), "text/event-stream")
+  const reader = response.body.getReader(), decoder = new TextDecoder()
+  try {
+    assert.match(decoder.decode((await reader.read()).value), /example.test\/moved/)
+    assert.equal((await database(path, { method: "DELETE", body: {} })).status, 200)
+    assert.match(decoder.decode((await reader.read()).value), /"status":"closed"/)
+    assert.equal((await reader.read()).done, true)
+  } finally {
+    await reader.cancel()
+  }
+})
+
+for (const [backend, skip] of backends) test("remote session frames survive across Workers on " + backend, { skip }, async t => {
+  const { object, database, late, run, sql, tick } = await pair(t, backend)
+  for (const table of [...TABLES, "core_remote_frames", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const create = await object("/api/remote-sessions", { method: "POST", body: { workspace: "desktop-a", worker: "desktop-agent" } })
+  assert.equal(create.status, 200, JSON.stringify(create.body))
+  const { id } = create.body.session, path = "/api/remote-sessions/" + id
+  assert.equal((await run("--skip-backup")).code, 0)
+  assert.equal((await database(path + "?workspace=desktop-a")).body.session.worker, "desktop-agent")
+  assert.equal((await database(path + "/frame?workspace=desktop-b")).status, 404)
+  const frame = path + "/frame?workspace=desktop-a"
+  const put = (send, data) => send(frame, { method: "POST", body: { frame_data_url: "data:image/png;base64," + data } })
+  assert.equal((await put(database, "AA==")).body.seq, 1)
+  const frameData = "A".repeat(520_000)
+  const [one, two] = await Promise.all([put(database, frameData), put(late, frameData)])
+  assert.deepEqual([one.body.seq, two.body.seq].sort(), [2, 3])
+  assert.equal((await late(frame + "&compact=1")).body.frame.frame_data_url.length, frameData.length + 22)
+  const hash = createHash("sha256").update("remote-frame:" + id).digest("hex")
+  assert.equal((await sql("SELECT part FROM core_object_chunks WHERE object_hash=?", [hash])).length, 2)
+  await sql("UPDATE core_remote_frames SET updated_at=? WHERE session_id=?", [Date.now() - 65_000, id])
+  assert.equal((await late(frame)).body.frame.frame_data_url, undefined)
+  await tick()
+  assert.equal((await sql("SELECT part FROM core_object_chunks WHERE object_hash=?", [hash])).length, 0)
+  assert.equal((await put(database, "AAAA")).body.seq, 4)
+  assert.equal((await database(path + "?workspace=desktop-a", { method: "DELETE", body: {} })).status, 200)
+  assert.equal((await late(frame)).status, 404)
+  assert.equal((await sql("SELECT session_id FROM core_remote_frames WHERE session_id=?", [id])).length, 0)
+})
 
 for (const [backend, skip] of backends) test("workspace execution commits before dispatch on " + backend, { skip }, async t => {
   let query, calls = 0

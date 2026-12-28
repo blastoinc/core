@@ -2,15 +2,22 @@
 import { Access } from "../access"
 import { decide } from "../blasto-policy"
 import { hash } from "../auth"
+import { BrowserSessions, browserFrames } from "../browser"
+import { ComponentUpdates } from "../component_updates"
 import { Hub } from "../connectors"
 import { CoreService, type Host, type WorkspaceExecution } from "../core_service"
 import { notifier } from "../email"
 import type { Fleet } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
+import { Remote } from "../remote_desktop"
+import { StackUpdates } from "../stack_updates"
 import { drain, queued, renewFirst, type Effect } from "./outbox"
+import { remoteFrames } from "./remote_frames"
 import { workOn } from "./request"
+import { MOVED, serves } from "./serve"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
+import { stopSynced } from "./trust_stops"
 import { NotLoaded } from "./unit"
 import { finishWorkspaceExecution } from "./workspace_execution"
 
@@ -109,6 +116,8 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     // One for the whole request, and one verdict: a second run does not ask Blasto Admin again.
     const licensing = new Licensing(env, storage, true)
     const heard = kind === "job" ? await liveText(store, path) : undefined
+    const mark = kind === "remote" ? (await store.query("SELECT v FROM core_meta WHERE k=?", [MOVED]))[0] : undefined
+    const remoteId = mark ? String(JSON.parse(String(mark.v)).object_id ?? "") : ""
     let changed = new Set<string>(), last: Fleet | undefined, queue: string[] = []
     const workspace = { execution: undefined as WorkspaceExecution | undefined }
     const ticket = crypto.randomUUID()
@@ -125,6 +134,12 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       }
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
+        propagateStorageErrors: true,
+        ...(kind === "remote" ? { remote: new Remote(fleet, env, remoteId, remoteFrames(store, unit)) } : {}),
+        ...(["browser", "browser-stream"].includes(kind) ? { browser: new BrowserSessions(fleet) } : {}),
+        ...(kind === "stack-update" ? { stack: new StackUpdates(fleet) } : {}),
+        ...(kind === "component-read" ? { componentUpdates: () => new ComponentUpdates(fleet, JSON.parse(env.BLASTO_UPDATE_ADAPTERS || "{}")) } : {}),
+        ...(kind === "trust" ? { stopSynced: (owner: string, stop: Record<string, string>) => stopSynced(store, unit, owner, stop) } : {}),
         ...(acceptWorkspace ? { deferWorkspace: (execution: WorkspaceExecution) => {
           const { record, current } = execution
           if (!fleet.finishCommand(record.workspace_id, record.id, { status: "running" }, current))
@@ -189,6 +204,20 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   if (down) return storageFailure(down)
   if (kind === "later" || kind === "move") return storageFailure(new StorageUnavailable(request.method + " " + url.pathname + " is not answered from the database yet"))
   try {
+    if (kind === "browser-stream" && url.searchParams.get("format") === "sse") {
+      url.searchParams.delete("format")
+      const read = () => respond(new Request(url, { headers: request.headers, signal: request.signal }), env, exec, kind)
+      const first = await read()
+      if (!first.ok) return first
+      let buffered: Response | undefined = first
+      return browserFrames(async () => {
+        if (request.signal.aborted) return null
+        if (await serves(env) !== "database") return null
+        const frame = buffered ?? await read()
+        buffered = undefined
+        return frame.ok ? frame.json<Record<string, unknown>>() : null
+      })
+    }
     if (kind === "workspaces") {
       const accepted = { execution: undefined as WorkspaceExecution | undefined }
       const response = await respond(request, env, exec, kind, execution => { accepted.execution = execution })

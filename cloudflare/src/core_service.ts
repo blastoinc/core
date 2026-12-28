@@ -120,13 +120,14 @@ export interface Host {
   broadcast(project?: string): void
   subscribe(project: string): Response
   sync(body: Heartbeat, owner: MailState, notify: Notify, current: string): any
-  stopSynced(current: string, stop: Record<string, string>): any
+  stopSynced(current: string, stop: Record<string, string>): void | Promise<void>
   snapshot(prefix: string, current: string): any
   enqueue(worker: string, kind: string, data: object): any
   /** In place of sending a notification at once: a host that sends it after its change is saved. */
   notify?: Notify
   /** In place of renewing a user's OAuth tokens at once: a host that does it after its change is saved. */
   renewOAuth?: (origin: string, user: string) => Promise<void> | void
+  propagateStorageErrors?: boolean
   deferWorkspace?: (execution: WorkspaceExecution) => void
 }
 
@@ -324,7 +325,7 @@ export class CoreService {
           const headers = { "Cache-Control": "no-store" }
           if (typeof result === "string") return new Response(result, { headers: { ...headers, "Content-Type": "text/csv; charset=utf-8" } })
           if (result.drained) {
-            this.host.stopSynced(current, result.stop)
+            await this.host.stopSynced(current, result.stop)
             this.host.broadcast()
           }
           return Response.json({ ok: true, api_version: "v1", ...result }, { headers })
@@ -633,7 +634,10 @@ export class CoreService {
     } catch (e) {
       if (isBlastoRuntimeError(e)) throw e
       // The database could not answer, or a part of Core has not moved to it. Never an invalid request.
-      if (e instanceof StorageUnavailable || e instanceof Conflict) return storageFailure(e)
+      if (e instanceof StorageUnavailable || e instanceof Conflict) {
+        if (this.host.propagateStorageErrors) throw e
+        return storageFailure(e)
+      }
       if (e && typeof e === "object" && "response" in e && (e as { response: Response }).response instanceof Response)
         return (e as { response: Response }).response
       if (e instanceof Reject) return e.response(lang)
