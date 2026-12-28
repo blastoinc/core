@@ -2,7 +2,7 @@ import { allows, ask, decide, holds, textKinds, urlFacts, verdict } from "./blas
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import { hash } from "./auth"
 import { isRequestEffectPause, RequestEffectChanged } from "./db/request_effects"
-import { Conflict, StorageUnavailable } from "./db/store"
+import { Conflict, StorageUnavailable } from "./db/errors"
 import { userKey } from "./tenants"
 import { isMessage, t, type MessageKey } from "./i18n"
 import type { Language } from "./languages"
