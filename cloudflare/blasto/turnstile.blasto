@@ -1,5 +1,5 @@
 // Which public forms Cloudflare Turnstile protects and how often they may be used.
-import { parsed, text, yes, trimmed } from "./facts.blasto";
+import { isList, isWhole, item, parsed, text, trimmed, units, whole, yes } from "./facts.blasto";
 
 export function turnstileMode(value: string): string {
     const m = parsed(value);
@@ -35,6 +35,33 @@ export function turnstilePath(value: string): string {
     const skipped = (path === "/authorize" || path === "/token") && !yes(m, "/password");
     const limit = limitFor(path);
     return `{"limit":${limit},"counted":${limit > 0 && !skipped},"action":"${skipped ? "" : actionFor(path)}"}`;
+}
+
+/// Count one attempt in the rolling 15-minute window and return the state to keep.
+/// Corrupt stored evidence returns null so the host cannot admit the attempt.
+export function turnstileAttempt(value: string): string {
+    const m = parsed(value);
+    if (!isWhole(m, "/now") || !isWhole(m, "/limit") || !isList(m, "/hits")) { return "null"; }
+    const now = whole(m, "/now", 0);
+    const limit = whole(m, "/limit", 0);
+    const window = 900000;
+    let recent: string[] = [];
+    let latest: i64 = 0;
+    for (let i: i64 = 0; i < units(m, "/hits"); i++) {
+        const entry = item("/hits", i);
+        if (!isWhole(m, entry)) { return "null"; }
+        const stamp = whole(m, entry, 0);
+        if (stamp > now - window) {
+            recent.push(`${stamp}`);
+            if (stamp > latest) { latest = stamp; }
+        }
+    }
+    const allowed = i64(recent.length) < limit;
+    if (allowed) {
+        recent.push(`${now}`);
+        if (now > latest) { latest = now; }
+    }
+    return `{"allowed":${allowed},"hits":[${recent.join(",")}],"expires":${latest + window}}`;
 }
 
 export function turnstileVerdict(value: string): boolean {

@@ -1,7 +1,7 @@
 // A Worker that exposes the direct store to the contract tests in test/direct_*.test.mjs. It opens
 // one store per request and closes it afterwards, the way the service does. Nothing imports it, so it
 // is never part of a deployed bundle.
-import { drain, queued, renewFirst } from "./outbox"
+import { drain, outboxFor, renewFirst } from "./outbox"
 import { ask, decide } from "../blasto-policy"
 import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown } from "./legacy"
 import {
@@ -96,8 +96,8 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
   },
 
   // Work for the outbox, queued as a request queues it beside its change, and the pass that does it.
-  async outboxQueue(store, { effect, key }) {
-    const { id, statement } = queued(store.dialect, effect, key)
+  async outboxQueue(store, { effect, key }, env) {
+    const { id, statement } = await outboxFor(env as Env, store).queue(effect, key)
     await store.atomic([statement])
     return id
   },

@@ -1,4 +1,4 @@
-import { durableState, type FleetState } from "./fleet_state"
+import { durableState, type AuthFlowKind, type FleetState, type OidcGrantKind } from "./fleet_state"
 import { intakePlan, intakeReply, writeUploads } from "./intake-bridge"
 import * as schedules from "./schedules"
 import { hasPermission, Refused, type User } from "./rbac"
@@ -45,8 +45,15 @@ import { WORK_TYPES, defaultTiers, effective, candidates, resolveRoute, isPaid, 
 import { taskTitle } from "./titles"
 import { resolveVoice, updateVoice } from "./voice"
 import { ensureReview, updateReviews, type ReviewJob } from "./review"
+import type { BrokerEffects } from "./sso"
 
 type Data = Record<string, any>
+export interface GithubBrowserFlow { state: string; expires: number }
+export interface GithubBrowserEffects {
+  run: BrokerEffects["run"]
+  takeFlow(matches: (flow: GithubBrowserFlow) => boolean): Promise<boolean>
+  tookFlow(): boolean
+}
 const DEFER_S = 30 // how long a job waits for a better worker to claim it
 function redirect(location: string, header: string) {
   return new Response(null, { status: 302, headers: {
@@ -574,6 +581,14 @@ export class Fleet {
   put(id: string, value: unknown) {
     this.state.put(id, value)
   }
+  spendOidcGrant(kind: OidcGrantKind, digest: string, grants: Data) {
+    delete grants[digest]
+    this.put(kind === "code" ? "idp_codes" : "idp_refresh", grants)
+    this.state.guardOidcGrant?.(kind, digest)
+  }
+  guardAuthFlow(kind: AuthFlowKind, id: string) {
+    this.state.guardAuthFlow?.(kind, id)
+  }
 
   get contextSecret() { return this.env.BLASTO_CONNECTOR_KEY }
 
@@ -949,84 +964,66 @@ export class Fleet {
   }
 
   async github(url: URL, request: Request, d: Data, admin: boolean, notify?: Notify, lang: Language = "en", current = "owner",
-      hub: Data[] = []) {
+      hub: Data[] = [], effects?: GithubBrowserEffects) {
     const fail = reject(lang)
     const owner: Owner | null = this.get("owner")
     const method = request.method
     const browser = url.pathname.startsWith("/auth/")
-    const deny = (status: number) => browser
-      ? new Response(null, { status: 302, headers: { Location: "/?oauth=error", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } })
-      : fail(status)
     const app = browser ? owner?.github : null
     const action = browser
       ? (url.pathname === "/auth/github/login" ? "oauth/start" : "oauth/" + url.pathname.slice(13))
       : url.pathname.slice(12)
-    if (browser && (!app || !["oauth/start", "oauth/callback"].includes(action))) return fail(403)
-    const flow = browser ? "gh_flow" : "oauth"
     const id: string | undefined = app ? app.id : this.env.GITHUB_CLIENT_ID
     const secret: string | undefined = app ? app.secret : this.env.GITHUB_CLIENT_SECRET
     const oauth_configured = !!(id && secret)
     if (!admin && !browser) return fail(401)
     if (browser) {
-      const callback = action === "oauth/callback"
-      // GitHub redirects with GET; only the same-origin POST consumes state (keeps GETs read-only).
-      if (callback && request.method === "GET") {
-        const pending = this.get(flow)
-        if (!pending || cookie(request, flow) !== pending.state || pending.expires < Date.now() ||
-            !equal(url.searchParams.get("state") ?? "", pending.state)) return deny(403)
-        if (url.searchParams.get("error") || !url.searchParams.get("code")) return deny(403)
-        return continueWithPost()
-      }
-      const redirect_uri = url.origin + (browser ? "/auth/github/callback" : "/api/github/oauth/callback")
+      const deny = () => new Response(null, { status: 302, headers: {
+        Location: "/?oauth=error", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+      } })
+      if (!owner || !app) return effects?.tookFlow() ? deny() : fail(403)
       if (action === "oauth/start" && id && secret) {
-        if (browser) {
-          const { target, header } = this.beginLogin(url, id)
-          return redirect(target, header)
-        }
-        const state =
-          crypto.randomUUID() + "." + encodeURIComponent(url.searchParams.get("project") || "default")
-        this.put(flow, { state, expires: Date.now() + 600000 })
-        return json({
-          url:
-            "https://github.com/login/oauth/authorize?" +
-            new URLSearchParams({ client_id: id, scope: "repo", state, redirect_uri }),
+        const { target, header } = this.beginLogin(url, id)
+        return redirect(target, header)
+      }
+      if (action !== "oauth/callback") return fail(403)
+      const state = url.searchParams.get("state") ?? "", bound = cookie(request, "gh_flow")
+      const code = url.searchParams.get("code"), error = url.searchParams.get("error")
+      const matches = (pending?: GithubBrowserFlow | null) => decide("githubBrowser", { step: "flow",
+        cookie_match: typeof pending?.state === "string" && bound === pending.state,
+        state_match: typeof pending?.state === "string" && equal(state, pending.state),
+        expires: pending?.expires, now: Date.now(),
+      }) === "ok"
+      // GitHub redirects with GET; only the same-origin POST consumes state (keeps GETs read-only).
+      if (method === "GET") return matches(this.get("gh_flow")) && code && !error ? continueWithPost() : deny()
+      const before = JSON.stringify(owner)
+      if (effects) {
+        const ownerDigest = await hash(before)
+        // Keep the owner check across the fresh database reads after each effect.
+        const taken = await effects.run("github-flow", null, async () => ({ ownerDigest, ok: await effects.takeFlow(matches) }))
+        if (decide("githubBrowser", { step: "consumed", taken: taken.ok,
+          owner_current: taken.ownerDigest === ownerDigest }) !== "ok") return deny()
+      } else {
+        if (!matches(this.get("gh_flow"))) return deny()
+        this.put("gh_flow", null)
+      }
+      if (!code || error) return deny()
+      const fetchLogin = async () => {
+        const result = await fetch("https://github.com/login/oauth/access_token", {
+          method: "POST", redirect: "manual",
+          headers: { Accept: "application/json", "Content-Type": "application/json" },
+          body: JSON.stringify({ client_id: id, client_secret: secret, code, redirect_uri: url.origin + "/auth/github/callback" }),
         })
+        valid(result.ok)
+        const { access_token } = await result.json<Data>()
+        return (await githubApi("user", access_token)).login
       }
-      if (callback || action === "connect") {
-        let token = d.token
-        if (callback) {
-          const pending = this.get(flow)
-          if (
-            !pending || (browser && cookie(request, flow) !== pending.state) ||
-            pending.expires < Date.now() ||
-            !equal(url.searchParams.get("state") ?? "", pending.state)
-          )
-            return deny(403)
-          this.put(flow, null)
-          if (url.searchParams.get("error") || !url.searchParams.get("code")) return deny(403)
-          const result = await fetch("https://github.com/login/oauth/access_token", {
-            method: "POST",
-            redirect: "manual",
-            headers: { Accept: "application/json", "Content-Type": "application/json" },
-            body: JSON.stringify({
-              client_id: id,
-              client_secret: secret,
-              code: url.searchParams.get("code"),
-              redirect_uri,
-            }),
-          })
-          valid(result.ok)
-          token = (await result.json<Data>()).access_token
-        }
-        const { login } = await githubApi("user", token)
-        if (browser) {
-          if (!owner || !app || login.toLowerCase() !== app.user.toLowerCase() ||
-              JSON.stringify(this.get("owner")) !== JSON.stringify(owner)) return deny(403)
-          notify?.(owner, "security_alert", "New GitHub login to Blasto Core.")
-          return redirect("/", (await startSession(this, "owner", ["fed"])).cookie)
-        }
-      }
-      return fail(403)
+      const login = effects ? await effects.run("github-user", null, fetchLogin) : await fetchLogin()
+      if (decide("githubBrowser", { step: "account", login, expected: app.user,
+        owner_current: JSON.stringify(this.get("owner")) === before,
+      }) !== "ok") return deny()
+      notify?.(owner, "security_alert", "New GitHub login to Blasto Core.")
+      return redirect("/", (await startSession(this, "owner", ["fed"])).cookie)
     }
     const route = decide("githubRoute", { method, action })
     valid(route)
