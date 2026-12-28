@@ -1,0 +1,332 @@
+// A Worker that exposes the direct store to the contract tests in test/direct_*.test.mjs. It opens
+// one store per request and closes it afterwards, the way the service does. Nothing imports it, so it
+// is never part of a deployed bundle.
+import { ask, decide } from "../blasto-policy"
+import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown } from "./legacy"
+import {
+  insertIfAbsent, lockGuard, openStore, retrying, revise, storageFailure, upsert,
+  Conflict, StorageUnavailable, type SqlValue, type Statement, type Store, type StoreEnv,
+} from "./store"
+import { NotLoaded, Unit, type Tools } from "./unit"
+import { Fleet } from "../fleet"
+import { unitState } from "../fleet_state"
+import type { Env } from "../index"
+import { fleetCalls, withFleet } from "./request"
+import { updateReviews } from "../review"
+import { hash } from "../auth"
+
+type Row = Record<string, SqlValue>
+// A statement as the tests write it: plain SQL, or one of the portable builders.
+type Spec = Statement | { upsert: [string, string[], Row] } | { insertIfAbsent: [string, string[], Row] }
+  | { revise: [string, Row, Row, number] } | { lockGuard: [string, number] }
+
+function statement(store: Store, spec: Spec): Statement {
+  if ("upsert" in spec) return upsert(store.dialect, ...spec.upsert)
+  if ("insertIfAbsent" in spec) return insertIfAbsent(store.dialect, ...spec.insertIfAbsent)
+  if ("revise" in spec) return revise(...spec.revise)
+  if ("lockGuard" in spec) return lockGuard(...spec.lockGuard)
+  return spec
+}
+
+const revision = async (store: Store, name: string) =>
+  Number((await store.query("SELECT revision FROM core_locks WHERE name=?", [name]))[0]?.revision ?? -1)
+
+const seal = async (value: unknown) => ({ sealed: value, nonce: crypto.randomUUID() })
+
+// The stand-in for decryption, and the other things a unit needs from the service.
+const tools = (extra: Partial<Tools> = {}): Tools => ({ tenant: "acme", seal, open: async sealed => sealed.sealed, ...extra })
+const credentials = (unit: Unit, sections: string[]) =>
+  Object.fromEntries(sections.filter(name => name.startsWith("cred:")).map(name => [name.slice(5), unit.get(name.slice(5))]))
+
+// Arguments and answers of the fleet logic that JSON cannot carry.
+const revive = (value: any) => value && typeof value === "object" && Array.isArray(value.$map) ? new Map(value.$map) : value
+const plain = async (value: any) => value instanceof Response ? { status: value.status, body: await value.json() }
+  : value instanceof Map ? { $map: [...value] } : value ?? null
+
+// Call methods of the fleet logic by name. A call that throws is answered with its message. `swallow`
+// is work that catches the refusal of state it was not given, and goes on.
+async function called(fleet: any, calls: [string, ...unknown[]][], swallow = false) {
+  const results = []
+  for (const [method, ...args] of calls) {
+    try {
+      results.push(await plain(await fleet[method](...args.map(revive))))
+    } catch (error) {
+      if (error instanceof NotLoaded && !swallow) throw error
+      results.push({ threw: String((error as Error)?.message ?? error) })
+    }
+  }
+  return results
+}
+
+const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => Promise<unknown>> = {
+  // Methods of the fleet logic called one after another on the request's store, each its own piece of work.
+  // Calls in one inner list are started together. A call that fails is answered with its message.
+  async calls(store, { groups }, env) {
+    const fleet: any = fleetCalls(env as Env, store), results = []
+    for (const group of groups as [string, ...unknown[]][][])
+      results.push(await Promise.all(group.map(([method, ...args]) =>
+        fleet[method](...args.map(revive)).then(plain, (error: Error) => ({ threw: String(error?.message ?? error) })))))
+    return results
+  },
+
+  // One call of the API as the service hands it to the fleet logic, as one piece of work on the database.
+  // A call with a `token` is a worker's. The service prepares the token, its digest and a new token's value.
+  async route(_, { url, method = "GET", body = {}, token = "", current = "owner", kind }, env) {
+    const digest = token ? await hash(token) : "", target = new URL(url, "https://core.example")
+    if (!token && target.pathname === "/api/nodes/tokens") {
+      const tid = crypto.randomUUID(), value = tid + "." + crypto.randomUUID() + crypto.randomUUID()
+      Object.assign(body, { tid, value, hash: await hash(value) })
+    }
+    let tries = 0
+    const response = await withFleet(env as Env, [], fleet => {
+      tries++
+      return fleet.run(target, method, body, !token, token, digest, {}, undefined, current)
+    }, kind)
+    return { status: response?.status ?? 0, body: response ? await response.json() : null, tries }
+  },
+
+  // The saved provider accounts that a request's fleet logic knows.
+  async accounts(_, { current = "owner" }, env) {
+    let tries = 0
+    const ids = await withFleet(env as Env, [], fleet => (tries++, fleet.connections("", current).accounts.map(account => account.id)))
+    return { ids, tries }
+  },
+
+  // The review of jobs that sync workers reported, on a request's own state.
+  async review(_, { project, body }, env) {
+    let tries = 0
+    const response = await withFleet(env as Env, [], (_fleet, unit) => (tries++, updateReviews(unitState(unit), project, {}, body)))
+    return { status: response.status, body: await response.json(), tries }
+  },
+
+  // A whole request as the service runs it: its own store, state, encryption and retries. `set` writes
+  // paths of the fleet document. `between` is another request that commits during the first try.
+  // `fail` is work that fails after it made its changes.
+  async request(_, { sections, calls = [], set = [], between, env: extra = {}, swallow, fail }, env) {
+    const all = { ...env, ...extra } as Env
+    let tries = 0
+    const results = await withFleet(all, sections, async (fleet, unit) => {
+      if (++tries === 1 && between) await operations.request(_, between, env)
+      const doc = unit.guarded(JSON.parse(unit.doc))
+      for (const [path, value] of set as [string[], unknown][]) {
+        let at: any = doc
+        for (const key of path.slice(0, -1)) at = at[key] ??= {}
+        at[path[path.length - 1]] = value
+      }
+      if (set.length) unit.doc = JSON.stringify(doc)
+      const answers = await called(fleet, calls, swallow)
+      if (fail) throw new RangeError("the work failed")
+      return answers
+    })
+    return { results, tries }
+  },
+
+  // Changes made together that then fail: none of them may be left in the unit.
+  async unitAtomic(store, { sections, put = {}, set = [] }) {
+    const unit = await Unit.open(store, sections, tools())
+    let threw = false
+    try {
+      unit.atomic(() => {
+        for (const [key, value] of Object.entries(put)) unit.put(key, value)
+        const doc = JSON.parse(unit.doc)
+        for (const [[field, ...path], value] of set as [string[], unknown][]) {
+          let at = doc
+          for (const name of [field, ...path].slice(0, -1)) at = at[name]
+          at[[field, ...path].at(-1)!] = value
+        }
+        unit.doc = JSON.stringify(doc)
+        throw new Error("stop")
+      })
+    } catch {
+      threw = true
+    }
+    return { threw, doc: JSON.parse(unit.doc), credentials: credentials(unit, sections), statements: await unit.commit() }
+  },
+
+  // The real fleet logic on one request's state. Each call names a method and its arguments. A call
+  // that throws is answered with its message, and the request still commits what the others changed.
+  async fleet(store, { sections, initial, env = {}, calls, between }) {
+    const unit = await Unit.open(store, sections, tools({ initial }))
+    const results = await called(Fleet.on(env, unitState(unit)), calls)
+    if (between) await operations.fleet(store, between)
+    return { results, statements: await unit.commit() }
+  },
+
+  // One request's state: the loaded fields of the fleet document and the loaded credentials.
+  // `between` is another request that commits after the rows are read and before their split values are.
+  async unitRead(store, { sections, initial, between }) {
+    let reads = 0
+    const racing: Store = { ...store, atomic: async statements => {
+      if (between && ++reads === 2) await operations.unitWrite(store, between)
+      return store.atomic(statements)
+    } }
+    const unit = await Unit.open(racing, sections, tools({ initial }))
+    return { doc: JSON.parse(unit.doc), credentials: credentials(unit, sections) }
+  },
+  // Load, change and commit. `set` and `remove` take paths into the fleet document and `put` takes
+  // credentials, where null deletes. `between` is a second request that commits first.
+  async unitWrite(store, { sections, set = [], remove = [], put = {}, locks, between, beside = [] }) {
+    const unit = await Unit.open(store, sections, tools({ locks }))
+    const doc = unit.guarded(JSON.parse(unit.doc))
+    for (const [path, value] of set as [string[], unknown][]) {
+      let at: any = doc
+      for (const key of path.slice(0, -1)) at = at[key] ??= {}
+      at[path[path.length - 1]] = value
+    }
+    for (const path of remove as string[][]) {
+      let at: any = doc
+      for (const key of path.slice(0, -1)) at = at?.[key]
+      if (at) delete at[path[path.length - 1]]
+    }
+    unit.doc = JSON.stringify(doc)
+    for (const [id, value] of Object.entries(put)) unit.put(id, value)
+    unit.beside((beside as Spec[]).map(spec => statement(store, spec)))
+    if (between) await operations.unitWrite(store, between)
+    return { statements: await unit.commit() }
+  },
+  // What reading a field or a credential answers when only `sections` are loaded.
+  async unitUse(store, { sections, field, credential }) {
+    const unit = await Unit.open(store, sections, tools())
+    return credential ? unit.get(credential) : (unit.guarded(JSON.parse(unit.doc))[field] ?? null)
+  },
+
+  dialect: async store => store.dialect,
+  // The move of the Durable Object's state. The stand-in seal marks a value the way encryption would.
+  legacyRows: async (_, { source, tables }) => legacyRows(source, seal, tables),
+  legacyWrite: async (store, { source, from, count }) => legacyWrite(store, (await legacyRows(source, seal)).rows, from, count),
+  legacyCheck: async (store, { source, from, count }) => {
+    const { rows } = await legacyRows(source, seal)
+    return { ...await legacyCheck(store, rows, from, count), counts: (await legacyCounts(store, rows)).filter(row => row.expected !== row.stored) }
+  },
+  // The tables the insert-or-update rule refuses.
+  twoUniqueKeys: async (_store, tables: string[]) => tables.filter(table => ask("storeUpsert", table)),
+  query: (store, [sql, params]) => store.query(sql, params),
+  run: (store, [sql, params]) => store.run(sql, params),
+  atomic: (store, specs: Spec[]) => store.atomic(specs.map(spec => statement(store, spec))),
+
+  // Read, then write only if nobody else wrote. A lost race reloads and tries again.
+  // `collide` makes that many attempts lose to a writer that gets in between the read and the write.
+  async bump(store, { name, collide = 0 }) {
+    let attempts = 0
+    return retrying(async () => {
+      const seen = await revision(store, name)
+      if (++attempts <= collide) await store.atomic([lockGuard(name, seen)])
+      await store.atomic([lockGuard(name, seen),
+        { sql: "INSERT INTO core_meta (k, v) VALUES (?, ?)", params: [name + ":" + seen, String(attempts)] }])
+      return { revision: seen + 1, attempts }
+    }, async () => {})
+  },
+
+  // Lease one queued job to one worker. The job row and the worker's lock change together or not at all.
+  async claim(store, { project, task, worker, now }) {
+    return retrying(async () => {
+      const [job] = await store.query("SELECT status, revision FROM core_jobs WHERE project_id=? AND task_id=?", [project, task])
+      if (job?.status !== "queued") return { claimed: false }
+      const lock = "claim:" + worker
+      const absent = insertIfAbsent(store.dialect, "core_locks", ["name"], { name: lock, revision: 0 })
+      await store.run(absent.sql, absent.params)
+      await store.atomic([
+        revise("core_jobs", { status: "running", node_id: worker, lease_id: worker + ":" + task, lease_expires_at: now + 60_000, updated_at: now },
+          { project_id: project, task_id: task }, Number(job.revision)),
+        lockGuard(lock, await revision(store, lock)),
+      ])
+      return { claimed: true }
+    })
+  },
+
+  // MySQL only: lock the row, then write, on one connection.
+  async locked(store, { name }) {
+    if (!store.transaction) throw new RangeError("this database has no interactive transactions")
+    return store.transaction(async tx => {
+      const [row] = await tx.query("SELECT revision FROM core_locks WHERE name=? FOR UPDATE", [name])
+      await tx.atomic([lockGuard(name, Number(row.revision))])
+      return Number(row.revision) + 1
+    })
+  },
+
+  // A transaction that fails half way leaves nothing behind.
+  async abandoned(store, { name }) {
+    if (!store.transaction) throw new RangeError("this database has no interactive transactions")
+    return store.transaction(async tx => {
+      await tx.run("INSERT INTO core_meta (k, v) VALUES (?, ?)", [name, "half"])
+      await tx.atomic([lockGuard(name, 999)])
+    })
+  },
+
+  // A caller that catches a failed write inside a transaction still gets nothing saved.
+  async caught(store, { name, single }) {
+    if (!store.transaction) throw new RangeError("this database has no interactive transactions")
+    return store.transaction(async tx => {
+      const half = { sql: "INSERT INTO core_meta (k, v) VALUES (?, ?)", params: [name, "half"] }
+      // `single` sends the statements one by one: the first is applied, the second clashes with it.
+      if (single) {
+        await tx.run(half.sql, half.params)
+        await tx.run(half.sql, half.params).catch(() => {})
+      } else await tx.atomic([half, lockGuard(name, 999)]).catch(() => {})
+      return "carried on"
+    })
+  },
+
+  // Two writes started together on one connection: the second is refused, not mixed into the first.
+  // A statement sent on its own while a transaction is open. Answers what became of each.
+  async beside(store, { name }) {
+    const answers = await Promise.allSettled([
+      store.atomic([{ sql: "INSERT INTO core_meta (k, v) VALUES (?, ?)", params: [name + ":in", "1"] }, { sql: "INSERT INTO core_meta (k, v) VALUES (?, ?)", params: [name + ":in", "1"] }]),
+      store.run("INSERT INTO core_meta (k, v) VALUES (?, ?)", [name + ":beside", "1"]),
+      store.query("SELECT 1 AS n"),
+    ])
+    return answers.map(answer => answer.status === "fulfilled" ? "done" : String(answer.reason?.fault ?? answer.reason?.message))
+  },
+
+  async overlap(store, { name }) {
+    const write = (k: string) => store.atomic([{ sql: "INSERT INTO core_meta (k, v) VALUES (?, ?)", params: [k, "1"] }])
+    const answers = await Promise.allSettled([write(name + ":a"), write(name + ":b")])
+    return answers.map(answer => answer.status === "fulfilled" ? "saved" : String(answer.reason?.message))
+  },
+
+  // Whether each column takes the width the MySQL schema gives it. Answers the columns that do not.
+  widths: async (_store, columns: [string, number][]) => columns.filter(([name, width]) =>
+    decide("storeFits", { columns: [name], chars: [width || 10_000_000] }) !== "" ||
+    (width ? decide("storeFits", { columns: [name], chars: [width + 1] }) !== name : false)).map(([name]) => name),
+
+  // Lock two rows in the given order. Two callers with opposite orders deadlock, and MySQL stops one of them.
+  async cross(store, { first, second, pause }) {
+    let attempts = 0
+    return retrying(async () => {
+      attempts++
+      await store.transaction!(async tx => {
+        const lock = async (name: string) =>
+          Number((await tx.query("SELECT revision FROM core_locks WHERE name=? FOR UPDATE", [name]))[0].revision)
+        const one = await lock(first)
+        await new Promise(resolve => setTimeout(resolve, pause))
+        await tx.atomic([lockGuard(second, await lock(second)), lockGuard(first, one)])
+      })
+      return attempts
+    })
+  },
+}
+
+export default {
+  async fetch(request: Request, env: StoreEnv): Promise<Response> {
+    const { op, input } = await request.json<{ op: string; input: unknown }>()
+    let store: Store | undefined
+    try {
+      store = await openStore(env)
+      return Response.json({ result: await operations[op](store, input, env) ?? null })
+    } catch (error) {
+      if (error instanceof Conflict || error instanceof StorageUnavailable) {
+        const response = storageFailure(error)
+        // The cause is for a failing test's output. The service never returns it.
+        const cause = (error.cause as Error)?.message
+        return Response.json({ ...await response.json<object>(), fault: error instanceof Conflict ? error.fault : undefined, cause },
+          { status: response.status, headers: response.headers })
+      }
+      if (error instanceof RangeError) return Response.json({ error: "range", message: error.message }, { status: 400 })
+      if (error instanceof NotLoaded) return Response.json({ error: "not_loaded", section: error.section }, { status: 400 })
+      if (error instanceof LegacyUnknown) return Response.json({ error: error.reason, source: error.source, key: error.key }, { status: 400 })
+      throw error
+    } finally {
+      await store?.close()
+    }
+  },
+}

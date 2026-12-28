@@ -1,3 +1,5 @@
+import type { FleetState } from "./fleet_state"
+
 interface Review {
   version: string
   cleared: boolean
@@ -21,7 +23,8 @@ export function ensureReview(job: ReviewJob, version?: string) {
 }
 
 type Data = Record<string, any>
-export function updateReviews(sql: SqlStorage, project: string, jobs: Data, body: Data, allowed: (job: ReviewJob) => boolean = () => true) {
+type Synced = Pick<FleetState, "syncedJobs" | "saveSyncedJob">
+export function updateReviews(state: Synced, project: string, jobs: Data, body: Data, allowed: (job: ReviewJob) => boolean = () => true) {
   const { action, items } = body
   const reject = (status: number) => Response.json({ error: "Request rejected" }, { status })
   if (!Object.keys(body).every(k => ["project", "action", "items", "value"].includes(k)) ||
@@ -41,7 +44,12 @@ export function updateReviews(sql: SqlStorage, project: string, jobs: Data, body
     seen.add(item.task_id)
   }
 
-  // Fleet.run writes its in-memory document only on success. Defer SQL writes
+  // Jobs of sync workers are stored apart from the fleet document. All of them are read at once.
+  const key = (task_id: string) => project === "default" ? task_id : project + "/" + task_id
+  const apart = items.filter(item => !Object.hasOwn(jobs, item.task_id)).map(item => key(item.task_id))
+  const stored = new Map(state.syncedJobs(apart).map((data, index) => [apart[index], data]))
+
+  // Fleet.run writes its in-memory document only on success. Defer the other writes
   // until the whole batch passes, then commit both in the same transaction.
   const synced = new Map<string, ReviewJob>()
   const updated: { task_id: string; version: string }[] = []
@@ -51,10 +59,9 @@ export function updateReviews(sql: SqlStorage, project: string, jobs: Data, body
       job = jobs[task_id]
       ensureReview(job, "fleet/" + project + "/" + task_id)
     } else {
-      const id = project === "default" ? task_id : project + "/" + task_id
-      const [row] = sql.exec("SELECT data FROM jobs WHERE id=?", id).toArray()
-      if (!row) return reject(409)
-      job = JSON.parse(String(row.data))
+      const id = key(task_id), data = stored.get(id)
+      if (typeof data !== "string") return reject(409)
+      job = JSON.parse(data)
       ensureReview(job, "sync/" + id)
       synced.set(id, job)
     }
@@ -70,6 +77,6 @@ export function updateReviews(sql: SqlStorage, project: string, jobs: Data, body
     r.version = crypto.randomUUID()
     updated.push({ task_id, version: r.version })
   }
-  for (const [id, job] of synced) sql.exec("UPDATE jobs SET data=? WHERE id=?", JSON.stringify(job), id)
+  for (const [id, job] of synced) state.saveSyncedJob(id, JSON.stringify(job))
   return Response.json({ ok: true, count: updated.length, items: updated })
 }
