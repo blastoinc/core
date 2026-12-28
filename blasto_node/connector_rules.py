@@ -29,6 +29,10 @@ DETAILS = {
     "usps": ["client_id", "environment"],
     "amazon": ["client_id", "region"],
     "auth0": ["domain", "client_id"],
+    "r2": ["r2_account_id", "bucket", "region"],
+    "appstore": ["issuer_id", "key_id", "bundle_id"],
+    "apns": ["team_id", "key_id", "bundle_id"],
+    "cloudkit": ["container", "key_id", "environment"],
 }
 # Where each service gives a token for a client ID and secret, live and for tests.
 SIGN_IN = {
@@ -107,7 +111,7 @@ def detail(provider, name, given):
     if name == "region" and provider == "aws":
         return label(value.lower()) if "-" in value else ""
     if name == "region":
-        return matching("na|eu|fe" if provider == "amazon" else "us|eu", value.lower())
+        return matching({"amazon": "na|eu|fe", "r2": "global|eu|us|fedramp"}.get(provider, "us|eu"), value.lower())
     if name == "client_id" and provider != "azure":
         return matching("[a-zA-Z0-9._-]+")
     if name == "site":
@@ -118,7 +122,13 @@ def detail(provider, name, given):
         return matching(r"(?!.*\.\.)[a-zA-Z0-9][a-zA-Z0-9.-]{0,127}")
     return {
         "domain": lambda: shopify_domain(value) if provider == "shopify" else public_host(host_of(value)),
-        "environment": lambda: matching("production|sandbox", value.lower()),
+        "environment": lambda: matching("production|development" if provider == "cloudkit" else "production|sandbox", value.lower()),
+        "r2_account_id": lambda: matching("[a-f0-9]{32}", value.lower()),
+        "bucket": lambda: label(value),
+        "issuer_id": lambda: matching("[a-zA-Z0-9-]+"),
+        "team_id": lambda: matching("[a-zA-Z0-9]+"),
+        "bundle_id": lambda: matching("[a-zA-Z0-9.-]+"),
+        "container": lambda: matching(r"iCloud[.](?!.*\.\.)[a-zA-Z0-9._-]+"),
         "subdomain": lambda: label(host_of(value).removesuffix("." + provider + ".com")),
         "cloud_name": lambda: matching("[a-zA-Z0-9_-]+"),
         "consumer_key": lambda: matching("[a-zA-Z0-9_-]+"),
@@ -184,14 +194,38 @@ def plan(e):
                        address="https://login.microsoftonline.com/" + saved["tenant_id"] + "/oauth2/v2.0/token")
         elif not token:
             return refusal(missing)
-    elif provider == "gcp" and pasted:
+    elif provider == "r2":
+        if missing := absent("r2_account_id access_key_id secret_access_key"):
+            return refusal(missing)
+        # Buckets that must stay in one place have an address of their own. A key for one bucket cannot list the others.
+        place = saved.get("region") or "global"
+        host = saved["r2_account_id"] + ("" if place == "global" else "." + place) + ".r2.cloudflarestorage.com"
+        bucket = saved.get("bucket", "")
+        out.update(profile=f"GET https://{host}/" + (bucket + "?list-type=2&max-keys=1" if bucket else ""), exchange="aws",
+                   headers={}, region="auto", service="s3")
+    elif provider in ("appstore", "apns", "cloudkit"):
+        names = {"appstore": "issuer_id key_id bundle_id", "apns": "team_id key_id bundle_id", "cloudkit": "container key_id"}
+        if missing := absent(names[provider] + " private_key"):
+            return refusal(missing)
+        if not e.get("pem"):
+            return refusal(advice="hub_private_key_invalid")
+        if provider == "cloudkit":
+            place = saved.get("environment") or "production"
+            out.update(exchange="cloudkit", headers={}, profile="GET https://api.apple-cloudkit.com/database/1/"
+                       + saved["container"] + "/" + place + "/public/users/caller")
+        elif provider == "appstore":
+            out.update(exchange="apple", issuer=saved["issuer_id"], audience="appstoreconnect-v1", bundle=saved["bundle_id"])
+        else:
+            # Apple checks this key only with a real notification, so a test signs and sends nothing.
+            out.update(exchange="apple", issuer=saved["team_id"], note="hub_note_push_key")
+    elif provider in ("gcp", "firebase") and pasted:
         if has.get("service_account_json"):
             # The file must name an account and hold a private key.
             file = e.get("key_file")
             if not isinstance(file, dict) or not all(file.get(k) for k in ("client_email", "private_key", "pem")):
                 return refusal(advice="hub_key_file_invalid")
             out.update(exchange="service_account", address="https://oauth2.googleapis.com/token",
-                       scope="https://www.googleapis.com/auth/cloud-platform")
+                       scope="https://www.googleapis.com/auth/" + ("firebase.readonly" if provider == "firebase" else "cloud-platform"))
         elif not token:
             return refusal("service_account_json")
     elif provider == "twilio":
@@ -374,7 +408,7 @@ def outcome(e):
     elif code == "missing_permissions":
         key = "hub_fail_permission"
     # These services answer a wrong key with 400 or 403 instead of 401.
-    elif status == 403 and provider in ("aws", "datadog", "easypost") or status == 400 and test and provider in ("xai", "gemini", "resend", "plaid", "gmaps"):
+    elif status == 403 and provider in ("aws", "datadog", "easypost", "r2") or status == 400 and test and provider in ("xai", "gemini", "resend", "plaid", "gmaps"):
         key = "hub_fail_key"
     elif status == 401:
         key = wrong

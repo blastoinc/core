@@ -63,7 +63,12 @@
     "exchanges": {
       "aws": "Signature Version 4 for STS GetCallerIdentity",
       "azure": "client_credentials at login.microsoftonline.com for the saved tenant",
-      "gcp": "RS256 service account assertion at oauth2.googleapis.com. The key file must be JSON with a client_email and a PEM private_key, and its token_uri is ignored. The policy learns only whether it has them."
+      "gcp": "RS256 service account assertion at oauth2.googleapis.com. The key file must be JSON with a client_email and a PEM private_key, and its token_uri is ignored. The policy learns only whether it has them. firebase does the same with the scope firebase.readonly.",
+      "r2": "Signature Version 4 for s3 in the region auto, with the hash of the empty body. A saved bucket is tested instead of the list of buckets.",
+      "appstore": "An ES256 token with issuer_id, key_id and bundle_id that ends after 20 minutes. The test looks up an order that does not exist, which Apple answers with 200.",
+      "apns": "An ES256 token with team_id and key_id. The test signs it, sends nothing and passes with a note, because Apple checks the key only with a real notification.",
+      "cloudkit": "ECDSA over the time, the hash of the empty body and the path, for the public database. The three X-Apple-CloudKit-Request headers carry it.",
+      "private_key": "The policy learns only whether the text looks like a private key. A key that cannot sign returns hub_private_key_invalid before any request."
     }
   },
   "sign_in_refresh": "Core renews an OAuth access token that has ended or ends within 60 seconds before a test or request, and once for each request when the service itself answers 401. The policy decides from the stage of the request, the HTTP status and whether that request was already retried. Other statuses and stages never renew. The new grant is saved first and replaces the old one with its end. When the sign-in server gives no expires_in, the new grant has no known end and is renewed only after a 401. A refresh that is refused, or impossible after expiry, returns an error that asks the user to connect again. A temporary refresh failure does not stop a request while the token is valid.",

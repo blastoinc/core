@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { generateKeyPairSync, createVerify } from "node:crypto"
+import { generateKeyPairSync, createVerify, verify } from "node:crypto"
 import { readFileSync } from "node:fs"
 import test from "node:test"
 import { buildSync } from "esbuild"
@@ -139,6 +139,98 @@ test("an Azure connection keeps its access token when only the name changes", as
   const calls = answer(t, {})
   assert.equal((await check()).status, 200)
   assert.deepEqual(calls.map(x => x.headers.Authorization), ["Bearer " + secret])
+})
+
+// One key as Apple writes it, and as openssl writes it with its parameters first.
+function appleKeys() {
+  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" })
+  return { publicKey, files: [privateKey.export({ type: "pkcs8", format: "pem" }),
+    "-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n-----END EC PARAMETERS-----\n" + privateKey.export({ type: "sec1", format: "pem" })] }
+}
+
+test("the App Store gets a signed token", async t => {
+  const { publicKey, files } = appleKeys(), settings = { issuer_id: "i-1", key_id: "K1", bundle_id: "com.example.cafe" }
+  for (const private_key of files) {
+    const { api, id, check, account } = await saved({ provider: "appstore", settings, credentials: { private_key } })
+    assert.doesNotMatch(JSON.stringify(account), /PRIVATE/)
+    const calls = answer(t, { status: 1 })
+    const tested = await check()
+    assert.equal(tested.status, 200, tested.error)
+    assert.equal(calls[0].url, "https://api.storekit.apple.com/inApps/v1/lookup/BLASTOCHECK")
+    const [head, claims, signature] = calls[0].headers.Authorization.slice(7).split(".")
+    const decoded = part => JSON.parse(Buffer.from(part, "base64url"))
+    assert.deepEqual(decoded(head), { alg: "ES256", kid: "K1", typ: "JWT" })
+    const { iat, ...rest } = decoded(claims)
+    assert.deepEqual(rest, { iss: "i-1", exp: iat + 1200, aud: "appstoreconnect-v1", bid: "com.example.cafe" })
+    assert.ok(verify("sha256", head + "." + claims, { key: publicKey, dsaEncoding: "ieee-p1363" }, Buffer.from(signature, "base64url")))
+    t.mock.restoreAll()
+    for (const broken of ["tea", "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----"]) {
+      await api("accounts/" + id, { credentials: { private_key: broken } }, "PATCH")
+      const none = answer(t, {})
+      assert.deepEqual([(await check()).error, none.length], [messages.hub_private_key_invalid, 0])
+      t.mock.restoreAll()
+    }
+  }
+})
+
+test("a push key is only signed with", async t => {
+  const { api, id, check } = await saved({ provider: "apns", settings: { team_id: "T1", key_id: "K1", bundle_id: "com.example.cafe" },
+    credentials: { private_key: appleKeys().files[0] } })
+  const calls = answer(t, [500])
+  const tested = await check()
+  assert.deepEqual([tested.status, tested.health, tested.note], [200, "ok", messages.hub_note_push_key])
+  assert.deepEqual((await api("actions/invoke", { account_id: id, action: "profile" })).result, {})
+  assert.equal(calls.length, 0)
+})
+
+test("CloudKit gets a signature in its headers", async t => {
+  const { publicKey, files } = appleKeys()
+  const path = "/database/1/iCloud.com.example.cafe/development/public/users/caller"
+  for (const private_key of files) {
+    const { check } = await saved({ provider: "cloudkit", credentials: { private_key },
+      settings: { container: "iCloud.com.example.cafe", key_id: "0a", environment: "development" } })
+    // Many signatures, because a number can need a zero in front or lose one.
+    for (let i = 0; i < 40; i++) {
+      const calls = answer(t, {})
+      assert.equal((await check()).status, 200)
+      assert.equal(calls[0].url, "https://api.apple-cloudkit.com" + path)
+      const sent = calls[0].headers, name = "X-Apple-CloudKit-Request-"
+      assert.deepEqual([sent[name + "KeyID"], sent.Authorization], ["0a", undefined])
+      assert.match(sent[name + "ISO8601Date"], /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/)
+      const text = sent[name + "ISO8601Date"] + ":47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:" + path
+      assert.ok(verify("sha256", text, publicKey, Buffer.from(sent[name + "SignatureV1"], "base64")))
+      t.mock.restoreAll()
+    }
+  }
+})
+
+test("R2 signs a request for storage", async t => {
+  const { check } = await saved({ provider: "r2", settings: { r2_account_id: "0a".repeat(16), region: "eu", bucket: "cafe" },
+    credentials: { access_key_id: "AKIDEXAMPLE", secret_access_key: "test_secret" } })
+  const calls = answer(t, {})
+  assert.equal((await check()).status, 200)
+  assert.equal(calls[0].url, "https://" + "0a".repeat(16) + ".eu.r2.cloudflarestorage.com/cafe?list-type=2&max-keys=1")
+  assert.match(calls[0].headers.Authorization, /\/auto\/s3\/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date,/)
+  t.mock.restoreAll()
+  answer(t, [403])
+  assert.equal((await check()).error, messages.hub_fail_key)
+  // The list example of the Amazon S3 guide.
+  const { awsHeaders } = await import("data:text/javascript;base64," + Buffer.from(buildSync({ entryPoints: ["src/signing.ts"],
+    bundle: true, format: "esm", write: false }).outputFiles[0].text).toString("base64"))
+  const { Authorization } = await awsHeaders("https://examplebucket.s3.amazonaws.com/?max-keys=2&prefix=J", "s3", "us-east-1",
+    { access_key_id: "AKIAIOSFODNN7EXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" }, new Date("2013-05-24T00:00:00Z"))
+  assert.ok(Authorization.endsWith("=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"))
+})
+
+test("Firebase signs in with a service account key", async t => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
+  const { check } = await saved({ provider: "firebase", credentials: { service_account_json: JSON.stringify({
+    client_email: "robot@example.iam.gserviceaccount.com", private_key: privateKey.export({ type: "pkcs8", format: "pem" }) }) } })
+  const calls = answer(t, { access_token: secret }, { results: [] })
+  assert.equal((await check()).status, 200)
+  const claims = new URLSearchParams(calls[0].body).get("assertion").split(".")[1]
+  assert.equal(JSON.parse(Buffer.from(claims, "base64url")).scope, "https://www.googleapis.com/auth/firebase.readonly")
+  assert.equal(calls[1].url, "https://firebase.googleapis.com/v1beta1/projects?pageSize=1")
 })
 
 test("Google Cloud signs in with a service account key", async t => {

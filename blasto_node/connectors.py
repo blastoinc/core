@@ -557,6 +557,13 @@ def verify_cloudflare(a, token, http):
     raise ConnectorError(advice)
 
 
+def signed(sign, *given):
+    try:
+        return sign(*given)
+    except Exception:
+        raise ConnectorError("hub_private_key_invalid") from None
+
+
 def operation(a, route, method, d, http):
     p = a["provider"]
     c = a["credentials"]
@@ -564,12 +571,12 @@ def operation(a, route, method, d, http):
         return mailbox(a, route, method, d, http)
     token = next((x for x in map(c.get, ("access_token", "token", "api_key")) if isinstance(x, str) and x), "")
     action = "profile" if route == "test" else d.get("action") if route == "actions/invoke" else None
-    keys = [str(c.get(k) or "") for k in secrets_of(p) if k != "service_account_json"]
+    keys = [str(c.get(k) or "") for k in secrets_of(p) if k not in ("service_account_json", "private_key")]
     account, key_file = signing.service_account(c.get("service_account_json"))
     scheme = re.match(r"(bearer|bot|flyv1)\s", token, re.I)
     plan = rules.plan(dict(
         provider=p, auth_mode=a["auth_mode"], profile=action == "profile", settings=a.get("settings"), has=c, token=bool(token),
-        broken=any(re.search(r"[^\x20-\x7e]", x) for x in [token, *keys]), key_file=key_file,
+        broken=any(re.search(r"[^\x20-\x7e]", x) for x in [token, *keys]), key_file=key_file, pem="PRIVATE KEY" in str(c.get("private_key")),
         personal=token.startswith("pk_"), pair=":" in token, scheme=scheme[1].lower() if scheme else "",
         tenant=os.getenv("BLASTO_OAUTH_" + p.upper() + "_TENANT", ""), company=bool(d.get("company")),
         base=os.getenv("ORIGIN_API_URL", "").rstrip("/") if p == "origin" else "",
@@ -602,6 +609,12 @@ def operation(a, route, method, d, http):
         token = sign_in(plan["address"], dict(
             grant_type="urn:ietf:params:oauth:grant-type:jwt-bearer", assertion=assertion), http)
         exchanged = True
+    if plan["exchange"] == "apple":
+        # Signed here, so Apple has not accepted it yet.
+        token = signed(signing.apple_token, c["private_key"], a["settings"]["key_id"], plan["issuer"],
+                       plan.get("audience"), plan.get("bundle"))
+        if plan.get("note"):
+            return Note(plan["note"]) if route == "test" else {}
     if plan.get("signed_in"):
         return {"signed_in": exchanged}
     filled = {str(k): str(v) for k, v in c.items()} | dict(token=token)
@@ -744,7 +757,9 @@ def operation(a, route, method, d, http):
     if plan.get("key"):
         url += ("&" if "?" in url else "?") + urlencode({plan["key"]: token})
     if plan["exchange"] == "aws":
-        h |= signing.aws_headers(url, "sts", plan["region"], c)
+        h |= signing.aws_headers(url, plan.get("service", "sts"), plan["region"], c)
+    if plan["exchange"] == "cloudkit":
+        h |= signed(signing.cloudkit_headers, url, a["settings"]["key_id"], c["private_key"])
     try:
         result = http(
             method, url, h, json.dumps(body).encode() if method != "GET" else None

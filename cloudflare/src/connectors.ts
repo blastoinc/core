@@ -10,7 +10,7 @@ import shareActions from "../../blasto_node/share_actions.json"
 import catalog from "../../blasto_node/catalog.json"
 import { oauthClient } from "./connections"
 import { authorize, exchangeGrant, grantDue, granted, GrantError, refreshGrant, type Grant } from "./oauth"
-import { awsHeaders, googleAssertion, serviceAccount, type AwsKeys } from "./signing"
+import { appleToken, awsHeaders, cloudkitHeaders, googleAssertion, serviceAccount, type AwsKeys } from "./signing"
 import type { Fleet } from "./fleet"
 import type { Env } from "./index"
 
@@ -362,12 +362,12 @@ async function operation(a: Account, route: string, method: string, d: Data, bas
     settings: Record<string, string> = a.settings || {},
     action = route === "test" ? "profile" : route === "actions/invoke" ? d.action : ""
   let token = [c.access_token, c.token, c.api_key].find((x) => typeof x === "string" && x) || ""
-  const keys = secretsOf(p).filter((k) => k !== "service_account_json").map((k) => c[k] || "")
+  const keys = secretsOf(p).filter((k) => !["service_account_json", "private_key"].includes(k)).map((k) => c[k] || "")
   const file = serviceAccount(c.service_account_json)
   // The policy learns which credentials exist and what they look like, never their values.
   const plan = verdict<Plan>("connectorPlan", { provider: p, auth_mode: a.auth_mode, profile: action === "profile", settings,
     has: Object.fromEntries(Object.entries(c).map(([k, v]) => [k, !!v])), token: !!token,
-    broken: [token, ...keys].some((x) => /[^\x20-\x7e]/.test(x)), key_file: file.has, personal: token.startsWith("pk_"),
+    broken: [token, ...keys].some((x) => /[^\x20-\x7e]/.test(x)), key_file: file.has, pem: String(c.private_key).includes("PRIVATE KEY"), personal: token.startsWith("pk_"),
     pair: token.includes(":"), scheme: (/^(bearer|bot|flyv1)\s/i.exec(token)?.[1] || "").toLowerCase(),
     tenant: a.tenant || "", company: !!d.company, base: base || "" })
   if (plan.missing) throw new ConnectorError("hub_fields_needed", 0, labelOf(p, plan.missing))
@@ -391,6 +391,12 @@ async function operation(a: Account, route: string, method: string, d: Data, bas
     })
     token = await signIn(plan.address, { grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion })
     exchanged = true
+  }
+  const unreadable = () => { throw new ConnectorError("hub_private_key_invalid") }
+  if (plan.exchange === "apple") {
+    // Signed here, so Apple has not accepted it yet.
+    token = await appleToken(c.private_key, settings.key_id, plan.issuer, plan.audience, plan.bundle).catch(unreadable)
+    if (plan.note) return route === "test" ? new Note(plan.note) : {}
   }
   if (plan.signed_in) return { signed_in: exchanged }
   const ops: Data = entryOf(p)?.operations || {}
@@ -511,7 +517,8 @@ async function operation(a: Account, route: string, method: string, d: Data, bas
   // Some services want the key as the user name. The plan then holds the whole pair and names no secret.
   if (plan.basic) headers.Authorization = "Basic " + b64(encode(plan.secret ? plan.basic + ":" + values[plan.secret] :
     plan.basic.replace("{token}", () => token)))
-  if (plan.exchange === "aws") Object.assign(headers, await awsHeaders(url, "sts", plan.region, c as AwsKeys))
+  if (plan.exchange === "aws") Object.assign(headers, await awsHeaders(url, plan.service || "sts", plan.region, c as AwsKeys))
+  if (plan.exchange === "cloudkit") Object.assign(headers, await cloudkitHeaders(url, settings.key_id, c.private_key).catch(unreadable))
   const result = await http(url, method, headers, method === "GET" ? undefined : JSON.stringify(body)).catch((e) => {
     if (e instanceof HttpError) e.exchanged = exchanged
     throw e
