@@ -39,6 +39,7 @@ import { StackUpdates, stackPath } from "./stack_updates"
 import { Updater } from "./update"
 import { ensureReview, type ReviewJob } from "./review"
 import { Conflict, StorageUnavailable, storageFailure } from "./db/store"
+import { executeWorkspaceCommand } from "./workspaces"
 
 export interface Job extends ReviewJob {
   task_id: string
@@ -88,6 +89,13 @@ export interface Heartbeat {
  * What the request handler needs from where it runs. The Durable Object provides it today. Each
  * member here is something the database-backed service has to provide before it can serve.
  */
+export interface WorkspaceExecution {
+  record: Record<string, any>
+  current: string
+  source: string
+  command: ReturnType<typeof control>
+}
+
 export interface Host {
   env: Env
   ctx: DurableObjectState
@@ -119,6 +127,7 @@ export interface Host {
   notify?: Notify
   /** In place of renewing a user's OAuth tokens at once: a host that does it after its change is saved. */
   renewOAuth?: (origin: string, user: string) => Promise<void> | void
+  deferWorkspace?: (execution: WorkspaceExecution) => void
 }
 
 /** Core's request handling: sign-in, permissions and every route. It keeps nothing between requests. */
@@ -573,11 +582,18 @@ export class CoreService {
       if (database && database !== "durable_object")
         await this.host.scheduleAlarm(Date.now() + 1000)
       if (res?.ok && post && /^\/api\/workspaces\/[\w.-]+\/exec$/.test(path) && this.host.env.FOREMAN_WORKSPACE_EXECUTOR) {
-        const output = await this.executeWorkspace(res, this.host.env.FOREMAN_WORKSPACE_EXECUTOR)
-        const { status, stdout, stderr } = await output.clone().json<Record<string, any>>()
+        const record = await res.json<Record<string, any>>()
+        if ("deferWorkspace" in this.host) {
+          this.host.deferWorkspace!({ record, current, source, command })
+          return Response.json(null)
+        }
+        const result = await executeWorkspaceCommand(record, this.host.env.FOREMAN_WORKSPACE_EXECUTOR)
+        this.host.ctx.storage.transactionSync(() => this.host.fleet.finishCommand(record.workspace_id, record.id, result))
+        const { status, stdout, stderr } = result
         this.host.fleet.trust(current, source, policy =>
           policy.audit("workspace.exec", status, command ?? {}, null, { stdout, stderr }, "high_risk"))
-        return output
+        delete record.env
+        return Response.json({ ...record, ...result })
       }
       if (owner && res?.ok && post && /^\/api\/nodes\/[\w.-]+\/revoke$/.test(path))
         notify(owner, "notification", "Worker access revoked for " + path.split("/")[3] + ". Check active jobs.", "worker_health")
@@ -638,29 +654,6 @@ export class CoreService {
       const ended = this.host.fleet.ended?.splice(0) ?? []
       if (ended.length) this.host.ctx.waitUntil(idp.notifyLogout(this.host.fleet, this.host.env, url.origin, ended))
     }
-  }
-
-  private async executeWorkspace(response: Response, executor: Fetcher) {
-    const record = await response.json<Record<string, any>>()
-    const start = Date.now()
-    let result
-    try {
-      const reply = await executor.fetch("https://workspace/exec", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(record),
-        signal: AbortSignal.timeout(Math.ceil(record.timeout * 1000)),
-      })
-      const { exit_code, stdout, stderr } = await reply.json<Record<string, unknown>>()
-      if (!reply.ok || !Number.isInteger(exit_code) || typeof stdout !== "string" || typeof stderr !== "string")
-        throw Error("Invalid executor response")
-      result = { status: "completed", exit_code, stdout, stderr }
-    } catch {
-      result = { status: "failed", exit_code: null, stdout: "", stderr: "Workspace executor failed or timed out" }
-    }
-    result = scrub(result)
-    delete record.env
-    Object.assign(result, { duration_ms: Date.now() - start })
-    this.host.ctx.storage.transactionSync(() => this.host.fleet.finishCommand(record.workspace_id, record.id, result))
-    return Response.json({ ...record, ...result })
   }
 
   private legacy(prefix: string, path: string, get: boolean, post: boolean, body: any, current: string) {

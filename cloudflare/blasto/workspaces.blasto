@@ -45,12 +45,26 @@ export function workspaceRoute(request: string): string {
     const method = methodOf(request);
     const parts: string[] = pathOf(request).slice(0, 1000).split("/");
     const id = parts.at(3) ?? "";
+    const action = workspaceAction(method, parts);
+    return "{\"action\":" + quoted(action) + ",\"id\":" + quoted(id) + "}";
+}
+
+export function workspaceAction(method: string, parts: string[]): string {
     const verb = parts.at(4) ?? "";
     let action = "";
     if (parts.length <= 3) { action = method === "GET" ? "list" : method === "POST" ? "create" : ""; }
     if (parts.length === 4) { action = method === "GET" ? "read" : method === "DELETE" ? "destroy" : ""; }
     if (parts.length === 5 && method === "POST" && (verb === "exec" || verb === "reset")) { action = verb; }
-    return "{\"action\":" + quoted(action) + ",\"id\":" + quoted(id) + "}";
+    return action;
+}
+
+/// A committed workspace command starts once and accepts one final result.
+export function workspaceCommandUpdate(value: string): boolean {
+    const m = parsed(value);
+    const before = text(m, "/before");
+    const after = text(m, "/after");
+    return (before === "queued" && after === "running") ||
+        (before === "running" && (after === "completed" || after === "failed"));
 }
 
 /// A path inside the workspace. The host replaces NUL with a backslash, which is refused as well.

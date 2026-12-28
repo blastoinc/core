@@ -3,7 +3,7 @@ import { Access } from "../access"
 import { decide } from "../blasto-policy"
 import { hash } from "../auth"
 import { Hub } from "../connectors"
-import { CoreService, type Host } from "../core_service"
+import { CoreService, type Host, type WorkspaceExecution } from "../core_service"
 import { notifier } from "../email"
 import type { Fleet } from "../fleet"
 import type { Env } from "../index"
@@ -12,6 +12,7 @@ import { drain, queued, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
 import { NotLoaded } from "./unit"
+import { finishWorkspaceExecution } from "./workspace_execution"
 
 type Refusal = { error?: StorageUnavailable }
 
@@ -93,7 +94,8 @@ async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
  * in the outbox with the change and done after it. A part of Core that has not moved refuses its first use, the request
  * answers 503 and nothing is written.
  */
-async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string): Promise<Response> {
+async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string,
+    acceptWorkspace?: (execution: WorkspaceExecution) => void): Promise<Response> {
   const body = request.body ? await request.arrayBuffer() : undefined
   if (kind === "secrets") await renewSecrets(request, env, body)
   const store = await openStore(env)
@@ -108,9 +110,11 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     const licensing = new Licensing(env, storage, true)
     const heard = kind === "job" ? await liveText(store, path) : undefined
     let changed = new Set<string>(), last: Fleet | undefined, queue: string[] = []
+    const workspace = { execution: undefined as WorkspaceExecution | undefined }
     const ticket = crypto.randomUUID()
     const response = await workOn(store, env, "route:" + kind, async (fleet, unit) => {
       refusal.error = undefined
+      workspace.execution = undefined
       for (const [node, partials] of heard ?? []) fleet.hear(node, partials)
       const projects = new Set<string>(), staged = new Map<string, unknown>(), waiting: string[] = []
       // Work for the outbox. Its row is written with what this run changes, and a run that is thrown away queues nothing.
@@ -121,6 +125,12 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       }
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
+        ...(acceptWorkspace ? { deferWorkspace: (execution: WorkspaceExecution) => {
+          const { record, current } = execution
+          if (!fleet.finishCommand(record.workspace_id, record.id, { status: "running" }, current))
+            throw refusal.error ??= new StorageUnavailable("workspace command could not start")
+          workspace.execution = execution
+        } } : {}),
         ctx: only<DurableObjectState>({
           waitUntil: (promise: Promise<unknown>) => exec.waitUntil(promise),
           // What the handler saves here is written with the state it changed, or not at all.
@@ -152,6 +162,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     })
     // Start on the queued work now. What does not get done here is found by the clock.
     if (queue.length) exec.waitUntil(drain(env, queue).catch(error => console.error("outbox", String(error))))
+    if (response.ok && workspace.execution) acceptWorkspace?.(workspace.execution)
     // A heartbeat that is lost costs one update of the text, not the lease it renewed.
     if (kind === "heartbeat" && last) await keepLiveText(store, path, last).catch(error => console.error("live text", String(error)))
     // Readers that follow a project look for this mark. A mark that is lost costs them one update, not the change.
@@ -178,6 +189,11 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   if (down) return storageFailure(down)
   if (kind === "later" || kind === "move") return storageFailure(new StorageUnavailable(request.method + " " + url.pathname + " is not answered from the database yet"))
   try {
+    if (kind === "workspaces") {
+      const accepted = { execution: undefined as WorkspaceExecution | undefined }
+      const response = await respond(request, env, exec, kind, execution => { accepted.execution = execution })
+      return accepted.execution ? await finishWorkspaceExecution(env, accepted.execution) : response
+    }
     return await respond(request, env, exec, kind)
   } catch (error) {
     if (error instanceof Conflict || error instanceof StorageUnavailable) return storageFailure(error)

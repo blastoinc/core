@@ -1,8 +1,28 @@
 import { allows, ask, holds, verdict, wellFormed } from "./blasto-policy"
 import { invoke } from "./blasto-runtime"
 import { registry } from "./toolchains"
+import { scrub } from "./redaction"
 
 type Data = Record<string, any>
+
+/** Send a command exactly once. Persist its result separately from the executor call. */
+export async function executeWorkspaceCommand(record: Data, executor: Fetcher) {
+  const start = Date.now()
+  let result
+  try {
+    const reply = await executor.fetch("https://workspace/exec", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(record),
+      signal: AbortSignal.timeout(Math.ceil(record.timeout * 1000)),
+    })
+    const { exit_code, stdout, stderr } = await reply.json<Record<string, unknown>>()
+    if (!reply.ok || !Number.isInteger(exit_code) || typeof stdout !== "string" || typeof stderr !== "string")
+      throw Error("Invalid executor response")
+    result = { status: "completed", exit_code, stdout, stderr }
+  } catch {
+    result = { status: "failed", exit_code: null, stdout: "", stderr: "Workspace executor failed or timed out" }
+  }
+  return { ...scrub(result), duration_ms: Date.now() - start }
+}
 export interface Workspace {
   owner_user_id?: string
   workspace_id: string

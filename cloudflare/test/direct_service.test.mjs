@@ -30,12 +30,13 @@ const renamed = `
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
+async function pair(t, backend, { ttl = "1", admin, mail, workspaceExecutor } = {}) {
   const mysql = backend === "mysql"
   const shared = name => ({
     name, modules: [...(mysql ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
     compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
     d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
+    ...(workspaceExecutor ? { serviceBindings: { FOREMAN_WORKSPACE_EXECUTOR: workspaceExecutor } } : {}),
     outboundService: async request => {
       // The mail provider keeps what it was asked to send.
       if (mail && request.url === "https://api.cloudflare.com/client/v4/accounts/acct/email/sending/send")
@@ -93,6 +94,35 @@ async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
   const mark = async () => (await sql("SELECT v FROM core_meta WHERE k='moved'")).map(row => JSON.parse(row.v))
   return { object, database, unknown, late, stale, call, run, sql, tick, mark }
 }
+
+for (const [backend, skip] of backends) test("workspace execution commits before dispatch on " + backend, { skip }, async t => {
+  let query, calls = 0
+  const workspaceExecutor = async request => {
+    const record = await request.json()
+    const [row] = await query("SELECT data FROM core_workspaces WHERE id=?", [record.workspace_id])
+    const command = JSON.parse(row.data).commands.find(command => command.id === record.id)
+    assert.equal(command.status, "running")
+    assert.equal("env" in command, false)
+    assert.deepEqual(record.env, { LANG: "C" })
+    calls++
+    return calls === 1 ? Response.json({ exit_code: 0, stdout: "fixture", stderr: "" }) : new Response(null, { status: 502 })
+  }
+  const { database, run, sql } = await pair(t, backend, { workspaceExecutor })
+  query = sql
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  assert.equal((await run("--skip-backup")).code, 0)
+  const created = await database("/api/workspaces", { method: "POST", body: { backend: "container", workspace_id: "fixture" } })
+  assert.equal(created.status, 200, JSON.stringify(created.body))
+  const path = "/api/workspaces/" + created.body.workspace_id
+  const request = { method: "POST", body: { command: ["echo", "fixture"], env: { LANG: "C", AWS_KEY: "fixture-secret" } } }
+  for (const status of ["completed", "failed"]) {
+    const execution = await database(path + "/exec", request)
+    assert.equal(execution.body.status, status)
+    assert.equal("env" in execution.body, false)
+  }
+  assert.deepEqual((await database(path)).body.commands.map(command => command.status), ["completed", "failed"])
+  assert.equal(calls, 2)
+})
 
 for (const [backend, skip] of backends) test("the Worker answers from the database once the move is checked, on " + backend, { skip }, async t => {
   const { object, database, unknown, late, stale, call, run, sql, tick, mark } = await pair(t, backend)
