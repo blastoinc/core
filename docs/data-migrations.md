@@ -102,7 +102,7 @@ The Worker now has a cron trigger that runs every minute. While the Durable Obje
 
 ## Local database load test
 
-Run the load test from `cloudflare` after the migrated routes are integrated. It creates a local Durable Object, copies more than 5.44 MiB of synthetic state, adds 10,000 archived jobs and runs 100 clients for five minutes per database. The test logs latency and HTTP status counts for introspection, job reads, heartbeats and telemetry. Its MySQL schema is a disposable fixture.
+Run the load test from `cloudflare` after the migrated routes are integrated. It creates a local Durable Object, copies more than 5.44 MiB of synthetic state, adds 10,000 archived jobs and runs 100 clients for five minutes per database. The test logs latency and HTTP status counts for introspection, job reads, heartbeats and telemetry. A separate fixture checks that 50 workers claim 200 jobs once while respecting worker and project limits. Its MySQL schema is disposable.
 
 ```sh
 CORE_DIRECT_LOAD=1 node --test --test-name-pattern='direct migration load' test/direct_service.test.mjs

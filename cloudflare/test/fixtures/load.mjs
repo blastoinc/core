@@ -55,6 +55,56 @@ export function assertDirectLoad(result) {
   assert.ok(result.job.p95Ms < 300, detail)
 }
 
+export async function exerciseConcurrentClaims({ object, database, run, sql }) {
+  const project = "load-claims", cap = 12
+  const created = await object("/api/projects", { method: "POST", body: { id: project, name: "Load fixture",
+    repos: ["example/fixture"], max_active_tasks: cap } })
+  assert.equal(created.status, 200, "fixture project registration " + JSON.stringify(created.body))
+  const jobs = Array.from({ length: 200 }, (_, index) => ({ id: "claim-fixture-" + index, prompt: "Complete the fixture work" }))
+  for (let start = 0; start < jobs.length; start += 25)
+    assert.equal((await object("/api/tasks/submit?project=" + project, { method: "POST", body: { tasks: jobs.slice(start, start + 25) } })).status, 200)
+  const move = await run("--skip-backup")
+  assert.equal(move.code, 0, move.lines.join("\n"))
+  const workers = []
+  for (let index = 0; index < 50; index++) {
+    const id = "claim-node-" + index
+    const minted = await database("/api/nodes/tokens", { method: "POST", body: {} })
+    assert.equal(minted.status, 200)
+    const token = minted.body.token
+    const registered = await database("/api/nodes/register", { method: "POST", token,
+      body: { node_id: id, providers: ["codex"], max_concurrency: 1 } })
+    assert.equal(registered.status, 200)
+    workers.push({ id, token })
+  }
+  const call = ({ id, token }, action, body = {}) => database("/api/nodes/" + id + "/" + action, { method: "POST", token, body })
+  const done = new Set()
+  while (done.size < jobs.length) {
+    const claimed = await Promise.all(workers.map(async worker => {
+      const result = await call(worker, "claim")
+      assert.ok(result.status === 200 || result.status === 409, "claim status " + result.status)
+      return result.status === 200 && result.body.task ? { worker, lease: result.body.lease_id, task: result.body.task.task_id } : null
+    }))
+    const leases = claimed.filter(Boolean)
+    assert.ok(leases.length > 0 && leases.length <= cap, "project lease cap or no progress")
+    const active = await sql("SELECT node_id FROM core_jobs WHERE project_id=? AND status='running'", [project])
+    assert.equal(active.length, leases.length)
+    assert.equal(new Set(active.map(row => row.node_id)).size, active.length)
+    for (const { task } of leases) {
+      assert.ok(!done.has(task), "a job was claimed twice")
+      done.add(task)
+    }
+    await Promise.all(leases.map(async ({ worker, lease }) => {
+      let result
+      for (let attempt = 0; attempt < 4; attempt++) {
+        result = await call(worker, "complete", { lease_id: lease, status: "completed" })
+        if (result.status !== 409) break
+      }
+      assert.equal(result.status, 200, "complete a claimed fixture job")
+    }))
+  }
+  assert.deepEqual([...done].sort(), jobs.map(job => job.id).sort())
+}
+
 /** Prepare synthetic legacy data and exercise the deployed routes in a local two-store fixture. */
 export async function exerciseDirectLoad({ send, object, database, run, sql, origin }) {
   const json = (body, headers = {}) => ({ method: "POST", headers: { Origin: origin, "Content-Type": "application/json", ...headers },
