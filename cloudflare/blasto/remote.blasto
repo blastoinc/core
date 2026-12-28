@@ -66,6 +66,9 @@ export function remoteRoute(request: string): string {
     return ["focus", "control", "input", "pending"].includes(path) ? path : "404";
 }
 
+/// How long a remote frame remains available, in milliseconds. The next frame keeps its sequence.
+export function remoteFrameLifetime(): i64 { return 60000; }
+
 /// Credentials come from 1Password or from a saved login, and only known fields are typed.
 export function remoteFill(value: string): boolean {
     const m = parsed(value);

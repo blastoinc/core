@@ -25,13 +25,13 @@ import { stackRoute, stackAllowed, stackVersion, stackReport, stackConnected, st
 import { workerNeeds, workerReport, syncJobStatus, syncReview, syncStorageJobs, syncSnapshotUnchanged, syncEventLimit, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
 import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubRepoPaging, githubMatch, githubCacheWindow, githubRoute, githubAppId, githubCreate, githubCreateStatus, githubRepoPageLink } from "./vcs.blasto";
-import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
-import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
+import { workspaceCreate, workspaceSandbox, workspaceRoute, workspaceCommandUpdate, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
+import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFrameLifetime, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute, mailStep } from "./mail.blasto";
 import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, connectionCallback, callbackCompany, connectionProjects, connectionLabel, connectionName, clientField, databasePlan, databaseSignIn, databaseStep, databaseOutcome } from "./connectors.blasto";
 import { idpRoute, idpManages, indexedIntrospectionUser, indexedIntrospectionService, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
-import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
+import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, syncStopPlan, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
 
 function sized(m: Map<string,string>, key: string, limit: i64): boolean {
     return filled(m, key) && trimmedSize(m, key) <= limit;
@@ -923,6 +923,14 @@ test(storeAuthRuntime("job") === false);
 test(storeAuthRuntime("introspect") === false);
 test(storeAuthRuntime("secrets") === false);
 test(storeAuthRuntime("later") === false);
+test(workspaceCommandUpdate("{\"\":\"o2\",\"/before\":\"s6:queued\",\"/after\":\"s7:running\"}") === true);
+test(workspaceCommandUpdate("{\"\":\"o2\",\"/before\":\"s7:running\",\"/after\":\"s9:completed\"}") === true);
+test(workspaceCommandUpdate("{\"\":\"o2\",\"/before\":\"s7:running\",\"/after\":\"s6:failed\"}") === true);
+test(workspaceCommandUpdate("{\"\":\"o2\",\"/before\":\"s6:failed\",\"/after\":\"s7:running\"}") === false);
+test(workspaceCommandUpdate("{\"\":\"o2\",\"/before\":\"s7:running\",\"/after\":\"s7:running\"}") === false);
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s15:/api/workspaces\",\"/waits\":\"f\"}") === "workspaces");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s28:/api/workspaces/fixture/exec\",\"/waits\":\"f\"}") === "workspaces");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s28:/api/workspaces/fixture/exec\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/nodes/tokens\",\"/waits\":\"f\"}") === "token");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/nodes/register\",\"/waits\":\"f\"}") === "register");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s23:/api/nodes/n1/heartbeat\",\"/waits\":\"f\"}") === "heartbeat");
@@ -1024,7 +1032,7 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s29:/api/connec
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:PUT\",\"/path\":\"s25:/api/connectors/mail/send\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s32:/api/connectors/1password/status\",\"/waits\":\"f\"}") === "onepassword-read");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s31:/api/connectors/1password/items\",\"/waits\":\"f\"}") === "onepassword-read");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s35:/api/connectors/1password/configure\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s35:/api/connectors/1password/configure\",\"/waits\":\"f\"}") === "remote");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s12:/api/vcs/prs\",\"/waits\":\"f\"}") === "vcs");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s27:/api/vcs/prs/1/merge-status\",\"/waits\":\"f\"}") === "vcs");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s51:/api/vcs/actions/%7Brun%7D/steps/%7Bstep%7D/trigger\",\"/waits\":\"f\"}") === "vcs");
@@ -1422,6 +1430,10 @@ test(secretItem("{\"\":\"o4\",\"/kind\":\"s4:note\",\"/label\":\"s1:x\",\"/domai
 test(secretItem("{\"\":\"o4\",\"/kind\":\"s4:note\",\"/label\":\"s1:x\",\"/domains\":\"a0\",\"/urls\":\"z\"}") === false);
 test(secretItem("{\"\":\"o4\",\"/kind\":\"s4:note\",\"/label\":\"s129:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"/domains\":\"a0\",\"/urls\":\"a0\"}") === true);
 test(onePasswordRoute("GET items") === true);
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s35:/api/connectors/1password/configure\",\"/waits\":\"f\"}") === "remote");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s6:DELETE\",\"/path\":\"s25:/api/connectors/1password\",\"/waits\":\"f\"}") === "remote");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s41:/api/connectors/1password/configure/extra\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s6:DELETE\",\"/path\":\"s32:/api/connectors/1password/vaults\",\"/waits\":\"f\"}") === "later");
 test(onePasswordRoute("POST items") === false);
 test(onePasswordRoute("DELETE 1password") === true);
 test(onePasswordRead("{\"\":\"o4\",\"/vault\":\"s0:\",\"/item\":\"s0:\",\"/mode\":\"s2:op\",\"/service_token\":\"f\"}") === true);
@@ -1838,6 +1850,19 @@ test(remoteRoute("GET ") === "read");
 test(remoteRoute("PUT ") === "405");
 test(remoteRoute("PATCH ") === "update");
 test(remoteRoute("GET frame") === "frame");
+test(remoteFrameLifetime() === 60000);
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s20:/api/remote-sessions\",\"/waits\":\"f\"}") === "remote");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s28:/api/remote-sessions/r/frame\",\"/waits\":\"f\"}") === "remote");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s21:/api/browser/sessions\",\"/waits\":\"f\"}") === "browser");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s31:/api/browser/sessions/id/stream\",\"/waits\":\"f\"}") === "browser-stream");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s28:/api/trust/kill-switch/pause\",\"/waits\":\"f\"}") === "trust");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s24:/api/update/stack/report\",\"/waits\":\"f\"}") === "stack-update");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/update/check\",\"/waits\":\"f\"}") === "update-read");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s23:/api/updates/components\",\"/waits\":\"f\"}") === "component-read");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s11:/api/update\",\"/waits\":\"f\"}") === "update-write");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s23:/api/recovery/snapshots\",\"/waits\":\"f\"}") === "component-write");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/updates/rollout\",\"/waits\":\"f\"}") === "component-write");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:PUT\",\"/path\":\"s19:/api/updates/policy\",\"/waits\":\"f\"}") === "worker-updates");
 test(remoteRoute("POST focus") === "focus");
 test(remoteRoute("POST control") === "control");
 test(remoteRoute("POST fill-credential") === "fill");
@@ -2680,6 +2705,21 @@ test(trustStop("{\"\":\"o4\",\"/scope\":\"s3:org\",\"/user\":\"s3:ann\",\"/scope
 test(trustStop("{\"\":\"o4\",\"/scope\":\"s5:store\",\"/user\":\"s3:ann\",\"/scope_id\":\"s1:b\",\"/context\":\"o0\"}") === "{\"code\":\"\",\"target\":\"b\",\"id\":\"store:b\"}");
 test(trustStop("{\"\":\"o4\",\"/scope\":\"s5:store\",\"/user\":\"s3:ann\",\"/scope_id\":\"s3:ann\",\"/context\":\"o0\"}") === "{\"code\":\"\",\"target\":\"ann\",\"id\":\"store:ann\"}");
 test(trustStop("{\"\":\"o4\",\"/scope\":\"s3:org\",\"/user\":\"s3:ann\",\"/scope_id\":\"s6:global\",\"/context\":\"o0\"}") === "{\"code\":\"\",\"target\":\"global\",\"id\":\"org:global\"}");
+test(syncStopPlan("{\"\":\"o2\",\"/kind\":\"s5:scope\",\"/scope\":\"s6:global\"}") === "reset");
+test(syncStopPlan("{\"\":\"o2\",\"/kind\":\"s5:scope\",\"/scope\":\"s6:tenant\"}") === "reset");
+test(syncStopPlan("{\"\":\"o2\",\"/kind\":\"s5:scope\",\"/scope\":\"s4:user\"}") === "reset");
+test(syncStopPlan("{\"\":\"o2\",\"/kind\":\"s5:scope\",\"/scope\":\"s3:bot\"}") === "bot_id");
+test(syncStopPlan("{\"\":\"o2\",\"/kind\":\"s5:scope\",\"/scope\":\"s5:store\"}") === "store_id");
+test(syncStopPlan("{\"\":\"o2\",\"/kind\":\"s5:scope\",\"/scope\":\"s3:org\"}") === "org_id");
+test(syncStopPlan("{\"\":\"o2\",\"/kind\":\"s5:scope\",\"/scope\":\"s5:other\"}") === "");
+test(syncStopPlan("{\"\":\"o3\",\"/kind\":\"s6:worker\",\"/scope\":\"s6:global\",\"/owned\":\"f\"}") === "selected");
+test(syncStopPlan("{\"\":\"o3\",\"/kind\":\"s6:worker\",\"/scope\":\"s4:user\",\"/owned\":\"f\"}") === "");
+test(syncStopPlan("{\"\":\"o3\",\"/kind\":\"s6:worker\",\"/scope\":\"s3:bot\",\"/owned\":\"t\"}") === "selected");
+test(syncStopPlan("{\"\":\"o4\",\"/kind\":\"s3:job\",\"/scope\":\"s5:store\",\"/target_match\":\"t\",\"/status\":\"s7:waiting\"}") === "stop");
+test(syncStopPlan("{\"\":\"o4\",\"/kind\":\"s3:job\",\"/scope\":\"s3:org\",\"/target_match\":\"t\",\"/status\":\"s11:needs_human\"}") === "stop");
+test(syncStopPlan("{\"\":\"o4\",\"/kind\":\"s3:job\",\"/scope\":\"s3:bot\",\"/target_match\":\"t\",\"/status\":\"s7:running\"}") === "stop");
+test(syncStopPlan("{\"\":\"o4\",\"/kind\":\"s3:job\",\"/scope\":\"s3:bot\",\"/target_match\":\"f\",\"/status\":\"s7:running\"}") === "");
+test(syncStopPlan("{\"\":\"o4\",\"/kind\":\"s3:job\",\"/scope\":\"s6:global\",\"/target_match\":\"t\",\"/status\":\"s9:completed\"}") === "");
 test(breakerRule("{\"\":\"o2\",\"/threshold\":\"i1\",\"/window_seconds\":\"i1\"}") === true);
 test(breakerRule("{\"\":\"o2\",\"/threshold\":\"i1\",\"/window_seconds\":\"z\"}") === false);
 test(breakerRule("{\"\":\"o2\",\"/threshold\":\"i10000\",\"/window_seconds\":\"i60\"}") === true);
@@ -3151,6 +3191,7 @@ function main(op: string, value: string): void {
     if (op === "workspaceCreate") { console.log(workspaceCreate(value)); }
     if (op === "workspaceSandbox") { console.log(workspaceSandbox(value)); }
     if (op === "workspaceRoute") { console.log(workspaceRoute(value)); }
+    if (op === "workspaceCommandUpdate") { console.log(workspaceCommandUpdate(value)); }
     if (op === "workspacePath") { console.log(workspacePath(value)); }
     if (op === "workspaceArguments") { console.log(workspaceArguments(value)); }
     if (op === "workspaceRun") { console.log(workspaceRun(value)); }
@@ -3160,6 +3201,7 @@ function main(op: string, value: string): void {
     if (op === "remoteControl") { console.log(remoteControl(value)); }
     if (op === "remoteAdmission") { console.log(remoteAdmission(value)); }
     if (op === "remoteRoute") { console.log(remoteRoute(value)); }
+    if (op === "remoteFrameLifetime") { console.log(remoteFrameLifetime()); }
     if (op === "remoteFill") { console.log(remoteFill(value)); }
     if (op === "passkeyChallenge") { console.log(passkeyChallenge(value)); }
     if (op === "passkeyAnswer") { console.log(passkeyAnswer(value)); }
@@ -3247,6 +3289,7 @@ function main(op: string, value: string): void {
     if (op === "carplayAllows") { console.log(carplayAllows(value)); }
     if (op === "trustRoute") { console.log(trustRoute(value)); }
     if (op === "trustStop") { console.log(trustStop(value)); }
+    if (op === "syncStopPlan") { console.log(syncStopPlan(value)); }
     if (op === "breakerRule") { console.log(breakerRule(value)); }
     if (op === "signalCount") { console.log(signalCount(value)); }
     if (op === "leaseTerm") { console.log(leaseTerm(value)); }

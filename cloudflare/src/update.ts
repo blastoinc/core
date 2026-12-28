@@ -1,11 +1,16 @@
 import { allows, ask, decide } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
+import type { ComponentStore } from "./component_updates"
+import { hash } from "./auth"
+import { isRequestEffectPause, RequestEffectChanged } from "./db/request_effects"
+import { Conflict, StorageUnavailable } from "./db/store"
 import { t } from "./i18n"
 import type { Language } from "./languages"
 import type { Fleet } from "./fleet"
 import type { Env } from "./index"
 
 type Data = Record<string, any>
+export type UpdateRead = <T>(step: string, digest: string, perform: () => Promise<T>) => Promise<T>
 
 // Keep in step with blasto_node.__version__ (checked by the Python tests).
 export const VERSION = "0.2.5"
@@ -21,7 +26,13 @@ interface Release {
   error?: string
 }
 
+type CachedRelease = { release: Release; expires: number }
+// A database request only keeps its Updater for one attempt. Share completed release lookups
+// within its deployment and check the current credential before reusing them.
+const deploymentReleases = new WeakMap<Env, CachedRelease & { key: string }>()
+
 interface Job {
+  revision?: string
   state: "running" | "succeeded" | "failed"
   message: string
   key?: Parameters<typeof t>[0]
@@ -55,9 +66,14 @@ function notice(key: Parameters<typeof t>[0], value = "") {
 
 /** Checks for releases and redeploys this Worker. Errors never include the token or hook URL. */
 export class Updater {
-  private cached?: { expires: number; release: Release }
+  private cached?: CachedRelease
 
-  constructor(private env: Env, private fleet: Fleet) {}
+  constructor(private env: Env, private fleet: Fleet, private read?: UpdateRead,
+    private storage?: ComponentStore, private connectedToken?: () => string | undefined) {}
+
+  private async observe<T>(step: string, inputs: unknown[], perform: () => Promise<T>) {
+    return this.read ? this.read("update-" + step, await hash(JSON.stringify(inputs)), perform) : perform()
+  }
 
   async handle(url: URL, method: string, admin: boolean, lang: Language = "en") {
     if (!admin) return json({ error: t("rejected", lang) }, 401)
@@ -82,7 +98,7 @@ export class Updater {
   }
 
   private get token(): string | undefined {
-    return this.fleet.connections().github("default")?.env.GITHUB_TOKEN
+    return this.connectedToken ? this.connectedToken() : this.fleet.connections().github("default")?.env.GITHUB_TOKEN
   }
 
   /** Prefer the dedicated read-only releases secret, then the connected GitHub token. */
@@ -96,23 +112,32 @@ export class Updater {
     const release: Release = {
       current_version: VERSION, latest_version: null, update_available: false, release_url: null, method: this.method,
     }
+    let cacheKey: string | undefined
     try {
       const path = UPSTREAM + "/releases/latest", token = this.releasesToken
+      if (this.read) {
+        cacheKey = await hash(JSON.stringify([release.method, token]))
+        const cached = deploymentReleases.get(this.env)
+        if (!refresh && cached?.key === cacheKey && cached.expires > Date.now()) return this.localize(cached.release, lang)
+      }
       // blastoinc/core is private. An unauthenticated retry hits GitHub's shared
       // Worker rate limit (403) or a private-repo 404, so require a usable token.
       if (!token) release.error = t("release_token_missing")
       else {
-        const res = await github(path, token)
-        let status = res.status, reply = decide("releaseReply", { status })
+        const { status, tag } = await this.observe("release", [path, token], async () => {
+          const result = await github(path, token)
+          const found = decide("releaseReply", { status: result.status }) === "found"
+          return { status: result.status, tag: found ? String((await result.json<Data>()).tag_name) : "" }
+        })
+        let reported = status, reply = decide("releaseReply", { status })
         if (reply === "look") {
-          status = (await github(UPSTREAM, token)).status
-          reply = decide("releaseReply", { status: res.status, repo_status: status })
+          reported = await this.observe("repository", [UPSTREAM, token], async () => (await github(UPSTREAM, token)).status)
+          reply = decide("releaseReply", { status, repo_status: reported })
         }
         if (reply === "denied") release.error = t("release_token_denied")
         else if (reply === "none") release.message = t("no_releases")
-        else if (reply !== "found") release.error = t("release_error") + " (HTTP " + status + ")"
+        else if (reply !== "found") release.error = t("release_error") + " (HTTP " + reported + ")"
         else {
-          const tag = String((await res.json<Data>()).tag_name)
           release.latest_version = tag.replace(/^v/, "")
           release.update_available = allows("releaseNewer", { latest: tag, current: VERSION })
           release.release_url = "https://github.com/" + UPSTREAM + "/releases/tag/" + encodeURIComponent(tag)
@@ -120,11 +145,13 @@ export class Updater {
       }
     } catch (e) {
       // A policy runtime failure is a service failure, not a release lookup error.
-      if (isBlastoRuntimeError(e)) throw e
+      if (isBlastoRuntimeError(e) || isRequestEffectPause(e) || e instanceof RequestEffectChanged) throw e
       release.error = t("release_error")
     }
     // Jitter keeps dashboards that started together from checking GitHub together.
-    this.cached = { release, expires: Date.now() + (release.error ? 60000 : 3600000) * (1 + Math.random() / 4) }
+    const cached = { release, expires: Date.now() + (release.error ? 60000 : 3600000) * (1 + Math.random() / 4) }
+    if (!this.read) this.cached = cached
+    else if (cacheKey !== undefined) deploymentReleases.set(this.env, { ...cached, key: cacheKey })
     return this.localize(release, lang)
   }
 
@@ -140,27 +167,40 @@ export class Updater {
     return release
   }
 
-  private save(job: Job, change: Partial<Job> = {}) {
-    this.fleet.put("update", Object.assign(job, change))
+  private async save(job: Job, change: Partial<Job> = {}) {
+    const previous = job.revision
+    Object.assign(job, change)
+    if (this.storage?.compareAndPut) {
+      job.revision = crypto.randomUUID()
+      await this.storage.compareAndPut("update", previous, job)
+    } else {
+      if (previous) job.revision = crypto.randomUUID()
+      this.fleet.put("update", job)
+    }
   }
 
   private async start(lang: Language) {
     const { update_available, method } = await this.check(true)
     if (!method) return json({ error: t("deploy_config", lang) }, 400)
     await this.status() // settles a finished or abandoned deployment
-    // No await between this check and the save, so concurrent requests cannot both deploy.
-    if (!update_available || this.fleet.get("update")?.state === "running")
+    const previous: Job | null = this.storage ? await this.storage.get("update") : this.fleet.get("update")
+    // The Durable Object checks and saves synchronously. The database guards the saved revision.
+    if (!update_available || previous?.state === "running")
       return json({ error: t("already_up_to_date_or", lang) }, 409)
     const job: Job = {
-      state: "running", ...notice("deploy_start"), method, from: VERSION, started: Date.now(), after: null,
+      revision: previous?.revision, state: "running", ...notice("deploy_start"), method, from: VERSION, started: Date.now(), after: null,
     }
-    this.save(job)
+    await this.save(job)
+    let change: Partial<Job>
     try {
-      this.save(job, method === "workflow" ? await this.dispatch() : await this.callHook())
+      change = method === "workflow" ? await this.dispatch(job) : await this.callHook()
     } catch (e) {
-      if (isBlastoRuntimeError(e)) throw e
-      this.save(job, { state: "failed", ...notice("deploy_error") })
+      if (isBlastoRuntimeError(e) || e instanceof Conflict || e instanceof StorageUnavailable) throw e
+      // A lost response may follow an accepted request. Poll the saved job instead of retrying the dispatch.
+      if (this.storage) return json(this.report(job, lang))
+      change = { state: "failed", ...notice("deploy_error") }
     }
+    await this.save(job, change)
     return json(this.report(job, lang))
   }
 
@@ -177,10 +217,11 @@ export class Updater {
     return (await res.json<Data>()).workflow_runs
   }
 
-  private async dispatch(): Promise<Partial<Job>> {
+  private async dispatch(job: Job): Promise<Partial<Job>> {
     if (!this.token) return { state: "failed", ...notice("deploy_connect") }
     const after = Math.max(0, ...(await this.runs()).map((run) => run.id))
     const ref = this.env.CORE_UPDATE_REF || this.env.FOREMAN_UPDATE_REF || "main"
+    if (this.storage) await this.save(job, { after, ...notice("deploy_wait") })
     const res = await github(this.workflow().path + "/dispatches", this.token, { ref })
     return res.ok
       ? { after, ...notice("deploy_wait") }
@@ -202,14 +243,14 @@ export class Updater {
   }
 
   private async status(lang: Language = "en") {
-    const job: Job | null = this.fleet.get("update")
+    const job: Job | null = this.storage ? await this.storage.get("update") : this.fleet.get("update")
     if (!job) return { state: "idle", message: "", run_url: null, current_version: VERSION }
     if (job.state === "running") {
       const state = decide("deployState", { version: VERSION, from: job.from, age: Date.now() - job.started,
         method: job.method, dispatched: job.after !== null })
-      if (state === "succeeded") this.save(job, { state: "succeeded", ...notice("now_running", VERSION) })
+      if (state === "succeeded") await this.save(job, { state: "succeeded", ...notice("now_running", VERSION) })
       else if (state === "timeout")
-        this.save(job, { state: "failed", ...notice("deploy_timeout", VERSION) })
+        await this.save(job, { state: "failed", ...notice("deploy_timeout", VERSION) })
       else if (state === "poll") await this.poll(job)
     }
     return this.report(job, lang)
@@ -219,23 +260,25 @@ export class Updater {
   private async poll(job: Job) {
     let run: Data | undefined
     try {
-      const found = (await this.runs()).filter((r) => (job.run_id ? r.id === job.run_id : r.id > job.after!))
+      const runs = await this.observe("workflow", [this.workflow().path, this.token, job.started, job.after, job.run_id], async () =>
+        (await this.runs()).map(({ id, status, conclusion, updated_at }) => ({ id, status, conclusion, updated_at })))
+      const found = runs.filter((r) => (job.run_id ? r.id === job.run_id : r.id > job.after!))
       run = found.sort((a, b) => a.id - b.id)[0]
     } catch (e) {
-      if (isBlastoRuntimeError(e)) throw e
+      if (isBlastoRuntimeError(e) || isRequestEffectPause(e) || e instanceof RequestEffectChanged) throw e
       return // try again on the next poll
     }
     if (!run) return
     if (!job.run_id)
-      this.save(job, {
+      await this.save(job, {
         run_id: run.id, run_url: "https://github.com/" + this.workflow().repo + "/actions/runs/" + run.id,
       })
     const state = decide("deployRun", { status: run.status, conclusion: run.conclusion, age: Date.now() - Date.parse(run.updated_at) })
     if (state === "running") Object.assign(job, notice("deploy_status", String(run.status).replaceAll("_", " ")))
     else if (state === "failed")
-      this.save(job, { state: "failed", ...notice("deploy_end", String(run.conclusion).replaceAll("_", " ")) })
+      await this.save(job, { state: "failed", ...notice("deploy_end", String(run.conclusion).replaceAll("_", " ")) })
     else if (state === "stale")
-      this.save(job, { state: "failed", ...notice("deploy_old", VERSION) })
+      await this.save(job, { state: "failed", ...notice("deploy_old", VERSION) })
     else Object.assign(job, notice("deploy_rollout"))
   }
 }
