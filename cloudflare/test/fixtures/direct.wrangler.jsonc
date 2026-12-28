@@ -1,0 +1,9 @@
+{
+  // Bundles src/db/store_test_worker.ts for the direct store tests. It is never deployed.
+  "name": "core-direct-store-test",
+  "upload_source_maps": false,
+  "minify": true,
+  "main": "../../src/db/store_test_worker.ts",
+  "compatibility_date": "2026-01-01",
+  "compatibility_flags": ["nodejs_compat"]
+}

@@ -47,6 +47,57 @@ The source data is still there, so there are two choices.
 
 Fix the migration, give it a new id and run it again. Do not edit a migration that has already been applied.
 
+## Core direct storage on D1 or MySQL
+
+The Core Worker is moving from its Durable Object to its own tables on D1 or on MySQL 8 through Hyperdrive. This follows [the database contract](../spec/database.blasto.blastospec). The tables and the storage layer are in place. The Worker serves from the Durable Object unless `BLASTO_SERVE_FROM` says otherwise, so applying the schema changes nothing for users yet.
+
+**The schema.** `migrations/d1/001_direct.sql` and `migrations/mysql/001_direct.sql` create the same 54 `core_` tables. Both only add tables and can run again safely.
+
+- **D1.** Set `"migrations_dir": "../migrations/d1"` on the `DB` binding in `cloudflare/wrangler.jsonc`. From `cloudflare/`, run `npx wrangler d1 migrations apply core --remote`. The storage tables from earlier releases are now `0000_storage.sql` in the same directory. Wrangler runs that file once more under its new name, which changes nothing.
+- **MySQL 8.** Run `mysql --host=HOST --user=USER --password core < migrations/mysql/001_direct.sql`. The tables need MySQL 8.0.19 or later. Set `transaction_isolation = READ-COMMITTED` on the server, because Hyperdrive resets session settings between transactions. Turn caching off in the Hyperdrive configuration.
+
+**One database.** `BLASTO_DATABASE` selects `hyperdrive_mysql` or `d1`. Core never falls back to the other one. A missing binding or an unreachable database answers 503 with `Retry-After`.
+
+**What moves where.** `cloudflare/src/db/legacy.ts` turns everything the Durable Object stored into rows, and a rule in `cloudflare/blasto/storage.blasto` names the table for each piece. The move stops at any field, key or table it does not know, so nothing is dropped without notice. It also stops at a record it cannot read and at text too long for its MySQL column, such as a task ID over 191 characters, on both databases and before anything is written. It can stop and continue, and it reads every row back afterwards.
+
+**Reading it back.** `cloudflare/src/db/unit.ts` uses the same mapping in reverse. A request loads only the parts of the state it needs, and writes back only the rows that changed. A row that another request changed in the meantime fails the whole write, so the request starts again from fresh data. This part is built and tested on both databases. The fleet logic now reaches its state through one interface, `cloudflare/src/fleet_state.ts`, with the Durable Object behind it today and a request's own state behind it next. Its first methods are tested on both databases. The routes move onto it in a later change.
+
+**The move, in two releases.**
+
+1. Freeze the Durable Object, copy its data to the selected database, check it and serve from the database. The frozen Durable Object stays as the way back.
+2. In a later release, after the retention period and a new backup, delete the Durable Object class. Cloudflare removes its data for good at that point, so this step is never in the release that copies the data.
+
+**Running the first step.** The copy and the check are ready. Serving from the database covers only the first routes (see below), so for now run this only to rehearse the move, and thaw Core afterwards.
+
+1. Apply the migrations of the selected database and deploy the Worker with `BLASTO_DATABASE` set.
+2. Set the Worker secret `CORE_MIGRATION_SECRET` to a random value of 32 characters or more. Without it the migration routes do not exist.
+3. Bind an object store as `STORAGE_BUCKET` for the backup.
+4. See what would move. Nothing is written and Core keeps running:
+
+   ```sh
+   CORE_MIGRATION_SECRET=... node scripts/migrate-to-mysql.mjs --url https://core.example --target mysql --dry-run
+   ```
+
+5. Run the move. Use `--target d1` for D1:
+
+   ```sh
+   CORE_MIGRATION_SECRET=... node scripts/migrate-to-mysql.mjs --url https://core.example --target mysql
+   ```
+
+   The script freezes Core, waits for open requests and a running alarm, writes the backup, copies the rows and reads every row back. While Core is frozen, every other request gets `503` with `Retry-After: 30`.
+6. If it stops, run it again with `--resume`. To check again without copying, use `--verify`. The script trusts its state file only for the freeze it was written in. After `--unfreeze` and a new freeze it copies from the start and writes the backup again.
+7. To go back, run it with `--unfreeze`. Core serves from the Durable Object again. `--reverse`, which copies the database back into the Durable Object, is not built yet, so anything written to the database in the meantime stays there.
+
+**Serving from the database.** A check that passes from the first row to the last leaves a mark in the database: the `core_meta` row `moved`, with the time of the freeze. The script says so when the mark was not written, which happens when the database holds rows the move did not write. A copy, a new check and `--unfreeze` remove the mark.
+
+Set the Worker variable `BLASTO_SERVE_FROM` to `database` to answer from the database. Core then checks three things: the variable, the mark, and that the Durable Object is still frozen by the same freeze. If one of them fails, every request answers `503` with `{"error":"storage_unavailable"}`. Core never switches back by itself. To go back, remove the variable and run the script with `--unfreeze`. A Worker that was serving the database checks again every 30 seconds, so it stops within half a minute of a thaw.
+
+Do not set it in production yet. Only these routes have moved: issuing a worker token, registering a worker, a worker's heartbeat, submitting tasks and reading one job. Every other route, including the dashboard, sign-in and a worker claiming a job, answers `503` in this mode. The steps of the move keep working in both modes.
+
+The Worker now has a cron trigger that runs every minute. While the Durable Object serves, it does nothing. When the database serves, it gives back the jobs of workers that stopped reporting and removes the live text of jobs nobody runs any more. The trigger is a change to the Worker configuration, so the next release needs a configuration review.
+
+**The backup.** The files are under `cutover/<Durable Object ID>/<freeze time>/` in the object store. `manifest.json` lists them, with the rows and SHA-256 of every table. Each export writes its files into a folder of its own and replaces `manifest.json` last, so an export that fails leaves the one before it readable. Files that `manifest.json` no longer lists belong to an earlier export and can be deleted. The table `cutover_live` holds what was only in memory at the freeze: the text agents were writing and the last report of each sync worker. Each file holds lines of JSON and is encrypted with AES-256-GCM. Its first 12 bytes are the nonce. The key is derived from the migration secret with HKDF-SHA-256, the salt in the manifest and the label `blasto-core-cutover-backup`. Keep the secret for as long as you keep the backup.
+
 ## Core to Vibe coding data
 
 Projects and coding are in Blasto Vibe for users. Core still runs the jobs and stays the source for these records. Vibe keeps its own copy.

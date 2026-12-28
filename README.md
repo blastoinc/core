@@ -678,7 +678,7 @@ Optional entries for `cloudflare/wrangler.jsonc` go before `durable_objects`.
 Uncomment the bindings you use and substitute your resource IDs.
 
 ```jsonc
-// "d1_databases": [{"binding":"DB","database_name":"core","database_id":"YOUR_D1_ID","migrations_dir":"migrations"}],
+// "d1_databases": [{"binding":"DB","database_name":"core","database_id":"YOUR_D1_ID","migrations_dir":"../migrations/d1"}],
 // "r2_buckets": [{"binding":"STORAGE_BUCKET","bucket_name":"blastoinc-core"}],
 // "vars": {"BLASTO_DATABASE": "hyperdrive_mysql"},
 // "hyperdrive": [{"binding":"HYPERDRIVE","id":"YOUR_HYPERDRIVE_ID"}],
@@ -686,6 +686,9 @@ Uncomment the bindings you use and substitute your resource IDs.
 
 * **D1** - From `cloudflare/`, run `npx wrangler d1 migrations apply core --remote`.
   Standalone uses `CF_ACCOUNT_ID`, `D1_DATABASE_ID` and `CF_API_TOKEN`.
+  The migrations are in `migrations/d1`. They also create the `core_` tables for
+  [direct storage](docs/data-migrations.md#core-direct-storage-on-d1-or-mysql),
+  which the Worker does not use yet.
 * **Hyperdrive with MySQL** - From `cloudflare/`, run
   `npx wrangler hyperdrive create core --connection-string="mysql://USER:PASSWORD@HOST:3306/core" --caching-disabled`
   and add the returned ID. Disabled caching lets Core read a checkpoint right
