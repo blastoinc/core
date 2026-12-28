@@ -1,7 +1,7 @@
 // Pull requests and pipelines on GitHub, Bitbucket and Origin. src/vcs.ts sends the requests.
 import {
     parsed, text, given, isText, isList, isNull, units, truthy, yes, filled, alnum, numeric, choice, item, quoted,
-    unset, optionalText, isFlag, hasControl, trimmed
+    unset, optionalText, isFlag, hasControl, trimmed, isWhole, whole
 } from "./facts.blasto";
 
 /// The host of a clone URL, or nothing for a plain owner/name.
@@ -158,11 +158,31 @@ export function githubQuery(q: string): boolean {
     return q.chars() <= 256 && !hasControl(q);
 }
 
+/// Bound repository listing work. GitHub returns up to 100 repositories in each page.
+export function githubRepoPaging(_value: string): string {
+    return "{\"pageSize\":100,\"maxPages\":100,\"parallel\":4,\"waitMs\":5000,\"pollMs\":250}";
+}
+
+/// A last-page hint can describe only the same GitHub repository listing.
+export function githubRepoPageLink(value: string): boolean {
+    const m = parsed(value);
+    if (text(m, "/origin") !== "https://api.github.com" || text(m, "/path") !== "/user/repos") { return false; }
+    return isWhole(m, "/page_size") && text(m, "/per_page") === whole(m, "/page_size", 0).toString() &&
+        whole(m, "/page", 0) > 1;
+}
+
 /// True when full_name contains q, ignoring case. Empty q matches every name.
 export function githubMatch(value: string): boolean {
     const m = parsed(value);
     const q = text(m, "/q").toLowerCase();
     return q === "" || text(m, "/full_name").toLowerCase().includes(q);
+}
+
+/// Cache freshness and refresh ownership windows, in milliseconds.
+export function githubCacheWindow(use: string): string {
+    if (use === "fresh") { return "300000"; }
+    if (use === "lease") { return "60000"; }
+    return "";
 }
 
 /// The GitHub account action for a method and path suffix, or nothing.

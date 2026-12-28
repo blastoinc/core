@@ -1,5 +1,6 @@
 import { ask } from "../blasto-policy"
 import type { AuthFlowKind, OidcGrantKind } from "../fleet_state"
+import type { WorkerModelScope } from "../ai_provider"
 import { CHUNKS, EVENT_KEY, homeOf, KEYS, legacyRows, LISTS, sha256, SPLIT, type Row } from "./legacy"
 import { Conflict, lockGuard, retrying, type SqlValue, type Statement, type Store } from "./store"
 
@@ -237,6 +238,7 @@ export class Unit {
   private locks = new Map<string, number>()
   private counted = new Set<string>()
   private spentAuth: string[] = []
+  private heldRows = new Set<string>()
   private changed = false
   private done = false
   private extra: Statement[] = []
@@ -253,9 +255,10 @@ export class Unit {
 
   /** Load `sections` in one read. A section with nothing stored reads as empty, not as missing. */
   static async open(store: Store, sections: Iterable<string>, tools: Tools) {
-    // Jobs are read last. A request that changes them moves the revision of a row read before, so a count of
-    // jobs is never older than the revision that guards it, also where one batch does not see one moment.
-    const names = [...new Set(sections)].sort((a, b) => Number(a === "doc:queues") - Number(b === "doc:queues"))
+    // Read projects before job counts, and model servers before their reservations. A request changing
+    // either count moves the corresponding revision, including where one batch does not see one moment.
+    const order = (name: string) => name === "doc:queues" ? 2 : name === "doc:reservations" ? 1 : 0
+    const names = [...new Set(sections)].sort((a, b) => order(a) - order(b))
     const shapes = await Promise.all(names.map(shape))
     // A split value is read after the row that points to it. If that row changed in between, the read lost a
     // race, and the storeRetry rule says whether it starts again.
@@ -384,6 +387,23 @@ export class Unit {
 
   guardAuthFlow(kind: AuthFlowKind, id: string) {
     this.spentAuth.push(keyOf("core_auth_flows", { kind, id }))
+  }
+
+  private holdRow(section: string, table: string, keys: Record<string, SqlValue>) {
+    const rows = this.stored.get(section)
+    if (!rows) throw this.miss(section)
+    const id = keyOf(table, keys)
+    if (!rows.has(id)) throw new Conflict("revision")
+    this.heldRows.add(id)
+  }
+
+  holdNode(id: string) { this.holdRow("doc:nodes", "core_nodes", { id }) }
+
+  /** A worker token, node and active claim authorize a model request. */
+  holdModelWorker({ node, token, claim }: WorkerModelScope) {
+    this.holdNode(node)
+    this.holdRow("doc:tokens", "core_node_tokens", { id: token })
+    if (claim) this.holdRow("doc:queues", "core_jobs", { project_id: claim.project, task_id: claim.task })
   }
 
   /**
@@ -518,6 +538,7 @@ export class Unit {
       }
       this.lists(before, after, deletes, inserts, touch)
       for (const item of unchanged) if (item.table === "core_projects" && this.counted.has(String(item.row.id))) touched.add(item)
+      for (const item of unchanged) if (this.heldRows.has(keyOf(item.table, item.row))) touched.add(item)
       // Parts, events and the like have no revision of their own. A change to one moves the revision of the row
       // it belongs to, so it fails if that row was changed or deleted in the meantime.
       for (const parent of touched) {

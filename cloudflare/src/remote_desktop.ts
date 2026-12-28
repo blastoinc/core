@@ -1,5 +1,6 @@
 import type { Fleet } from "./fleet"
 import type { Env } from "./index"
+import { hash } from "./auth"
 import { allows, ask, decide } from "./blasto-policy"
 import { check, host, matches, seal, unseal, totp, vault, type Data } from "./secrets_vault"
 import { Connector } from "./onepassword"
@@ -49,12 +50,16 @@ function project({ queue, challenges, ...session }: Data) {
 function fail(status: number) {
   return Response.json({ ok: false }, { status })
 }
+
+export type RemoteConnectorRead = <T>(fingerprint: string, read: () => Promise<T>) => Promise<T>
+
 export class Remote {
   private frames = new Map<string, Data>()
   constructor(
     private fleet: Fleet,
     private env: Env,
     private storeId: string,
+    private connectorRead?: RemoteConnectorRead,
   ) {}
   async handle(url: URL, method: string, b: Data, current = "owner") {
     const path = url.pathname.slice(5),
@@ -77,14 +82,12 @@ export class Remote {
         r = { secrets: [...(r.secrets ?? []), ...this.fleet.connections("", current).list()] }
     } else if (path.startsWith("connectors")) {
       const op = path.split("/").pop()!
-      r = await new Connector(op === "configure" ? b : state.config, this.env.ONEPASSWORD_ADAPTER_URL).handle(
-        state,
-        method,
-        op,
-        b,
-        q,
-        now,
-      )
+      const connector = new Connector(op === "configure" ? b : state.config, this.env.ONEPASSWORD_ADAPTER_URL)
+      const read = () => connector.handle(state, method, op, b, q, now)
+      if (method === "GET" && this.connectorRead && connector.mode && connector.mode !== "mock") {
+        const fingerprint = await hash(JSON.stringify([context, state.config, this.env.ONEPASSWORD_ADAPTER_URL, op, q]))
+        r = await this.connectorRead(fingerprint, read)
+      } else r = await read()
     } else
       r = await this.sessions(
         state,

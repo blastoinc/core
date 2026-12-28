@@ -97,7 +97,25 @@ Keep this setting off in production until the full migration is ready. Database 
 
 In database mode, `GET /api/state` and `GET /api/workers` accept an optional `limit` from 1 to 100. Follow the `Link` response header for the next page. The state page limits jobs, and its counts describe those jobs. Requests without pagination parameters get the full response. Authorized event streams reconnect after 55 seconds. Job waits use the existing `after` revision and `wait` parameters.
 
+Local connector catalogs, accounts, GitHub status, version-control bindings and AI settings use the database in this mode. GitHub repository lists are fresh for five minutes per user and selected connection. When a list expires, Core serves it while one refresh runs under a 60-second lease. Creating a repository or editing saved connections invalidates the affected cache.
+
 Email and the renewal of OAuth tokens no longer happen inside the request. Core writes them to the `core_outbox` table together with the change they follow, and does them right after. If one fails, the cron trigger tries it again a minute later, up to five times. After that the row stays in the table with the status `dead`, for you to look at. An email can arrive twice if Core stops right after sending it.
+
+Connections OAuth retains in-flight consent across the move. The callback page checks its state cookie and continues with a POST. That POST spends the pending record before sending the code to the provider, so two database Workers cannot send it twice.
+
+Connector Hub OAuth keeps its own in-flight consent in the encrypted connector record. Its authenticated callback spends that state before exchange and retains the browser redirect or JSON response for the requested method.
+
+Hub provider reads and actions use their saved account and Trust approval when the database serves Core. The approval commits before the call. A per-account lease serializes refresh and revoke with provider operations and the GitHub renewal outbox.
+
+Shared connector actions commit the request to the connector owner's history, then recheck the live recipient, grant and saved account before the provider call. If the grant is revoked during the call, Core refuses the result.
+
+1Password status, vault and item listings read the owner's encrypted workspace settings from the database. The service rechecks access and configuration after the provider responds. Item listings expose the same metadata and password and OTP presence flags as before.
+
+Blasto Pulse and Blasto Command Center can use `POST /api/v1/ai/route` in database mode. Each provider attempt has its own committed Trust usage reservation. Core saves observed usage after the call and rechecks the caller before returning the result.
+
+Worker model requests through `POST /api/nodes/ai-chat` and `POST /api/nodes/workers-ai` also reserve usage in the database before contacting a provider. The reservation checks the current worker token, node and any active job lease. If that lease ends during the call, the completed usage belongs to the job owner and the reply is refused.
+
+Database mode supports model-server registration and lets workers reserve and release capacity. The server revision guards each reservation and release, so concurrent Workers share the configured capacity.
 
 Core encrypts new outbox payloads before saving them and reads existing rows queued before encryption. It uses the first configured key in this order, `BLASTO_MASTER_KEY`, `CORE_SECRET_KEY`, `FOREMAN_SECRET_KEY`, `BLASTO_CONNECTOR_KEY`. Without a deployment key, it uses the local vault key saved with Core's credentials.
 

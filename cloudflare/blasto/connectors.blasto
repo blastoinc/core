@@ -1071,6 +1071,12 @@ export function connectorReturn(answer: string): string {
     return answer.endsWith("/callback 400") ? "/?oauth=connect#settings" : "";
 }
 
+/// A consent callback still belongs to the active user and the client that made its request.
+export function connectionCallback(value: string): boolean {
+    const m = parsed(value);
+    return yes(m, "/active") && yes(m, "/same_client");
+}
+
 /// A company ID that came back from a QuickBooks sign-in. Other providers have none.
 export function callbackCompany(value: string): boolean {
     const m = parsed(value);
