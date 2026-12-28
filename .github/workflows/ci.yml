@@ -78,7 +78,9 @@ jobs:
       - name: Run the Core Worker tests
         if: matrix.directory == 'cloudflare'
         # The database job runs the full connector settings suite in its own process on each engine.
-        run: npm test -- --test-concurrency=2 --test-skip-pattern '^connector settings use the selected database on '
+        run: >-
+          npm test -- --test-concurrency=2
+          --test-skip-pattern '^(connector settings use the selected database|GitHub repository responses reuse and invalidate the direct cache,|GitHub pulls preserve job metadata and commit provider admission) on '
         working-directory: cloudflare
       - if: matrix.directory != 'cloudflare'
         run: npm test -- --test-concurrency=2

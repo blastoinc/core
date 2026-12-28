@@ -12,7 +12,7 @@ for (const [backend, skip] of backends) test("connector settings use the selecte
   t.after(() => note("fixture cleanup started"))
   note("fixture setup started")
   const { object, database, late, run, sql: fixtureSql } = await pair(t, backend, {
-    httpDispatch: backend === "mysql",
+    httpDispatch: true,
     extraBindings: { BLASTO_CONNECTOR_KEY: "settings-fixture-key", BLASTO_OAUTH_GITHUB_CLIENT_ID: "settings-client",
       BLASTO_OAUTH_GITHUB_CLIENT_SECRET: "github-settings-secret" },
     outbound: async request => {
