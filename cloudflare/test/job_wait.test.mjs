@@ -13,6 +13,10 @@ const script = buildSync({
       async fetch(request) {
         const { pathname, searchParams } = new URL(request.url)
         if (pathname === "/readers") return Response.json([this.waits.readers.size, [...this.waits.held.values()]])
+        if (pathname === "/stored") {
+          this.fleet.flushed = 0 // the next heartbeat writes
+          return new Response(JSON.stringify(this.ctx.storage.sql.exec("SELECT data FROM fleet ORDER BY part").toArray()))
+        }
         if (pathname === "/expire") {
           const { s } = this.fleet.read()
           s.queues.default[searchParams.get("id")].lease_expires_at = 1
@@ -201,4 +205,45 @@ test("one person can hold 20 reads and does not take them from others", async t 
   await api("jobs/sams/stop", {}, { user: "sam" })
   assert.deepEqual(new Set((await Promise.all([...held, sam])).map(job => job.status)), new Set(["stopped"]))
   assert.deepEqual(await fixture("/readers"), [0, []])
+})
+
+test("a reader sees the message while it is being written", async t => {
+  const { api, fixture, during, worker } = await server(t)
+  const one = await worker("one"), two = await worker("two")
+  await api("tasks/submit", { id: "job", prompt: "work" })
+  await api("tasks/submit", { id: "other", prompt: "work" })
+  const { lease_id } = await one("claim"), other = await two("claim")
+  const beat = (partial, events = [], lease = lease_id) => one("heartbeat", { lease_ids: [lease_id],
+    streams: { [lease_id]: events }, ...partial !== undefined && { partials: { [lease]: partial } } })
+  assert.equal((await beat()).partials, true)
+  assert.equal("partial" in await api("jobs/job"), false)
+
+  assert.equal((await during("job", () => beat("Reading the"))).partial, "Reading the")
+  assert.equal((await during("job", () => beat("Reading the parser"))).partial, "Reading the parser")
+  assert.equal((await api("state")).jobs.some(job => "partial" in job), false)
+  await fixture("/stored")
+  await beat("Reading the parser", [event("saved")])
+  const stored = JSON.stringify(await fixture("/stored"))
+  assert.match(stored, /saved/)
+  assert.doesNotMatch(stored, /Reading the parser/, "only kept in memory")
+
+  const whole = await during("job", () => beat(undefined, [event("Reading the parser now.")]))
+  assert.deepEqual([whole.partial, whole.events.at(-1).summary], [undefined, "Reading the parser now."])
+
+  await beat("x".repeat(20000) + "the end")
+  const long = (await api("jobs/job")).partial
+  assert.deepEqual([long.length, long.slice(-8)], [20000, "xthe end"])
+  await beat("use token=abc123 and sk-live-12345678 here")
+  assert.equal((await api("jobs/job")).partial, "use [REDACTED] and [REDACTED] here")
+  for (const wrong of ["", 5, null, { a: 1 }]) {
+    await beat(wrong)
+    assert.equal("partial" in await api("jobs/job"), false)
+  }
+  await beat("not mine", [], other.lease_id)
+  assert.equal("partial" in await api("jobs/other"), false, "a worker only reports its own leases")
+
+  await beat("Almost")
+  await api("jobs/job", undefined, { user: "eve", status: 404 })
+  const done = await during("job", () => one("complete", { lease_id, status: "review", report: "done" }))
+  assert.deepEqual([done.status, done.partial], ["review", undefined])
 })

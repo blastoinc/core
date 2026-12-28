@@ -280,6 +280,8 @@ HARD_COMPLETE_LIMIT = 2_000_000
 EVENT_SUMMARY_LIMIT = 2_000
 EVENT_DATA_LIMIT = 4_000
 STREAM_EVENT_LIMIT = 40
+# How much Core keeps of the message an agent is writing now. partialText in cloudflare/blasto/fleet.blasto is the same.
+PARTIAL_TEXT_LIMIT = 20_000
 CHECKPOINT_TEXT_LIMIT = 8_192
 CHECKPOINT_DIFF_LIMIT = 64_000
 API_RETRIES = 4
@@ -357,6 +359,16 @@ def payload_size(payload):
     return len(json.dumps(payload, default=str).encode())
 
 
+def bound_partials(partials):
+    """Keep the end of each unfinished message. Together they may take a quarter of a heartbeat."""
+    room = WORKER_PAYLOAD_LIMIT // 4 // max(1, len(partials))
+    for lid, text in partials.items():
+        while payload_size(text) > room:
+            text = text[len(text) // 4 + 1:]
+        partials[lid] = text
+    return partials
+
+
 def bound_worker_payload(payload, limit=WORKER_PAYLOAD_LIMIT):
     """Trim stream events so heartbeat and complete bodies stay within the gateway budget."""
     data = copy.deepcopy(payload) if payload else {}
@@ -366,6 +378,8 @@ def bound_worker_payload(payload, limit=WORKER_PAYLOAD_LIMIT):
         rows = data.get("events") if isinstance(data.get("events"), list) else []
         data["events"] = [bound_event(event) for event in rows[-STREAM_EVENT_LIMIT:]]
     while payload_size(data) > limit:
+        if data.pop("partials", None):  # an unfinished message must never cost an event
+            continue
         dropped = False
         streams = data.get("streams")
         if isinstance(streams, dict):
@@ -1102,6 +1116,7 @@ class Fleet:
             raise ValueError("invalid lease TTL")
         self.root = Path(root)
         self.frames = {}
+        self.partials = {}  # messages in progress by node and lease, never saved
         self.ttl = ttl
         self._upload = None
         self._license = None
@@ -1256,6 +1271,11 @@ class Fleet:
                 raise
             self._write_state(path, json.dumps(state, allow_nan=False))
             return result
+
+    def partial(self, job):
+        """Return the message the agent of a running job is writing now."""
+        text = self.partials.get(job.get("node_id"), {}).get(job.get("lease_id"))
+        return {"partial": text} if text else {}
 
     def _write_state(self, path, after):
         with tempfile.NamedTemporaryFile(dir=self.root, delete=False) as tmp:
@@ -2090,7 +2110,8 @@ class Fleet:
             j = jobs[match[1]]
             if method == "GET":
                 shown = {k: v for k, v in j.items() if k != "lost_lease"}
-                return reviews.present(shown, pid, entries) | {"resolved": resolved_route(queue_config(s, current), j)}
+                return (reviews.present(shown, pid, entries) | self.partial(j)
+                        | {"resolved": resolved_route(queue_config(s, current), j)})
             if method != "POST" or not match[2]:
                 raise ValueError()
             if match[2] in ("answer", "resume") and trust.Trust(s, j.get("owner_user_id", "owner"), now).paused(j):
@@ -2439,6 +2460,8 @@ class Fleet:
         own = [j for j in running if j["node_id"] == node_id]
         if worker[2] == "heartbeat":
             node.update(advertisement(data))
+            sent = data["partials"] if isinstance(data.get("partials"), dict) else {}
+            partials = self.partials[node_id] = {}
             for j in own:
                 if j["lease_id"] in data.get("lease_ids", [data.get("lease_id")]):
                     j["lease_expires_at"] = now + self.ttl
@@ -2449,11 +2472,15 @@ class Fleet:
                         release(j)
                         policy.finish_run(j, j)
                     j["events"] = events
+                    text = sent.get(j.get("lease_id"))
+                    if text and isinstance(text, str):
+                        partials[j["lease_id"]] = text[-PARTIAL_TEXT_LIMIT:]
             return {
                 "ok": True,
                 "config_version": s["config_version"],
                 "paused": node_paused(paused, node),
                 "revoked": False,
+                "partials": True,  # this Core takes the text an agent is writing
                 "lease_ids": [j["lease_id"] for j in own if "lease_id" in j],
                 "ttl": self.ttl,
                 **worker_updates.run(s, running, now, "heartbeat", data, node_id),
@@ -2823,6 +2850,7 @@ class NodeClient:
         self.pending_completes = {}
         self.clone_locks = defaultdict(threading.Lock)
         self.failures = 0
+        self.live_text = False
         self.transport_failures = 0
         self.pool = None
         self.stopping = threading.Event()
@@ -3159,6 +3187,8 @@ class Worker(NodeClient):
         sha = runner.resolve_ref() if has_git else None
         credentials = runner.task_secrets(env, job.get("prompt_snippet"), [self.args.token])
         credentials.lease_id = job.get("lease_id")
+        credentials.live_text = self.live_text
+        runner.lease_secrets = credentials
         credentials.ai_providers = tuple(lease.get("ai_providers", ()))
         credentials.ai_api = self.api
         credentials.language = lease.get("language")
@@ -3238,7 +3268,13 @@ class Worker(NodeClient):
             self.reload()
         metrics = merge_config(self.runner.router.metrics(), self.quota)
         self.deliver(metrics)
-        streams = {lid: events.recent(directory) for lid, (_, directory, _) in self.active.items()}
+        streams, partials = {}, {}
+        for lid, (_, directory, _) in self.active.items():
+            secrets = getattr(self.sessions[lid][1], "lease_secrets", None)
+            with secrets.draft.lock if secrets else contextlib.nullcontext():
+                streams[lid], text = events.recent(directory), secrets.draft.text if secrets else ""
+            if self.live_text and text and (text := secrets.progress(text, PARTIAL_TEXT_LIMIT)):
+                partials[lid] = text
         for lid, pending in self.pending_completes.items():
             streams.setdefault(lid, pending.get("events") or [])
         held = [*self.active, *self.pending_completes]
@@ -3262,6 +3298,8 @@ class Worker(NodeClient):
             **self.capabilities, **self.report(self.runner), "active_workspaces": len(self.active),
             "health": health, "lease_ids": held, "streams": streams, "provider_metrics": metrics,
         }
+        if partials:
+            payload["partials"] = bound_partials(partials)
         if self.updater:
             try:
                 payload.update(self.updater.inventory())
@@ -3272,6 +3310,7 @@ class Worker(NodeClient):
         hb = self.api(self.prefix + "heartbeat", bound_worker_payload(payload))
         self.licensed_until = time.monotonic() + hb["ttl"]
         self.update_result = None
+        self.live_text = hb.get("partials") is True
         self.check_in = None if hb.get("draining") else hb.get("check_in")
         for lid, pending in self.pending_completes.items():
             # Core accepts a finished result after its lease expired, and answers 409 when the job moved on.

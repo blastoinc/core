@@ -1,6 +1,6 @@
 import { aiCaller, aiRoute, aiFailure, aiOpportunity, aiTurn } from "./ai_route.blasto";
 import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryEdge } from "./intake.blasto";
-import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
+import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, partialText, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 import { assetCache, assetSeen, authorize, accessHandles, chatSetting, theme, themeCookie } from "./access.blasto";
@@ -1926,6 +1926,10 @@ test(jobWait("{\"\":\"o6\",\"/wait\":\"s2:25\",\"/after\":\"s2:a1\",\"/revision\
 test(jobWait("{\"\":\"o6\",\"/wait\":\"s2:25\",\"/after\":\"s2:a1\",\"/revision\":\"s2:a1\",\"/status\":\"s7:deleted\",\"/mine\":\"i0\",\"/total\":\"i0\"}") === 0);
 test(jobWait("{\"\":\"o5\",\"/wait\":\"s2:25\",\"/after\":\"s2:a1\",\"/revision\":\"s2:a1\",\"/status\":\"s7:running\",\"/total\":\"i0\"}") === 0);
 test(jobWait("{\"\":\"o5\",\"/wait\":\"s2:25\",\"/after\":\"s2:a1\",\"/revision\":\"s2:a1\",\"/status\":\"s7:running\",\"/mine\":\"i0\"}") === 0);
+test(partialText("{\"\":\"o1\",\"/length\":\"i5\"}") === 5);
+test(partialText("{\"\":\"o1\",\"/length\":\"i20000\"}") === 20000);
+test(partialText("{\"\":\"o1\",\"/length\":\"i20001\"}") === 20000);
+test(partialText("{\"\":\"o0\"}") === 0);
 test(jobTombstone("{\"\":\"o2\",\"/status\":\"s7:running\",\"/now\":\"i1000\"}") === "{\"cancelled\":true,\"expires\":601000,\"keep\":500}");
 test(jobTombstone("{\"\":\"o2\",\"/status\":\"s7:waiting\",\"/now\":\"i1000\"}") === "{\"cancelled\":true,\"expires\":601000,\"keep\":500}");
 test(jobTombstone("{\"\":\"o2\",\"/status\":\"s11:needs_human\",\"/now\":\"i1000\"}") === "{\"cancelled\":true,\"expires\":601000,\"keep\":500}");
@@ -2040,6 +2044,7 @@ function main(op: string, value: string): void {
     else if (op === "withdrawOwnerApps") { console.log(withdrawOwnerApps(value)); }
     else if (op === "ownerRole") { console.log(ownerRole(value)); }
     if (op === "jobWait") { console.log(jobWait(value)); }
+    if (op === "partialText") { console.log(partialText(value)); }
     if (op === "lostLease") { console.log(lostLease(value)); }
     if (op === "ramHealth") { console.log(ramHealth(value)); }
     if (op === "recoveryMode") { console.log(recoveryMode(value)); }

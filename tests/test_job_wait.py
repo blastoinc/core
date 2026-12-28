@@ -43,7 +43,7 @@ class JobWaitTests(RepoTestCase):
         self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="offline-test"))
         self.local = self.runner({"fake": agent("pass")})
         made = []
-        with patch("blasto_node.ui.JobWaits", side_effect=lambda store: made.append(JobWaits(store)) or made[0]):
+        with patch("blasto_node.ui.JobWaits", side_effect=lambda *args: made.append(JobWaits(*args)) or made[0]):
             self.url = serve(self, server(self.local, port=0))
         self.waits = made[0]
 
@@ -230,3 +230,45 @@ class JobWaitTests(RepoTestCase):
             self.api("jobs/sams/stop", {}, user="sam")
             self.assertEqual({job.result()["status"] for job in held}, {"stopped"})
         self.assertEqual(self.waits.held, Counter())
+
+    def test_a_reader_sees_the_message_while_it_is_being_written(self):
+        one, two = self.worker(), self.worker("two")
+        self.api("tasks/submit", {"id": "job", "prompt": "work"})
+        self.api("tasks/submit", {"id": "other", "prompt": "work"})
+        lease, other = one("claim")["lease_id"], two("claim")["lease_id"]
+
+        def beat(partial=None, *events, lid=lease):
+            return one("heartbeat", {"lease_ids": [lease], "streams": {lease: [event(e) for e in events]},
+                                     **({"partials": {lid: partial}} if partial is not None else {})})
+
+        self.assertIs(beat()["partials"], True)
+        self.assertNotIn("partial", self.api("jobs/job"))
+        self.assertEqual(self.during("job", lambda: beat("Reading the"))["partial"], "Reading the")
+        self.assertEqual(self.during("job", lambda: beat("Reading the parser"))["partial"], "Reading the parser")
+        self.assertFalse(any("partial" in job for job in self.api("state")["jobs"]))
+        for path in self.local.state.root.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(b"Reading the parser", path.read_bytes(), "only kept in memory")
+
+        whole = self.during("job", lambda: beat(None, "Reading the parser now."))
+        self.assertNotIn("partial", whole)
+        self.assertEqual(whole["events"][-1]["summary"], "Reading the parser now.")
+
+        beat("x" * 20000 + "the end")
+        long = self.api("jobs/job")["partial"]
+        self.assertEqual((len(long), long[-8:]), (20000, "xthe end"))
+        beat("use token=abc123 and sk-live-12345678 here")
+        self.assertEqual(self.api("jobs/job")["partial"], "use [REDACTED] and [REDACTED] here")
+        for wrong in ("", 5, {"a": 1}):
+            beat(wrong)
+            self.assertNotIn("partial", self.api("jobs/job"))
+        self.assertIs(one("heartbeat", {"lease_ids": [lease], "partials": ["wrong"]})["ok"], True)
+        beat("not mine", lid=other)
+        self.assertNotIn("partial", self.api("jobs/other"), "a worker only reports its own leases")
+
+        beat("Almost")
+        with self.assertRaises(HTTPError) as caught:
+            self.api("jobs/job", user="eve")
+        self.assertEqual(caught.exception.code, 404)
+        done = self.during("job", lambda: one("complete", {"lease_id": lease, "status": "review", "report": "done"}))
+        self.assertEqual((done["status"], done.get("partial")), ("review", None))

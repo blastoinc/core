@@ -239,7 +239,7 @@ test("Durable Object API persists auto rollout, verifies and handles explicit ro
   const { token } = await api("nodes/tokens", {})
   await api("nodes/register", { node_id: "one", providers: ["codex"] }, token)
   const beat = data => api("nodes/one/heartbeat", data, token)
-  assert.deepEqual(Object.keys(await beat({})).sort(), ["config_version", "lease_ids", "ok", "paused", "revoked", "ttl"])
+  assert.deepEqual(Object.keys(await beat({})).sort(), ["config_version", "lease_ids", "ok", "partials", "paused", "revoked", "ttl"])
   const inventory = { worker_classes: ["ai"], installed_versions: { codex_cli: "1" } }
   await beat(inventory)
   const status = await api("updates/check", { manifest: { stable: { codex_cli: "2" } } })

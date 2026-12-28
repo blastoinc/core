@@ -518,6 +518,8 @@ export class Fleet {
   // Volatile node liveness and live job output stay in memory; SQLite is updated at most once a minute.
   private live = new Map<string, Data>()
   private liveJobs = new Map<string, Data>()
+  // Messages in progress by node and lease. They never reach SQLite.
+  private partials = new Map<string, Record<string, string>>()
   private flushed = 0
   private flushPending = false
 
@@ -1504,13 +1506,19 @@ export class Fleet {
     this.onJobs()
   }
 
+  /** The message the agent of a running job is writing now. */
+  private partial(job: Data) {
+    const text = job.lease_id && this.partials.get(job.node_id)?.[job.lease_id]
+    return text ? { partial: text } : {}
+  }
+
   /** One reading of the state for the readers that wait. A heartbeat only renews the lease, so leave that out. */
   jobMarks() {
     const { s } = this.read()
     this.restore(s)
     return (project: string, id: string) => {
       const job = s.queues?.[project]?.[id]
-      return job && JSON.stringify([s.config_version, { ...job, lease_expires_at: undefined }])
+      return job && JSON.stringify([s.config_version, { ...job, ...this.partial(job), lease_expires_at: undefined }])
     }
   }
 
@@ -1871,7 +1879,7 @@ export class Fleet {
       if (method === "GET") {
         ensureReview(j, "fleet/" + pid + "/" + j.task_id)
         const { lost_lease, ...job } = j
-        return visible({ ...job, resolved: resolved(c, j) })
+        return visible({ ...job, ...this.partial(j), resolved: resolved(c, j) })
       }
       if (method === "POST" && ["resume", "answer"].includes(match[2]) &&
           new Trust(s, j.owner_user_id ?? "owner", now).paused(j)) throw new Reject("paused")
@@ -2174,6 +2182,8 @@ export class Fleet {
     const own = running.filter((j) => j.node_id === name)
     if (worker[2] === "heartbeat") {
       Object.assign(n, advertisement(d))
+      const partials: Record<string, string> = {}
+      this.partials.set(name, partials)
       for (const j of own)
         if ((d.lease_ids ?? [d.lease_id]).includes(j.lease_id)) {
           j.lease_expires_at = now + ttl
@@ -2185,6 +2195,9 @@ export class Fleet {
             policy.finishRun(j, j)
           }
           j.events = events
+          const text = d.partials?.[j.lease_id]
+          if (text && typeof text === "string")
+            partials[j.lease_id] = text.slice(-Number(decide("partialText", { length: text.length })))
         }
       return json({
         ok: true,
@@ -2192,6 +2205,7 @@ export class Fleet {
         paused: nodePaused(s, n),
         revoked: false,
         ttl,
+        partials: true, // this Core takes the text an agent is writing
         ...updates.run(s, running, now, "heartbeat", d, name),
         lease_ids: own.filter(j => j.lease_id).map(j => j.lease_id),
       })
