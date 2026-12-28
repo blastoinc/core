@@ -1,4 +1,4 @@
-import { allows, ask, verdict } from "./blasto-policy"
+import { ask, decide, verdict } from "./blasto-policy"
 import type { oauthClient } from "./connections"
 
 type Client = NonNullable<ReturnType<typeof oauthClient>>
@@ -119,8 +119,10 @@ export async function exchangeGrant(client: Client, code: string, verifier?: str
   return grant(await tokenRequest(client, data))
 }
 
-export const grantDue = (grant: Partial<Grant>) => allows("grantDue",
-  { refresh_token: !!grant.refresh_token, expires_at: grant.expires_at, now: Date.now() / 1000 })
+/** Whether a saved sign-in is renewed before it is used. The connectorRefresh rule decides. */
+export const grantDue = (auth_mode: unknown, grant: Partial<Grant> | undefined, client: unknown) => decide("connectorRefresh", {
+  auth_mode, refresh_token: !!grant?.refresh_token, client: !!client, expires_at: typeof grant?.expires_at === "number" ? grant.expires_at : null,
+  now: Date.now() / 1000, stage: "before", status: 0, retried: false, failed: false }) === "refresh"
 
 export async function refreshGrant(client: Client, previous: Grant): Promise<Grant> {
   const result = await tokenRequest(client, { grant_type: "refresh_token", refresh_token: previous.refresh_token! })

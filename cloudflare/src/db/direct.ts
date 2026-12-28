@@ -1,12 +1,14 @@
 // Core's request handler on the database: one request, its own state, one write at the end.
 import { Access } from "../access"
 import { decide } from "../blasto-policy"
+import { hash } from "../auth"
+import { Hub } from "../connectors"
 import { CoreService, type Host } from "../core_service"
 import { notifier } from "../email"
 import type { Fleet } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
-import { drain, queued, type Effect } from "./outbox"
+import { drain, queued, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
 import { NotLoaded } from "./unit"
@@ -69,6 +71,17 @@ function only<T extends object>(given: object, later: (what: string) => never, w
   })
 }
 
+/** A worker gets tokens that still work. The providers are asked before the request, so that a second run of it does not ask again. */
+async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
+  const auth = request.headers.get("Authorization") ?? "", token = auth.startsWith("Bearer ") ? auth.slice(7) : ""
+  let asked: unknown
+  // The handler answers a body it cannot read.
+  try { asked = JSON.parse(new TextDecoder().decode(body)) } catch { return }
+  if (!token || !asked || typeof asked !== "object") return
+  const digest = await hash(token)
+  await renewFirst(env, new URL(request.url).origin, fleet => fleet.claimOwner(token, digest, asked))
+}
+
 /**
  * Answer one request from the database. `kind` is the route, as the storeRoute rule names it.
  *
@@ -82,6 +95,7 @@ function only<T extends object>(given: object, later: (what: string) => never, w
  */
 async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string): Promise<Response> {
   const body = request.body ? await request.arrayBuffer() : undefined
+  if (kind === "secrets") await renewSecrets(request, env, body)
   const store = await openStore(env)
   try {
     const refusal: Refusal = {}
@@ -123,8 +137,10 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         broadcast: (project?: string) => { projects.add(project ?? "*") },
         notify: notifier(env, () => {}, undefined, async (to, kind, message) =>
           (afterwards({ topic: "email", payload: { to, kind, message } }, "email:" + ticket + ":" + waiting.length), true)),
+        // The accounts as they are saved. What was due has been renewed before this request reads them.
+        ...(kind === "secrets" ? { hub: only<Hub>({ github: (user: string) => new Hub(fleet, env).github(user) }, later, "hub") } : {}),
         // One renewal waits for a user at a time.
-        renewOAuth: (origin: string, user: string) => afterwards({ topic: "oauth", payload: { origin, user } }, "oauth:" + user),
+        renewOAuth: (origin: string, user: string) => kind === "secrets" ? undefined : afterwards({ topic: "oauth", payload: { origin, user } }, "oauth:" + user),
       }, later, "host")
       const answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }))
       // The handler turned the refusal into an answer. What it changed before that is not kept.
