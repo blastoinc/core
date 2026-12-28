@@ -6,7 +6,9 @@ import { backends } from "./fixtures/direct.mjs"
 import { TABLES } from "./fixtures/legacy_source.mjs"
 import { pair, unavailable } from "./fixtures/service.mjs"
 
-for (const [backend, skip] of backends) test("connector settings use the selected database on " + backend, { skip, timeout: 120_000 }, async t => {
+const scenarios = ["catalog", "credentials", "device-bridge", "vcs-and-keys", "voice-and-workers-ai", "unsupported"]
+for (const [backend, skip] of backends) for (const scenario of scenarios)
+test(`connector settings use the selected database for ${scenario} on ${backend}`, { skip, timeout: 120_000 }, async t => {
   const upstream = [], github = { access_token: "github-settings-token", refresh_token: "github-settings-refresh", expires_in: 30 }
   const note = message => { if (process.env.CI === "true") console.log(backend + " connector settings " + message) }
   t.after(() => note("fixture cleanup started"))
@@ -43,20 +45,25 @@ for (const [backend, skip] of backends) test("connector settings use the selecte
   const bob = { "X-Blasto-User-Id": "settings-bob" }
   const openai = "openai-settings-1234"
   await ok(object, "/api/users", writes("POST", { id: "settings-bob", username: "settings-bob" }))
-  const { token: bobToken } = await ok(object, "/api/users/settings-bob/token", writes("POST"))
-  const saved = await ok(object, "/api/connections", writes("POST", { provider: "openai", token: openai }))
-  const oauth = "/api/connectors/oauth/github/"
-  const { state } = await ok(object, oauth + "start", writes("POST", { account_label: "Repository account" }))
-  const { account } = await ok(object, oauth + "callback", writes("POST", { state, code: "settings-code" }))
-  assert.equal(upstream.length, 1)
-  const providers = await ok(object, "/api/connectors/providers")
-  const catalog = await ok(object, "/api/connections/catalog")
-  const emptyCustom = await ok(object, "/api/connectors/custom")
+  const bobToken = scenario === "voice-and-workers-ai" ? (await ok(object, "/api/users/settings-bob/token", writes("POST"))).token : undefined
+  const saved = scenario === "catalog" || scenario === "credentials" ?
+    await ok(object, "/api/connections", writes("POST", { provider: "openai", token: openai })) : undefined
+  let account
+  if (scenario === "catalog" || scenario === "unsupported") {
+    const oauth = "/api/connectors/oauth/github/"
+    const { state } = await ok(object, oauth + "start", writes("POST", { account_label: "Repository account" }))
+    const connected = await ok(object, oauth + "callback", writes("POST", { state, code: "settings-code" }))
+    account = connected.account
+    assert.equal(upstream.length, 1)
+  }
+  const providers = scenario === "catalog" ? await ok(object, "/api/connectors/providers") : undefined
+  const catalog = scenario === "catalog" ? await ok(object, "/api/connections/catalog") : undefined
+  const emptyCustom = scenario === "credentials" ? await ok(object, "/api/connectors/custom") : undefined
   const move = await run("--skip-backup")
   assert.equal(move.code, 0, move.lines.join("\n"))
   upstream.length = 0
 
-  await t.test("catalogs, saved accounts and GitHub metadata preserve their shapes and user scope", async () => {
+  if (scenario === "catalog") await t.test("catalogs, saved accounts and GitHub metadata preserve their shapes and user scope", async () => {
     assert.deepEqual(await ok(database, "/api/connectors/providers"), providers)
     assert.deepEqual(await ok(database, "/api/connections/providers"), providers)
     assert.deepEqual(await ok(database, "/api/connections/catalog"), catalog)
@@ -71,9 +78,12 @@ for (const [backend, skip] of backends) test("connector settings use the selecte
     assert.doesNotMatch(JSON.stringify(connections), /openai-settings|github-settings-/)
     await ok(late, "/api/connections/" + saved.id, writes("PATCH", { account_label: "Other user's account" }, bob), 404)
     await ok(database, "/api/connections", { token: "wrong" }, 401)
+    const secrets = await sql("SELECT value FROM core_secrets WHERE kind IN ('connections','connectors')")
+    assert.ok(secrets.length > 0)
+    assert.doesNotMatch(JSON.stringify(secrets), /github-settings-token/)
   })
 
-  await t.test("local credential edits are isolated and visible from another Worker", async () => {
+  if (scenario === "credentials") await t.test("local credential edits are isolated and visible from another Worker", async () => {
     const [patched, other] = await Promise.all([
       ok(database, "/api/connections/" + saved.id, writes("PATCH", { account_label: "Private" })),
       ok(late, "/api/connections", writes("POST", { provider: "openai", token: "secondary-settings-4567" }, bob)),
@@ -93,16 +103,18 @@ for (const [backend, skip] of backends) test("connector settings use the selecte
     assert.deepEqual(await ok(late, "/api/connectors/custom", { headers: bob }), emptyCustom)
     await ok(late, path, { method: "DELETE" })
     assert.deepEqual(await ok(database, "/api/connectors/custom"), emptyCustom)
+    const secrets = await sql("SELECT value FROM core_secrets WHERE kind IN ('connections','connectors')")
+    assert.ok(secrets.length > 0)
+    assert.doesNotMatch(JSON.stringify(secrets), /openai-settings|secondary-settings/)
+  })
 
+  if (scenario === "device-bridge") await t.test("Apple device snapshots stay available in another Worker", async () => {
     const snapshot = await ok(database, "/api/connectors/apple/device-bridge", writes("POST", { snapshot: { events: [] } }))
     assert.deepEqual(snapshot.synced, { events: 0 })
     assert.equal((await ok(late, "/api/connectors/apple/device-bridge")).mode, "snapshot")
-    const secrets = await sql("SELECT value FROM core_secrets WHERE kind IN ('connections','connectors')")
-    assert.ok(secrets.length > 0)
-    assert.doesNotMatch(JSON.stringify(secrets), /openai-settings|github-settings-token|secondary-settings/)
   })
 
-  await t.test("version-control and AI settings work without upstream calls", async () => {
+  if (scenario === "vcs-and-keys") await t.test("version-control and model keys work without upstream calls", async () => {
     assert.deepEqual((await ok(database, "/api/vcs/providers")).providers, ["github", "bitbucket", "origin"])
     assert.deepEqual(await ok(database, "/api/vcs/bindings", writes("POST", { product: "bots", repo: "example/project" })),
       { bots: { provider: "github", repo: "example/project" } })
@@ -117,6 +129,9 @@ for (const [backend, skip] of backends) test("connector settings use the selecte
     await ok(database, global, writes("DELETE"))
     await ok(late, personal, writes("DELETE", {}, bob))
     assert.ok(Array.isArray((await ok(database, "/api/ai/models")).providers))
+  })
+
+  if (scenario === "voice-and-workers-ai") await t.test("voice and Workers AI settings keep user scope", async () => {
     const voice = await ok(database, "/api/voice-models", writes("PUT", { default_model: "grok-voice" }, bob))
     assert.deepEqual(await ok(late, "/api/voice-models", { headers: bob }), voice)
     assert.notEqual((await ok(late, "/api/voice-models")).default_model, voice.default_model)
@@ -133,12 +148,14 @@ for (const [backend, skip] of backends) test("connector settings use the selecte
     assert.equal((await ok(late, "/api/workers-ai/status")).connected, false)
     await ok(late, "/api/workers-ai/disconnect", writes("POST", {}, bob))
     assert.equal((await ok(database, "/api/workers-ai/status", { headers: bob })).connected, false)
+  })
 
+  if (scenario === "unsupported") await t.test("unsupported connector methods keep the database refusal", async () => {
     for (const [path, method] of [["/api/connectors/accounts/" + account.id + "/test", "GET"],
       ["/api/connectors/mail/send", "PUT"], ["/api/github/pulls/merge", "GET"]])
       assert.deepEqual(await database(path, method === "GET" ? {} : writes(method)), { status: 503, retry: "5", body: unavailable })
-    assert.deepEqual(upstream, [])
-    assert.deepEqual(await sql("SELECT id FROM core_outbox WHERE topic='oauth'"), [])
   })
+  assert.deepEqual(upstream, [])
+  assert.deepEqual(await sql("SELECT id FROM core_outbox WHERE topic='oauth'"), [])
   note("test body complete")
 })
