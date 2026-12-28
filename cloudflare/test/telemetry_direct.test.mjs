@@ -8,7 +8,7 @@ const bucket = owner => "telemetry:" + createHash("sha256").update(owner).digest
 for (const [backend, skip] of backends) test("database telemetry admission and batches, on " + backend, { skip }, async t => {
   const { call, ok } = await start(t, backend)
   const owner = unique("telemetry"), peer = unique("telemetry"), another = unique("telemetry")
-  const now = 60_000, events = { events: [] }
+  const now = 60_000, events = { events: [{ message: "Healthy request", status_code: 200 }] }
   const query = (sql, params) => ok("query", [sql, params])
   const send = (owner, input = {}) => ok("telemetry", { owner, now, body: events, ...input })
   const windows = owner => query("SELECT window_start, count FROM core_rate_limits WHERE bucket=? ORDER BY window_start", [bucket(owner)])
