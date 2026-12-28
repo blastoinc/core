@@ -28,6 +28,22 @@ export function accountGate(value: string): string {
     return path === "/api/auth/password" ? "password" : "403";
 }
 
+/// Browser GitHub sign-in checks the saved state and then matches the returned account to the current owner.
+export function githubBrowser(value: string): string {
+    const m = parsed(value);
+    const step = text(m, "/step");
+    if (step === "flow") {
+        return yes(m, "/cookie_match") && yes(m, "/state_match") && isNumber(m, "/expires") &&
+            isNumber(m, "/now") && amount(m, "/expires", 0.0) >= amount(m, "/now", 0.0) ? "ok" : "deny";
+    }
+    if (step === "account") {
+        const expected = text(m, "/expected");
+        return yes(m, "/owner_current") && expected !== "" &&
+            text(m, "/login").toLowerCase() === expected.toLowerCase() ? "ok" : "deny";
+    }
+    return "deny";
+}
+
 /// QR login routes. The host stores hashed codes and consumes each challenge once.
 export function qrRoute(value: string): string {
     if (value === "POST /api/auth/qr/create") { return "create"; }
