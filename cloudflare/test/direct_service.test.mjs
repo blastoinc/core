@@ -423,3 +423,71 @@ for (const [backend, skip] of backends) test("reverse draining stops new direct 
   assert.deepEqual(mail.map(message => message.to), [["owner@example.test"]])
   assert.deepEqual(await sql("SELECT task_id FROM core_jobs WHERE task_id='refused-task'"), [])
 })
+
+for (const [backend, skip] of backends) test("reverse source serves authenticated encrypted pages on " + backend, { skip }, async t => {
+  const { object, database, late, call, run, sql } = await pair(t, backend)
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox", "core_job_archive"])
+    await sql("DELETE FROM " + table)
+  const id = "synthetic-reverse-freeze", prompt = "synthetic encrypted plan prompt"
+  assert.equal((await object("/api/tasks/submit", { method: "POST", body: { id: "reverse-migrated-job", prompt: "Forward seed" } })).status, 200)
+  assert.equal((await call("POST", "reverse-freeze", { backend, id }, object)).status, 404)
+  const moved = await run("--skip-backup")
+  assert.equal(moved.code, 0, moved.lines.join("\n"))
+  const { object_id, frozen_at } = (await call("GET", "status", undefined, database)).body
+  const expected = { object_id, frozen_at }, scope = { backend, expected }
+  const query = new URLSearchParams({ backend, object_id, forward_frozen_at: String(frozen_at) })
+  const inspect = "reverse-freeze?" + query
+  const before = await sql("SELECT k,v,revision FROM core_meta ORDER BY k")
+  const current = await call("GET", inspect, undefined, database)
+  assert.deepEqual([current.status, current.body], [200, { state: "open", object_id, forward_frozen_at: frozen_at, dialect: backend, in_flight: 0 }])
+  assert.deepEqual(await sql("SELECT k,v,revision FROM core_meta ORDER BY k"), before)
+  assert.equal((await database("/api/migration/" + inspect)).status, 403)
+  assert.equal((await call("POST", "reverse-freeze", { ...scope, id, backend: backend === "d1" ? "mysql" : "d1" }, database)).status, 503)
+  assert.equal((await call("POST", "reverse-freeze", { ...scope, id, expected: { object_id, frozen_at: frozen_at + 1 } }, database)).status, 503)
+  assert.equal((await call("POST", "reverse-freeze", { ...scope, id, padding: "x".repeat(4097) }, database)).status, 400)
+  assert.deepEqual(await sql("SELECT k,v,revision FROM core_meta ORDER BY k"), before)
+  assert.equal((await database("/api/tasks/submit", { method: "POST", body: { id: "reverse-source-job", prompt } })).status, 200)
+
+  const refused = await call("POST", "reverse-plan", { ...scope, freeze: { id, object_id, frozen_at: frozen_at + 1 } }, database)
+  assert.equal(refused.status, 503)
+  const begin = await call("POST", "reverse-freeze", { ...scope, id }, database)
+  assert.equal(begin.status, 200)
+  assert.deepEqual([begin.body.state, begin.body.id, begin.body.in_flight], ["draining", id, 0])
+  assert.deepEqual((await call("GET", inspect, undefined, late)).body, begin.body)
+  const frozen = await call("POST", "reverse-freeze", { ...scope, id }, late)
+  assert.equal(frozen.status, 200)
+  assert.deepEqual([frozen.body.state, frozen.body.id, frozen.body.in_flight], ["frozen", id, 0])
+  const freeze = { object_id, id, frozen_at: frozen.body.frozen_at }, bound = { ...scope, freeze }
+  assert.deepEqual((await call("GET", inspect, undefined, database)).body, frozen.body)
+  assert.equal((await database("/api/jobs/reverse-source-job")).status, 503)
+
+  const response = await call("POST", "reverse-plan", bound, database)
+  assert.equal(response.status, 200, JSON.stringify(response.body))
+  const { envelope, pages } = response.body
+  assert.match(envelope.id, /^[a-f0-9]{64}$/)
+  assert.equal(Buffer.from(envelope.salt, "base64").length, 16)
+  assert.ok(pages >= 2)
+  const options = { ...bound, plan_id: envelope.id, index: 0, salt: envelope.salt }
+  const packet = await call("POST", "reverse-page", options, late)
+  assert.equal(packet.status, 200, JSON.stringify(packet.body))
+  assert.deepEqual([packet.body.plan_id, packet.body.index], [envelope.id, 0])
+  assert.equal((await call("POST", "reverse-page", { ...options, salt: "bad" }, database)).status, 400)
+  assert.equal((await call("POST", "reverse-page", { ...options, plan_id: "0".repeat(64) }, database)).status, 400)
+
+  await import("./fixtures/program.mjs")
+  const { buildSync } = await import("esbuild"), { alias } = await import("./fixtures/sql.mjs")
+  const importer = buildSync({ entryPoints: ["src/db/reverse_plan.ts"], alias, bundle: true, format: "esm", write: false }).outputFiles[0].text
+  const { openReverseImport, reversePacketLimit } = await import("data:text/javascript;base64," + Buffer.from(importer).toString("base64"))
+  const manifest = Buffer.from(envelope.manifest, "base64"), ciphertext = Buffer.from(packet.body.ciphertext, "base64")
+  assert.ok(manifest.length <= reversePacketLimit() && ciphertext.length <= reversePacketLimit())
+  assert.doesNotMatch(ciphertext.toString(), new RegExp(prompt))
+  const opened = await openReverseImport({ id: envelope.id, salt: Buffer.from(envelope.salt, "base64"), manifest }, secret, freeze)
+  assert.equal(opened.manifest.forward_frozen_at, expected.frozen_at)
+  const page = await opened.page(0, ciphertext)
+  assert.equal(page.action, "apply")
+  assert.equal(page.receipt.next_page, 1)
+  assert.match(JSON.stringify(page.rows), new RegExp(prompt))
+
+  assert.equal((await call("POST", "unfreeze", undefined, database)).status, 200)
+  assert.equal((await call("POST", "reverse-plan", bound, database)).status, 503)
+})

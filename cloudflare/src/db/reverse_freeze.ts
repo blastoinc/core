@@ -84,6 +84,19 @@ async function outstanding(store: Store): Promise<number> {
   return total
 }
 
+/** Inspect the current phase and ticket count without creating or advancing a freeze. */
+export async function inspectDirectFreeze(store: Store, expected: ForwardIdentity, id?: string) {
+  const { gate, scope } = await readGate(store, expected)
+  const current: Gate = gate ?? { ...scope, state: "open" }
+  if (id !== undefined && current.state !== "open" && current.id !== id) throw new Conflict("revision")
+  const in_flight = await outstanding(store)
+  if (current.state === "frozen") {
+    if (in_flight) throw unavailable("contains activity after becoming frozen")
+    return current
+  }
+  return { ...current, in_flight }
+}
+
 /** The first step closes admission. Poll with the same ID to obtain the frozen marker once drained. */
 export function freezeDirect(store: Store, expected: ForwardIdentity, id: string, now = Date.now()) {
   if (!named(expected?.object_id) || !timestamp(expected.frozen_at)) throw unavailable("needs the exact verified forward identity")

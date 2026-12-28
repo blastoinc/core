@@ -250,7 +250,10 @@ export function storeRoute(value: string): string {
     const group = parts[2] ?? "";
     const name = parts[3] ?? "";
     if (name === "") { return "later"; }
-    if (group === "migration") { return parts.length === 4 ? "move" : "later"; }
+    if (group === "migration") {
+        if (parts.length !== 4) { return "later"; }
+        return ["reverse-freeze", "reverse-plan", "reverse-page"].includes(name) ? "reverse-source" : "move";
+    }
     if (method === "GET") {
         return group === "jobs" && parts.length === 4 && !yes(m, "/waits") ? "job" : "later";
     }
@@ -325,8 +328,9 @@ export function storeOutside(method: string): string {
 /// "request", or "alarm" or "wait" for work the Durable Object starts itself. `/configured` is the
 /// length of the migration secret and `/match` whether the caller presented it. Answers "pass",
 /// "frozen" (503), "off" (404), "denied" (403), "thaw" (409: the step needs a frozen Core), or the
-/// step to run: "status", "freeze", "unfreeze", "plan", "copy", "verify", "export" or a reverse target step. Without a
-/// secret of 32 characters or more the migration routes do not exist. Missing facts are refused.
+/// Forward and reverse target steps use the retained Durable Object. The direct source asks with
+/// `/reverse_source` for its freeze, plan or page. A migration secret of at least 32 characters opens
+/// these routes. Missing facts are refused.
 export function cutoverGate(value: string): string {
     const m = parsed(value);
     if (!isFlag(m, "/frozen") || !isText(m, "/kind")) { return "frozen"; }
@@ -339,6 +343,11 @@ export function cutoverGate(value: string): string {
     if (!isFlag(m, "/match") || !yes(m, "/match")) { return "denied"; }
     const step = path.slice(15, path.chars());
     const method = text(m, "/method");
+    if (yes(m, "/reverse_source")) {
+        if (step === "reverse-freeze" && ["GET", "POST"].includes(method)) { return step; }
+        if (method === "POST" && ["reverse-plan", "reverse-page"].includes(step)) { return step; }
+        return "off";
+    }
     if (method === "GET") { return step === "status" ? "status" : "off"; }
     if (method !== "POST") { return "off"; }
     if (step === "freeze" || step === "unfreeze" || step === "plan") { return step; }

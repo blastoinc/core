@@ -98,15 +98,17 @@ async function decrypt(key: CryptoKey, packet: Uint8Array<ArrayBuffer>, binding:
 }
 
 /** Build a deterministic plan and encrypt its pages. Neither the source nor a destination is written. */
-export async function planFrozenReverse(store: Store, freeze: ReverseFreeze, tools: Tools, secret: string) {
-  return sealReverseSnapshot(await readFrozenLegacySnapshot(store, freeze, tools, true), freeze, secret)
+export async function planFrozenReverse(store: Store, freeze: ReverseFreeze, tools: Tools, secret: string,
+    salt?: Uint8Array<ArrayBuffer>) {
+  return sealReverseSnapshot(await readFrozenLegacySnapshot(store, freeze, tools, true), freeze, secret, salt)
 }
 
 /** Serialize the already-verified snapshot using the same plan for each encryption attempt. */
-export async function sealReverseSnapshot(snapshot: ReverseSnapshot, freeze: ReverseFreeze, secret: string) {
+export async function sealReverseSnapshot(snapshot: ReverseSnapshot, freeze: ReverseFreeze, secret: string,
+    salt = crypto.getRandomValues(new Uint8Array(16))) {
   const forward = snapshot.source.credentials.cutover
   if (forward?.frozen !== true || forward.frozen_at !== snapshot.forwardFrozenAt) throw invalid()
-  const salt = crypto.getRandomValues(new Uint8Array(16)), key = await keyFor(secret, salt)
+  const key = await keyFor(secret, salt)
   const pages: Page[] = []
   for (const { span, bytes } of plaintext(snapshot)) pages.push({ ...span, sha256: await sha256(bytes) })
   const manifest: Manifest = { version: 1, freeze: { id: freeze.id, object_id: freeze.object_id, frozen_at: freeze.frozen_at },
@@ -115,15 +117,22 @@ export async function sealReverseSnapshot(snapshot: ReverseSnapshot, freeze: Rev
   if (bytes.length > limits().file) throw invalid()
   const id = await sha256(bytes)
   const envelope: ReverseEnvelope = { id, salt, manifest: await encrypt(key, bytes, aad(id, "manifest")) }
+  async function sealPage(index: number, value: Uint8Array<ArrayBuffer>) {
+    if (pages[index]?.sha256 !== await sha256(value)) throw invalid()
+    return encrypt(key, value, aad(id, index))
+  }
   async function* sealedPages() {
     let index = 0
-    for (const { bytes } of plaintext(snapshot)) {
-      if (pages[index]?.sha256 !== await sha256(bytes)) throw invalid()
-      yield await encrypt(key, bytes, aad(id, index++))
-    }
+    for (const { bytes } of plaintext(snapshot)) yield await sealPage(index++, bytes)
     if (index !== pages.length) throw invalid()
   }
-  return { envelope, pages: sealedPages() }
+  async function page(index: number) {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= pages.length) throw invalid()
+    let at = 0
+    for (const { bytes } of plaintext(snapshot)) if (at++ === index) return sealPage(index, bytes)
+    throw invalid()
+  }
+  return { envelope, pages: sealedPages(), page, pageCount: pages.length }
 }
 
 function parsed(bytes: Uint8Array): unknown {

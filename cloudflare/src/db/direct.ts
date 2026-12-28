@@ -11,6 +11,7 @@ import { Licensing } from "../licensing"
 import { drain, queued, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
 import { withDirectActivity } from "./reverse_freeze"
+import { reverseSource } from "./reverse_source"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
 import { NotLoaded } from "./unit"
 
@@ -179,6 +180,7 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   if (down) return storageFailure(down)
   if (kind === "later" || kind === "move") return storageFailure(new StorageUnavailable(request.method + " " + url.pathname + " is not answered from the database yet"))
   try {
+    if (kind === "reverse-source") return await reverseSource(request, env)
     return await withDirectActivity(() => openStore(env), "request", exec, (tracked, uncertain) =>
       respond(request, env, tracked, kind).catch(error => {
         if (error instanceof StorageUnavailable && error.cause !== undefined) uncertain()

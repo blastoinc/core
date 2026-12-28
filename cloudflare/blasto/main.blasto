@@ -810,6 +810,11 @@ test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/met
 test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/migration/copy\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "copy");
 test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/migration/verify\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "verify");
 test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/migration/export\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "export");
+test(cutoverGate("{\"\":\"o7\",\"/kind\":\"s7:request\",\"/reverse_source\":\"t\",\"/frozen\":\"f\",\"/method\":\"s3:GET\",\"/path\":\"s29:/api/migration/reverse-freeze\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "reverse-freeze");
+test(cutoverGate("{\"\":\"o7\",\"/kind\":\"s7:request\",\"/reverse_source\":\"t\",\"/frozen\":\"f\",\"/method\":\"s4:POST\",\"/path\":\"s27:/api/migration/reverse-plan\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "reverse-plan");
+test(cutoverGate("{\"\":\"o7\",\"/kind\":\"s7:request\",\"/reverse_source\":\"t\",\"/frozen\":\"f\",\"/method\":\"s4:POST\",\"/path\":\"s27:/api/migration/reverse-page\",\"/configured\":\"i40\",\"/match\":\"f\"}") === "denied");
+test(cutoverGate("{\"\":\"o7\",\"/kind\":\"s7:request\",\"/reverse_source\":\"t\",\"/frozen\":\"f\",\"/method\":\"s3:GET\",\"/path\":\"s27:/api/migration/reverse-plan\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "off");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s4:POST\",\"/path\":\"s29:/api/migration/reverse-freeze\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "off");
 test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/migration/copy\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "off");
 test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/migration/status\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "off");
 test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s6:DELETE\",\"/path\":\"s21:/api/migration/freeze\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "off");
@@ -966,6 +971,9 @@ test(storeRoute("{\"\":\"o2\",\"/method\":\"s4:POST\",\"/waits\":\"f\"}") === "l
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s23:/api/migration/unfreeze\",\"/waits\":\"f\"}") === "move");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s21:/api/migration/status\",\"/waits\":\"f\"}") === "move");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/migration/verify\",\"/waits\":\"f\"}") === "move");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s29:/api/migration/reverse-freeze\",\"/waits\":\"f\"}") === "reverse-source");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s27:/api/migration/reverse-page\",\"/waits\":\"f\"}") === "reverse-source");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s28:/api/migration/reverse-stage\",\"/waits\":\"f\"}") === "move");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/migration/copy/x\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s15:/api/migration/\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s14:/api/migration\",\"/waits\":\"f\"}") === "later");
