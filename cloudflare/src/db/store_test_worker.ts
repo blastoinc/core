@@ -276,11 +276,22 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
   // One request's state: the loaded fields of the fleet document and the loaded credentials.
   // `between` is another request that commits after the rows are read and before their split values are.
   async unitRead(store, { sections, initial, between }) {
-    let reads = 0
-    const racing: Store = { ...store, atomic: async statements => {
-      if (between && ++reads === 2) await operations.unitWrite(store, between)
-      return store.atomic(statements)
-    } }
+    const beforeParts = async (sql: string) => {
+      if (!between || !sql.startsWith("SELECT * FROM core_object_chunks")) return
+      const write = between
+      between = undefined
+      await operations.unitWrite(store, write)
+    }
+    const racing: Store = { ...store,
+      async atomic(statements) {
+        if (statements[0]) await beforeParts(statements[0].sql)
+        return store.atomic(statements)
+      },
+      async query(sql, params) {
+        await beforeParts(sql)
+        return store.query(sql, params)
+      },
+    }
     const unit = await Unit.open(racing, sections, tools({ initial }))
     return { doc: JSON.parse(unit.doc), credentials: credentials(unit, sections) }
   },

@@ -50,3 +50,19 @@ test("an upstream refusal rejects the whole list", async () => {
   await assert.rejects(fetchGitHubRepositories("test-token", options, async () => new Response(null, { status: 429 })),
     error => error instanceof GitHubRepositoryError && error.status === 429)
 })
+
+test("only records with string names are kept and pagination counts every returned record", async () => {
+  const requested = []
+  const rows = await fetchGitHubRepositories("test-token", options, async input => {
+    const page = Number(new URL(input).searchParams.get("page"))
+    requested.push(page)
+    return Response.json(page === 1 ? [{ full_name: 3 }, repo(1)] : [repo(2)])
+  })
+  assert.deepEqual(requested, [1, 2])
+  assert.deepEqual(rows.map(row => row.full_name), ["example/repo-1", "example/repo-2"])
+})
+
+test("an object-shaped repository response is treated as an invalid upstream response", async () => {
+  await assert.rejects(fetchGitHubRepositories("test-token", options, async () => Response.json({ items: [repo(1)] })),
+    error => error instanceof GitHubRepositoryError && error.status === 502)
+})
