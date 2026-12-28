@@ -40,6 +40,7 @@ from .switcher import ICONS, switcher
 from .rbac import Refused
 from .system_context import BASE, CAPABILITIES as CONTEXT, failure
 from . import memory_import
+from .job_waits import JobWaits
 from .stack_updates import PATH as STACK_PATH, StackUpdates
 from .updater import SelfUpdater
 from .workspaces import WorkspaceManager
@@ -154,6 +155,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
     telemetry = intake.TelemetryWindow()
     license_request = license_routes(runner.state.root, runner.license)
     fleet = Fleet(runner.state.root, lease_ttl)
+    waits = JobWaits(runner.state)
     sessions = BrowserSessions(runner.state.root, browser_driver)
     workspaces = WorkspaceManager(runner.state.root / "workspaces", workspace_dispatch)
 
@@ -423,19 +425,32 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     lang = resolve_language(header=self.headers.get("Accept-Language"))
                 elif path.startswith(("/api/connectors/", "/api/trust/", intake.BASE, intake.ALIAS, "/api/v1/schedules")) or path in ("/api/connections/providers", "/api/preferences", THEME_PATH, CHAT_PATH):
                     lang = self.language()
-                result = fleet.handle(
-                    self.command,
-                    self.path,
-                    data if path.startswith("/api/files") else (data or {}),
-                    authorization,
-                    base, cookies, assertion, origin,
-                    auth.mfa_header(self.headers),
-                    uid,
-                    lang=lang, surface=self.headers.get("X-Blasto-Surface", ""),
-                    ip=self.client_address[0], license=license_snapshot,
-                    poll_token=self.headers.get("X-QR-Poll-Token", ""),
-                    app_session=self.headers.get("X-Blasto-Session", ""),
-                )
+                def read():
+                    result = fleet.handle(
+                        self.command,
+                        self.path,
+                        data if path.startswith("/api/files") else (data or {}),
+                        authorization,
+                        base, cookies, assertion, origin,
+                        auth.mfa_header(self.headers),
+                        uid,
+                        lang=lang, surface=self.headers.get("X-Blasto-Surface", ""),
+                        ip=self.client_address[0], license=license_snapshot,
+                        poll_token=self.headers.get("X-QR-Poll-Token", ""),
+                        app_session=self.headers.get("X-Blasto-Session", ""),
+                    )
+                    if not isinstance(result, LocalJob):
+                        return result
+                    record = runner.state.load(result.task_id)
+                    if not record or record.status == "deleted":
+                        return result.deleted or (record and deleted_local(record)) or None
+                    directory = runner.state.job_dir(record.task_id)
+                    job = reviews.present(asdict(record), "default", result.reviews, runner.state)
+                    detail = dict(job, **artifacts(directory), events=recent(directory))
+                    return redact(detail, SecretStore(runner.state.root).values(self.current), keys=False)
+
+                job = self.command == "GET" and re.fullmatch(r"/api/jobs/([\w.-]+)", path)
+                result = waits.answer(params, job[1], self.current, read) if job else read()
                 if path in ("/", "/security"):
                     page = DASHBOARD_TEMPLATE if result == "dashboard" else LOGIN_TEMPLATE.replace("__MODE__", result)
                     lang = self.language(public=result not in ("dashboard", "settings"))
@@ -460,17 +475,6 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     self.end_headers()
                     self.wfile.write(result.body)
                     return True
-                if isinstance(result, LocalJob):
-                    record = runner.state.load(result.task_id)
-                    if not record or record.status == "deleted":
-                        gone = result.deleted or (record and deleted_local(record))
-                        if gone:
-                            self.send(gone)
-                        return bool(gone)
-                    directory = runner.state.job_dir(record.task_id)
-                    job = reviews.present(asdict(record), "default", result.reviews, runner.state)
-                    detail = dict(job, **artifacts(directory), events=recent(directory))
-                    result = redact(detail, SecretStore(runner.state.root).values(self.current), keys=False)
                 if path == "/api/preferences" and self.command == "GET":
                     result["preferred_language"] = self.language()
                 if path == "/api/state" and result:

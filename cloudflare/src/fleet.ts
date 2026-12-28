@@ -509,6 +509,7 @@ export class Fleet {
 
   private ready: boolean
   ended?: Session[] // signed out during this request, for back-channel logout
+  onJobs = () => {} // called whenever a job may have changed
 
   // Cold GETs (including signIn RPC) must work without creating schema.
   initialize() {
@@ -1481,6 +1482,7 @@ export class Fleet {
           if (j.lease_id && j.node_id === name && j.status === "running")
             this.liveJobs.set(j.lease_id, { lease_expires_at: j.lease_expires_at, events: j.events })
       this.flushPending = true
+      this.onJobs()
       if (!changed && now - this.flushed < 60) return response
     }
     const flushing = this.flushPending
@@ -1511,6 +1513,17 @@ export class Fleet {
     let part = 0
     for (const chunk of chunks(after))
       this.sql.exec("INSERT INTO fleet VALUES (?,?)", part++, chunk)
+    this.onJobs()
+  }
+
+  /** One reading of the state for the readers that wait. A heartbeat only renews the lease, so leave that out. */
+  jobMarks() {
+    const { s } = this.read()
+    this.restore(s)
+    return (project: string, id: string) => {
+      const job = s.queues?.[project]?.[id]
+      return job && JSON.stringify([s.config_version, { ...job, lease_expires_at: undefined }])
+    }
   }
 
   fileAccess() {

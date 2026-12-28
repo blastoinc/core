@@ -394,6 +394,11 @@
       "id": "scheduled-task-admission",
       "severity": "must",
       "rule": "Core owns schedules and run history per spec/schedules.blasto.blastospec. Require authenticated ownership or explicit project access and matching RBAC. Advance a due deadline atomically with ordinary task submission under the saved owner and project. Add schedule_id, schedule_run_id and source_context to scheduled jobs."
+    },
+    {
+      "id": "job-wait",
+      "severity": "must",
+      "rule": "GET /api/jobs/{id} can wait for a change, in both runtimes with the same limits. Every single-job answer has a revision, a short opaque text that changes with anything else in that answer except lease_expires_at, which every heartbeat renews. Core holds the request only when the caller names the current revision in after, wait is a whole number from 1 to 25 and the job is waiting, running, paused or needs_human. It answers as soon as the revision changes, or after wait seconds with the current job. In every other case it answers at once. Core holds at most 20 waits per person and 200 in total and answers at once above that. It checks access and every other gate of the route before the wait and again for the answer. A wait never holds the fleet lock or a storage transaction, and waiting requests live in memory only."
     }
   ],
   "provides": [
@@ -410,6 +415,7 @@
         "ai_key_overrides",
         "job_submission",
         "job_status",
+        "job_wait",
         "state_snapshot",
         "event_stream",
         "review_inbox",
@@ -545,7 +551,7 @@
           "method": "GET",
           "path": "/api/capabilities",
           "auth": "none",
-          "notes": "Implemented. Public discovery returns ok, service, api_version and capabilities, including storage, worker, browser and tenant features, schedules, schedules_api_version, the trust_guardrails v1 block, and ai_model_catalog, model_migration, speed_modes, ai_key_overrides, invite_only_signup and invite_codes set to true."
+          "notes": "Implemented. Public discovery returns ok, service, api_version and capabilities, including storage, worker, browser and tenant features, schedules, schedules_api_version, the trust_guardrails v1 block, and ai_model_catalog, model_migration, speed_modes, ai_key_overrides, invite_only_signup, invite_codes and job_wait set to true."
         },
         {
           "method": "GET",
@@ -901,6 +907,16 @@
               "type": "string",
               "required": false,
               "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "after": {
+              "type": "string",
+              "required": false,
+              "description": "Query field. The revision the caller already has."
+            },
+            "wait": {
+              "type": "number",
+              "required": false,
+              "description": "Query field, 1 to 25. With after, how many seconds Core may hold the request until the job changes. See rule job-wait."
             }
           },
           "response_fields": {
@@ -918,6 +934,10 @@
             },
             "events": {
               "type": "array"
+            },
+            "revision": {
+              "type": "string",
+              "description": "Short opaque text that changes when the rest of this answer changes. Renewing lease_expires_at does not count. Older deployments omit it and never wait."
             },
             "attachments": {
               "type": "array",
@@ -948,7 +968,7 @@
               "description": "Deleted jobs only. After this time the route returns 404."
             }
           },
-          "notes": "Implemented. Unwrapped job object, or a short deleted record instead of 404 for ten minutes after deletion, to callers who could read the job. Requires ownership or an explicit project grant in addition to route permissions. Jobs here and in state may include pr, pr_url, pr_unlinked, pr_title, pr_head, branch, merge_status (open, merged or closed) and merge_commit. Ignore pr_url as a link when pr_unlinked is true. The resolved model is reported in result_provider and result_model when available."
+          "notes": "Implemented. Unwrapped job object, or a short deleted record instead of 404 for ten minutes after deletion, to callers who could read the job. Requires ownership or an explicit project grant in addition to route permissions. Jobs here and in state may include pr, pr_url, pr_unlinked, pr_title, pr_head, branch, merge_status (open, merged or closed) and merge_commit. Ignore pr_url as a link when pr_unlinked is true. The resolved model is reported in result_provider and result_model when available. With after and wait the request is held until the job changes. A caller that gets the same revision back earlier than it asked keeps its own pace, because Core had no room for another wait."
         },
         {
           "method": "POST",
