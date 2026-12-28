@@ -22,6 +22,20 @@ DETAILS = {
     "freshdesk": ["subdomain"],
     "cloudinary": ["cloud_name", "key_id"],
     "mux": ["key_id"],
+    "paypal": ["client_id", "environment"],
+    "plaid": ["client_id", "environment"],
+    "ups": ["client_id", "environment"],
+    "fedex": ["client_id", "environment"],
+    "usps": ["client_id", "environment"],
+    "amazon": ["client_id", "region"],
+    "auth0": ["domain", "client_id"],
+}
+# Where each service gives a token for a client ID and secret, live and for tests.
+SIGN_IN = {
+    "paypal": ("https://api-m.paypal.com/v1/oauth2/token", "https://api-m.sandbox.paypal.com/v1/oauth2/token"),
+    "ups": ("https://onlinetools.ups.com/security/v1/oauth/token", "https://wwwcie.ups.com/security/v1/oauth/token"),
+    "fedex": ("https://apis.fedex.com/oauth/token", "https://apis-sandbox.fedex.com/oauth/token"),
+    "usps": ("https://apis.usps.com/oauth2/v3/token", "https://apis-tem.usps.com/oauth2/v3/token"),
 }
 DATADOG = ["datadoghq.com", "us3.datadoghq.com", "us5.datadoghq.com", "datadoghq.eu", "ap1.datadoghq.com",
            "ap2.datadoghq.com", "uk1.datadoghq.com", "ddog-gov.com", "us2.ddog-gov.com"]
@@ -93,7 +107,9 @@ def detail(provider, name, given):
     if name == "region" and provider == "aws":
         return label(value.lower()) if "-" in value else ""
     if name == "region":
-        return matching("us|eu", value.lower())
+        return matching("na|eu|fe" if provider == "amazon" else "us|eu", value.lower())
+    if name == "client_id" and provider != "azure":
+        return matching("[a-zA-Z0-9._-]+")
     if name == "site":
         return {"jira": jira_site, "woocommerce": woo_site}.get(provider, datadog_site)(value)
     if name == "realm_id":
@@ -101,7 +117,8 @@ def detail(provider, name, given):
     if name == "tenant_id":
         return matching(r"(?!.*\.\.)[a-zA-Z0-9][a-zA-Z0-9.-]{0,127}")
     return {
-        "domain": lambda: shopify_domain(value),
+        "domain": lambda: shopify_domain(value) if provider == "shopify" else public_host(host_of(value)),
+        "environment": lambda: matching("production|sandbox", value.lower()),
         "subdomain": lambda: label(host_of(value).removesuffix("." + provider + ".com")),
         "cloud_name": lambda: matching("[a-zA-Z0-9_-]+"),
         "consumer_key": lambda: matching("[a-zA-Z0-9_-]+"),
@@ -188,6 +205,25 @@ def plan(e):
         # Standard API keys cannot read the account itself.
         if key and test:
             out["profile"] = f"GET https://api.twilio.com/2010-04-01/Accounts/{account}/IncomingPhoneNumbers.json?PageSize=1"
+    elif provider in SIGN_IN or provider in ("amazon", "auth0"):
+        names = {"amazon": "client_id client_secret refresh_token", "auth0": "domain client_id client_secret"}
+        if missing := absent(names.get(provider, "client_id client_secret")):
+            return refusal(missing)
+        sandbox = saved.get("environment") == "sandbox"
+        out["exchange"] = "refresh_token" if provider == "amazon" else "client_credentials"
+        if provider == "amazon":
+            out.update(address="https://api.amazon.com/auth/o2/token", headers={"x-amz-access-token": "{token}"})
+            if saved.get("region"):
+                out.update(to="https://sellingpartnerapi-" + saved["region"], **{"from": "https://sellingpartnerapi-na"})
+        elif provider == "auth0":
+            site = "https://" + saved["domain"]
+            out.update(address=site + "/oauth/token", to=saved["domain"], audience=site + "/api/v2/", **{"from": "{domain}"})
+        else:
+            out["address"] = SIGN_IN[provider][sandbox]
+        if provider in ("paypal", "ups"):
+            out["style"] = "basic"
+        if provider == "paypal" and sandbox:
+            out.update(to="https://api-m.sandbox.paypal.com", **{"from": "https://api-m.paypal.com"})
     elif provider == "trello":
         if not has.get("api_key"):
             return refusal("api_key")
@@ -242,6 +278,18 @@ def plan(e):
         if not user:
             # The key is the user name, and any password works.
             out.update(basic="{token}:X", secret="")
+    elif provider == "plaid":
+        if missing := absent("client_id"):
+            return refusal(missing)
+        out.update(headers={"PLAID-CLIENT-ID": saved["client_id"], "PLAID-SECRET": "{token}"},
+                   body=dict(count=1, offset=0, country_codes=["US"]))
+        if saved.get("environment") == "sandbox":
+            out.update(to="https://sandbox.plaid.com", **{"from": "https://production.plaid.com"})
+    elif provider in ("openweather", "mapbox"):
+        # These services read the key only from the address.
+        out.update(headers={}, key="appid" if provider == "openweather" else "access_token")
+    elif provider == "gmaps":
+        out.update(headers={"X-Goog-Api-Key": "{token}", "X-Goog-FieldMask": "places.id"}, body=dict(textQuery="London", pageSize=1))
     elif provider == "sendgrid":
         if saved.get("region") == "eu":
             out.update(to="https://api.eu.sendgrid.com", **{"from": "https://api.sendgrid.com"})
@@ -323,7 +371,7 @@ def outcome(e):
     elif code == "missing_permissions":
         key = "hub_fail_permission"
     # These services answer a wrong key with 400 or 403 instead of 401.
-    elif status == 403 and provider in ("aws", "datadog", "easypost") or status == 400 and test and provider in ("xai", "gemini", "resend"):
+    elif status == 403 and provider in ("aws", "datadog", "easypost") or status == 400 and test and provider in ("xai", "gemini", "resend", "plaid", "gmaps"):
         key = "hub_fail_key"
     elif status == 401:
         key = wrong

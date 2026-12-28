@@ -72,6 +72,31 @@ test("AWS signs GetCallerIdentity with Signature Version 4", async t => {
   assert.equal((await check()).error, messages.hub_fail_key)
 })
 
+test("a client ID and secret are traded for a token", async t => {
+  for (const { name, account, address, authorization, form, call } of read("../../tests/connector_sign_ins.json")) {
+    const { check, account: shown } = await saved(account)
+    const calls = answer(t, { access_token: secret }, {})
+    const tested = await check()
+    assert.equal(tested.status, 200, name + " " + tested.error)
+    assert.doesNotMatch(JSON.stringify([shown, tested]), /test_(token|secret|refresh)/)
+    assert.deepEqual([calls[0].method, calls[0].url, calls[0].headers.Authorization ?? ""], ["POST", address, authorization], name)
+    assert.deepEqual(Object.fromEntries(new URLSearchParams(calls[0].body)), form, name)
+    assert.equal(calls.length, call ? 2 : 1, name)
+    if (call) {
+      assert.equal(calls[1].url, call.url)
+      for (const [header, value] of Object.entries(call.headers)) assert.equal(calls[1].headers[header], value)
+    }
+    t.mock.restoreAll()
+    for (const [reply, error] of [[[401], messages.hub_fail_key], [{}, undefined]]) {
+      answer(t, reply)
+      const refused = await check()
+      assert.equal(refused.status, 400, name)
+      if (error) assert.equal(refused.error, error)
+      t.mock.restoreAll()
+    }
+  }
+})
+
 test("Azure trades its app registration for a token", async t => {
   const { check, account } = await saved({ provider: "azure", credentials: { tenant_id: "contoso.onmicrosoft.com", client_id: "app-1", client_secret: "test_secret" } })
   assert.deepEqual(account.settings, { tenant_id: "contoso.onmicrosoft.com", client_id: "app-1" })

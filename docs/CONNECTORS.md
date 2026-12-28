@@ -81,7 +81,7 @@ Use `account_id` in query parameters for reads and JSON for writes. Repeat reque
 
 ### Service details
 
-`GET /api/connectors/providers` lists the `fields` of each service that needs more than one value, with `secret`, `optional`, `alternative`, `multiline`, `options` and `placeholder` where they apply. Send secret fields inside `credentials` and the others inside `settings` when you create or edit the account. An empty value removes a saved one. Core returns `settings`, and the names of saved secrets as `credential_fields`, but never a secret value. Services without `fields` take one `token`, such as Square, Shippo, EasyPost, bunny.net and Clerk.
+`GET /api/connectors/providers` lists the `fields` of each service that needs more than one value, with `secret`, `optional`, `alternative`, `multiline`, `options` and `placeholder` where they apply. Send secret fields inside `credentials` and the others inside `settings` when you create or edit the account. An empty value removes a saved one. Core returns `settings`, and the names of saved secrets as `credential_fields`, but never a secret value. Services without `fields` take one `token`, such as Square, Shippo, EasyPost, bunny.net, Clerk, OpenWeather, Mapbox and Google Maps.
 
 | Service | Settings | Credentials |
 |---|---|---|
@@ -102,8 +102,14 @@ Use `account_id` in query parameters for reads and JSON for writes. Repeat reque
 | SendGrid | `region` (`us` or `eu`, optional) | `token` (the API key) |
 | Cloudinary | `cloud_name`, `key_id` (the API key) | `token` (the API secret) |
 | Mux | `key_id` (the access token ID) | `token` (its secret key) |
+| PayPal, UPS, FedEx, USPS | `client_id`, `environment` (`production` or `sandbox`, optional) | `client_secret` |
+| Plaid | `client_id`, `environment` (`production` or `sandbox`, optional) | `token` (the secret of that environment) |
+| Amazon Seller | `client_id`, `region` (`na`, `eu` or `fe`, optional) | `client_secret`, `refresh_token` |
+| Auth0 | `domain`, `client_id` | `client_secret` |
 | Zendesk | `subdomain`, `email` for an API token | `token` |
 | QuickBooks | `realm_id` | `token` |
+
+PayPal, UPS, FedEx, USPS, Amazon Seller and Auth0 trade the client ID and secret for a short token on each request. UPS, FedEx, USPS and Auth0 have no small request to read, so their test only checks that this sign-in works. OpenWeather and Mapbox accept a key only in the address of a request. Their test looks up London, and the Google Maps test searches for it.
 
 Core saves a pasted key under the name in this table. It removes white space around a pasted key, but saves mail passwords exactly as given. Older apps and API clients can send it as `token`, `access_token` or `api_key`, and one saved that way is listed under the name in the table and moves to it on the next edit. The `api_key` of Trello is a separate value. A new key always replaces the saved one, whatever its name.
 
