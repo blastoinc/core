@@ -56,6 +56,8 @@ export interface GithubBrowserEffects {
   tookFlow(): boolean
 }
 
+type IntakeSubmission = { existing: Set<string>, active: number }
+
 type GitHubPullRequest = { project: string; path: string; sha?: string;
   link?: { task: string; pr?: string; head?: string; unlinked?: boolean } }
 export interface GitHubPullHooks {
@@ -65,6 +67,7 @@ export interface GitHubPullHooks {
 
 export interface IntakeOptions {
   jobs: (linked: string[]) => Promise<Data[]>
+  submission: (ids: string[], countActive: boolean) => Promise<IntakeSubmission>
   accepted?: (batch: IntakeBatch) => Promise<void>
   uploads?: (uploads: IntakeUpload[]) => Promise<void>
 }
@@ -1055,7 +1058,8 @@ export class Fleet {
         const ownerDigest = await hash(before)
         // Keep the owner check across the fresh database reads after each effect.
         const taken = await effects.run("github-flow", null, async () => ({ ownerDigest, ok: await effects.takeFlow(matches) }))
-        if (!taken.ok || taken.ownerDigest !== ownerDigest) return deny()
+        if (decide("githubBrowser", { step: "consumed", taken: taken.ok,
+          owner_current: taken.ownerDigest === ownerDigest }) !== "ok") return deny()
       } else {
         if (!matches(this.get("gh_flow"))) return deny()
         this.put("gh_flow", null)
@@ -1324,6 +1328,9 @@ export class Fleet {
         const command = control(endpoint, "POST", body)!
         return { body, meta, command, prepared: await prepare(command) }
       }))
+      if (options && commands.length) this.state.useIntakeTrust?.(uid)
+      const submission = commands.length && options ? await options.submission(commands.map(({ body }) => body.id),
+        !!this.license && allows("freePremium", this.license)) : undefined
       const bucket = this.env.STORAGE_BUCKET ?? this.env.R2_BUCKET, uploads = options?.uploads ? intakeUploads(plan) : []
       const cleanup = options?.uploads ? undefined : await writeUploads(plan, bucket)
       if (cleanup === null || (uploads.length && !bucket)) return intakeReply({ status: 503, code: "storage_unavailable" }, lang)
@@ -1332,7 +1339,8 @@ export class Fleet {
           if (commands.length) this.state.hold?.("default")
           for (const { body, meta, command, prepared } of commands) {
             new Trust(s, uid, Date.now() / 1000, "api", v => scrub(vault.redact(v, true))).gate(command, prepared)
-            const res = this.dispatch(s, endpoint, "POST", body, true, "", "", {}, () => true, lang, uid, "")
+            const res = this.dispatch(s, endpoint, "POST", body, true, "", "", {}, () => true, lang, uid, "",
+              false, undefined, false, submission)
             if (res?.status === 402) throw Object.assign(new Error("FREE_PREMIUM_LIMIT"), { response: res })
             if (!res?.ok) throw new Reject()
             Object.assign(s.queues.default[body.id], meta)
@@ -1738,12 +1746,12 @@ export class Fleet {
     return this.env.LICENSE_TENANT_ID?.trim() || "owner"
   }
 
-  private freeLimit(s: Data, adding: number, lang: Language, concurrentOnly = false) {
+  private freeLimit(s: Data, adding: number, lang: Language, concurrentOnly = false, alreadyActive = 0) {
     if (!this.license || !allows("freePremium", this.license)) return
     const tenant = this.tenantId(), now = Date.now()
     const usage = usageWindow(s.free_premium_usage?.[tenant], now)
     const verdict = verdictLimit(this.license, concurrentOnly ? { day: usage.day, daily: 0, burst: [] } : usage,
-      concurrentJobs(s.queues), adding)
+      alreadyActive + concurrentJobs(s.queues), adding)
     if (verdict.allow) return
     return Response.json({ ok: false, code: "FREE_PREMIUM_LIMIT", error: t("free_premium_limit", lang) },
       { status: 402, headers: { "Cache-Control": "no-store" } })
@@ -1861,12 +1869,13 @@ export class Fleet {
     readSettings = false,
     github?: { owner: string; accounts: Data[] },
     deferModelUsage = false,
+    submission?: IntakeSubmission,
   ) {
     const fail = reject(lang)
     const path = url.pathname,
       now = Date.now() / 1000,
       ttl = this.ttl()
-    const { nodes, tokens } = s
+    const nodes = submission ? {} : s.nodes, tokens = submission ? {} : s.tokens
     const worker = path.match(/^\/api\/nodes\/([\w.-]+)\/(heartbeat|claim|complete)$/)
     const name = worker?.[1] ?? d.node_id
     const tokenId = token.split(".")[0], entry = tokens[tokenId]
@@ -2011,15 +2020,17 @@ export class Fleet {
       heartbeat(nodes[name], d, now)
     }
     if (worker?.[2] === "claim") nodes[name].last_heartbeat = now
-    const health = recoverOfflineWorkers(s, all, now, ttl, expire, release, manual ? manual[1] : undefined)
-    if (manual || (method === "GET" && path === "/api/health/fleet")) {
+    const maintain = method !== "POST" || path !== "/api/tasks/submit" ||
+      holds("submissionMaintenance", this.state.partial ? "database" : "durable-object")
+    const health = maintain ? recoverOfflineWorkers(s, all, now, ttl, expire, release, manual ? manual[1] : undefined) : undefined
+    if (health && (manual || (method === "GET" && path === "/api/health/fleet"))) {
       const scopes = new Set(all.filter(j => allowed(j, j.project ?? "default")).map(scopeId))
       const events = health.events.map((event: Data) => ({
         ...event, scopes: event.scopes.filter((scope: string) => scopes.has(scope)),
       }))
       return visible({ ...metadata, ...health, events, providers: providers() })
     }
-    for (const j of all) normalizeJob(s, j, now)
+    if (maintain) for (const j of all) normalizeJob(s, j, now)
     const running = all.filter((j) => j.status === "running")
     if (path.startsWith("/api/updates/")) {
       if (method === "GET" && path === "/api/updates/policy" && url.searchParams.get("worker_id"))
@@ -2169,7 +2180,7 @@ export class Fleet {
       valid(typeof serial === "boolean" && Array.isArray(common) && common.every(safe))
       for (const item of [d, ...(d.tasks ?? [])]) boundAttachments(item)
       const adding = (d.tasks ?? [d]).length
-      const blocked = this.freeLimit(s, adding, lang)
+      const blocked = this.freeLimit(s, adding, lang, false, submission?.active)
       if (blocked) return blocked
       const task_ids: string[] = []
       for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, title: d.title, kind: d.kind, difficulty: d.difficulty,
@@ -2209,7 +2220,7 @@ export class Fleet {
           valid(permitted(c, provider, model))
         valid(repo === null || (repository(repo) && (!projects[pid].repos.length || projects[pid].repos.includes(repo))))
         valid(Array.isArray(dependencies) && dependencies.every(safe))
-        if (jobs[id]) return fail(409)
+        if (jobs[id] || submission?.existing.has(id)) return fail(409)
         const depends_on = new Set([...dependencies, ...common])
         if (serial && task_ids.length) depends_on.add(task_ids[task_ids.length - 1])
         valid(!depends_on.has(id))

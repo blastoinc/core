@@ -1,6 +1,6 @@
 import { aiCaller, aiRoute, aiFailure, aiOpportunity, aiTurn } from "./ai_route.blasto";
 import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryDatabaseWindow, telemetryEdge } from "./intake.blasto";
-import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, partialText, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
+import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, partialText, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, submissionMaintenance, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 import { assetCache, assetSeen, authorize, accessHandles, chatSetting, theme, themeCookie } from "./access.blasto";
@@ -428,6 +428,10 @@ test(tenantUser("{\"\":\"s101:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 test(githubBrowser("{\"\":\"o5\",\"/step\":\"s4:flow\",\"/cookie_match\":\"t\",\"/state_match\":\"t\",\"/expires\":\"i1000\",\"/now\":\"i999\"}") === "ok");
 test(githubBrowser("{\"\":\"o5\",\"/step\":\"s4:flow\",\"/cookie_match\":\"t\",\"/state_match\":\"t\",\"/expires\":\"i1000\",\"/now\":\"i1001\"}") === "deny");
 test(githubBrowser("{\"\":\"o5\",\"/step\":\"s4:flow\",\"/cookie_match\":\"f\",\"/state_match\":\"t\",\"/expires\":\"i1000\",\"/now\":\"i999\"}") === "deny");
+test(githubBrowser("{\"\":\"o3\",\"/step\":\"s8:consumed\",\"/taken\":\"t\",\"/owner_current\":\"t\"}") === "ok");
+test(githubBrowser("{\"\":\"o3\",\"/step\":\"s8:consumed\",\"/taken\":\"f\",\"/owner_current\":\"t\"}") === "deny");
+test(githubBrowser("{\"\":\"o3\",\"/step\":\"s8:consumed\",\"/taken\":\"t\",\"/owner_current\":\"f\"}") === "deny");
+test(githubBrowser("{\"\":\"o2\",\"/step\":\"s8:consumed\",\"/taken\":\"t\"}") === "deny");
 test(githubBrowser("{\"\":\"o4\",\"/step\":\"s7:account\",\"/owner_current\":\"t\",\"/login\":\"s3:sam\",\"/expected\":\"s3:Sam\"}") === "ok");
 test(githubBrowser("{\"\":\"o4\",\"/step\":\"s7:account\",\"/owner_current\":\"f\",\"/login\":\"s3:sam\",\"/expected\":\"s3:Sam\"}") === "deny");
 test(githubBrowser("{\"\":\"o4\",\"/step\":\"s7:account\",\"/owner_current\":\"t\",\"/login\":\"s2:Jo\",\"/expected\":\"s3:Sam\"}") === "deny");
@@ -2894,6 +2898,10 @@ test(ramHealth("{\"\":\"o2\",\"/used\":\"n98.7\",\"/os\":\"s5:linux\"}") === "un
 test(ramHealth("{\"\":\"o2\",\"/used\":\"n98.7\",\"/os\":\"s6:darwin\"}") === "degraded");
 test(ramHealth("{\"\":\"o2\",\"/used\":\"i50\",\"/os\":\"s6:darwin\"}") === "healthy");
 test(ramHealth("{\"\":\"o0\"}") === "unhealthy");
+test(submissionMaintenance("database") === false);
+test(submissionMaintenance("durable-object") === true);
+test(submissionMaintenance("") === false);
+
 test(recoveryMode("{\"\":\"o3\",\"/forced\":\"f\",\"/drained\":\"f\",\"/revoked\":\"f\"}") === "automatic");
 test(recoveryMode("{\"\":\"o3\",\"/forced\":\"f\",\"/drained\":\"t\",\"/revoked\":\"f\"}") === "none");
 test(recoveryMode("{\"\":\"o3\",\"/forced\":\"f\",\"/drained\":\"f\",\"/revoked\":\"t\"}") === "none");
@@ -2975,6 +2983,7 @@ function main(op: string, value: string): void {
     if (op === "lostLease") { console.log(lostLease(value)); }
     if (op === "ramHealth") { console.log(ramHealth(value)); }
     if (op === "recoveryMode") { console.log(recoveryMode(value)); }
+    if (op === "submissionMaintenance") { console.log(submissionMaintenance(value).toString()); }
     if (op === "recoverLease") { console.log(recoverLease(value)); }
     if (op === "authorize") { console.log(authorize(value)); }
     if (op === "accessHandles") { console.log(accessHandles(value)); }

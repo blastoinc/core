@@ -21,8 +21,9 @@ type Found = Record<string, any>
 /** One read. `extra` rows help rebuild the state but belong to another section, so they are never written. */
 type Read = { table: string, columns?: string, where?: string, params?: SqlValue[], order?: string, extra?: boolean }
 type Synced = { worker: string | null, data: string }
-type Loaded = { doc: Record<string, any>, credentials: Map<string, unknown>, jobs: Map<string, Synced> }
+type Loaded = { doc: Record<string, any>, credentials: Map<string, unknown>, jobs: Map<string, Synced>, latestJob?: number }
 type Shape = { reads: Read[], build(found: Found[][], state: Loaded): void }
+export type WorkScope = { intake?: boolean }
 export type Tools = {
   /** LICENSE_TENANT_ID, or "owner". */
   tenant: string
@@ -33,6 +34,7 @@ export type Tools = {
   initial?: Record<string, unknown>
   /** Names in core_locks. A commit moves each one on, so of two requests that hold the same name only one commits. */
   locks?: string[]
+  scope?: WorkScope
 }
 
 /** Fields of the fleet document that are stored with another piece of state. */
@@ -78,7 +80,7 @@ function intakeShape(read: Read): Shape {
 }
 
 /** How one section is read and how its rows become state again: the reverse of legacyRows. */
-async function shape(name: string): Promise<Shape> {
+async function shape(name: string, { intake }: WorkScope = {}): Promise<Shape> {
   const cut = name.indexOf(":"), kind = name.slice(0, cut), id = name.slice(cut + 1)
   const all = (table: string, order?: string): Read => ({ table, order })
   const one = (table: string, where: string, params: SqlValue[], order?: string): Read => ({ table, where, params, order })
@@ -96,6 +98,21 @@ async function shape(name: string): Promise<Shape> {
   })
   const unknown = () => new RangeError("no such state: " + name)
 
+  const trust = (appendFor?: string): Shape => ({
+    // Intake only appends audit records. Unit.commit preserves list rows it did not load.
+    reads: appendFor === undefined
+      ? [all("core_trust"), all("core_trust_leases"), one("core_audit", "kind=?", ["trust"], "id")]
+      : [one("core_trust", "user_id=?", [appendFor]), one("core_trust_leases", "user_id=?", [appendFor])],
+    build: ([users, leases, audit = []], state) => {
+      const trust: Record<string, any> = {}
+      for (const row of users) trust["u:" + row.user_id] = parse(row.data)
+      // A row whose record is gone belongs to nothing and is left out.
+      for (const row of leases) if (trust["u:" + row.user_id]) (trust["u:" + row.user_id].leases ??= []).push(parse(row.data))
+      for (const row of audit) if (trust["u:" + row.user_id]) (trust["u:" + row.user_id].audit ??= []).push(parse(row.data))
+      if (users.length) Object.assign(state.doc.trust ??= {}, trust)
+    },
+  })
+  if (kind === "intake-trust") return trust(id)
   if (kind === "intake") return intakeShape(one("core_intake", "owner_user_id=?", [id], "created_at, id"))
   if (kind === "doc") switch (id) {
     case "nodes": return table(all("core_nodes"), "id", field(id), true)
@@ -127,30 +144,31 @@ async function shape(name: string): Promise<Shape> {
       for (const row of rows) (runs[row.schedule_id] ??= []).push(parse(row.data))
       if (rows.length) state.doc.schedule_runs = runs
     } }
-    case "trust": return {
-      reads: [all("core_trust"), all("core_trust_leases"), one("core_audit", "kind=?", ["trust"], "id")],
-      build: ([users, leases, audit], state) => {
-        const trust: Record<string, any> = {}
-        for (const row of users) trust["u:" + row.user_id] = parse(row.data)
-        // A row whose record is gone belongs to nothing and is left out.
-        for (const row of leases) if (trust["u:" + row.user_id]) (trust["u:" + row.user_id].leases ??= []).push(parse(row.data))
-        for (const row of audit) if (trust["u:" + row.user_id]) (trust["u:" + row.user_id].audit ??= []).push(parse(row.data))
-        if (users.length) state.doc.trust = trust
-      },
-    }
+    case "trust": return trust()
     case "intake": return intakeShape(all("core_intake", "owner_user_id, created_at, id"))
-    case "queues": return {
-      // Every project has a queue, even an empty one. The dependency rows only index what each job holds.
-      reads: [all("core_jobs", "project_id, created_at, task_id"), all("core_job_events", "project_id, task_id, event_key"),
-        all("core_job_dependencies"), { table: "core_projects", columns: "id", extra: true }],
-      build: ([jobs, events, , projects], state) => {
-        const queues: Record<string, Record<string, any>> = Object.fromEntries(projects.map(row => [row.id, {}]))
-        for (const row of jobs) (queues[row.project_id] ??= {})[row.task_id] = parse(row.data)
-        // An event whose job is gone belongs to nothing and is left out.
-        for (const row of events) if (queues[row.project_id]?.[row.task_id]) (queues[row.project_id][row.task_id].events ??= []).push(parse(row.data))
-        // With no project stored there is only the one a new fleet starts with, and its queue comes with it.
-        if (projects.length || jobs.length) state.doc.queues = queues
-      },
+    case "queues": {
+      if (intake) return { reads: [
+        { table: "core_projects", columns: "id", extra: true },
+        { table: "core_jobs", columns: "MAX(created_at) AS newest", where: "project_id='default'", order: "newest", extra: true },
+      ], build: ([projects, [newest]], state) => {
+        // Intake only adds jobs. Existing task IDs and quota counts are read separately.
+        state.doc.queues = Object.fromEntries(projects.map(row => [row.id, {}]))
+        state.doc.queues.default ??= {}
+        state.latestJob = Number(newest?.newest ?? 0)
+      } }
+      return {
+        // Every project has a queue, even an empty one. The dependency rows only index what each job holds.
+        reads: [all("core_jobs", "project_id, created_at, task_id"), all("core_job_events", "project_id, task_id, event_key"),
+          all("core_job_dependencies"), { table: "core_projects", columns: "id", extra: true }],
+        build: ([jobs, events, , projects], state) => {
+          const queues: Record<string, Record<string, any>> = Object.fromEntries(projects.map(row => [row.id, {}]))
+          for (const row of jobs) (queues[row.project_id] ??= {})[row.task_id] = parse(row.data)
+          // An event whose job is gone belongs to nothing and is left out.
+          for (const row of events) if (queues[row.project_id]?.[row.task_id]) (queues[row.project_id][row.task_id].events ??= []).push(parse(row.data))
+          // With no project stored there is only the one a new fleet starts with, and its queue comes with it.
+          if (projects.length || jobs.length) state.doc.queues = queues
+        },
+      }
     }
     case "workspaces": return { reads: [all("core_workspaces")], build: ([rows], state) => {
       const spaces: Record<string, unknown> = {}, homes: Record<string, unknown> = {}
@@ -244,7 +262,9 @@ export class Unit {
   private counted = new Set<string>()
   private spentAuth: string[] = []
   private heldRows = new Set<string>()
+  private latestJob = 0
   private intakeOwners = new Set<string>()
+  private intakeTrustOwners = new Set<string>()
   private changed = false
   private done = false
   private extra: Statement[] = []
@@ -265,7 +285,7 @@ export class Unit {
     // either count moves the corresponding revision, including where one batch does not see one moment.
     const order = (name: string) => name === "doc:queues" ? 2 : name === "doc:reservations" ? 1 : 0
     const names = [...new Set(sections)].sort((a, b) => order(a) - order(b))
-    const shapes = await Promise.all(names.map(shape))
+    const shapes = await Promise.all(names.map(name => shape(name, tools.scope)))
     // A split value is read after the row that points to it. If that row changed in between, the read lost a
     // race, and the storeRetry rule says whether it starts again.
     return retrying(async () => {
@@ -308,9 +328,11 @@ export class Unit {
     let next = locks.length
     const rows = shapes.map((item, index) => {
       const name = names[index], under = name.startsWith("under:"), scoped = name.startsWith("intake:")
-      const whole = under ? new Map<string, Found>() : unit.section(scoped ? "doc:intake" : name)
+      const scopedTrust = name.startsWith("intake-trust:")
+      const whole = under ? new Map<string, Found>() : unit.section(scoped ? "doc:intake" : scopedTrust ? "doc:trust" : name)
       if (under) unit.prefixes.add(name.slice(6))
       if (scoped) unit.intakeOwners.add(name.slice(7))
+      if (scopedTrust) unit.intakeTrustOwners.add(name.slice("intake-trust:".length))
       return item.reads.map(read => found[next++].rows.map(row => {
         // Under a prefix each key is a section of its own, as it is when loaded alone.
         const held = under ? unit.section("cred:" + row.original_key) : whole
@@ -358,6 +380,7 @@ export class Unit {
     unit.current = JSON.stringify(state.doc)
     unit.credentials = state.credentials
     unit.synced = state.jobs
+    unit.latestJob = state.latestJob ?? 0
     return unit
   }
 
@@ -365,6 +388,10 @@ export class Unit {
 
   useIntake(owner: string) {
     if (!this.intakeOwners.has(owner)) throw this.miss("intake:" + owner)
+  }
+
+  useIntakeTrust(owner: string) {
+    if (!this.intakeTrustOwners.has(owner)) throw this.miss("intake-trust:" + owner)
   }
 
   private section(name: string) {
@@ -537,7 +564,7 @@ export class Unit {
       // A row that gains or changes something of its own answers for it: its job, its trust record, the row that points to its parts.
       const touch = (item: Row) => { for (let parent = item.parent; parent; parent = parent.parent) touched.add(parent) }
       // A new job goes behind every job already queued, also one that another request queued a moment ago.
-      let place = now
+      let place = Math.max(now, this.latestJob + 1)
       for (const [id, saved] of before) if (id.startsWith("core_jobs\0")) place = Math.max(place, Number(saved.created_at) + 1)
       for (const [id, item] of after) {
         const { table, row } = item
