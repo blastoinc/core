@@ -30,17 +30,21 @@ const renamed = `
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-async function pair(t, backend) {
+async function pair(t, backend, { ttl = "1", admin } = {}) {
   const mysql = backend === "mysql"
   const shared = name => ({
     name, modules: [...(mysql ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
     compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
     d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
-    outboundService: request => checkin(request) ?? Response.error(),
+    outboundService: request => {
+      // Blasto Admin is down when a test says so, and counts who asked.
+      if (admin?.down && request.url === "https://license.test/api/v1/licenses/checkin") return (admin.calls++, new Response("down", { status: 503 }))
+      return checkin(request) ?? Response.error()
+    },
   })
   // A lease of one second: a worker that stops reporting loses its job soon enough to test.
   const bindings = { ...licenseEnv, CORE_API_TOKEN: "admin-token", BLASTO_DATABASE: mysql ? "hyperdrive_mysql" : "d1",
-    CORE_MIGRATION_SECRET: secret, LEASE_TTL: "1" }
+    CORE_MIGRATION_SECRET: secret, LEASE_TTL: ttl }
   const mf = new Miniflare({ workers: [
     { ...shared("object"), bindings, durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } },
     { ...shared("database"), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
@@ -209,5 +213,69 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
   await t.test("a Worker that served the database looks again within half a minute", { skip: backend === "mysql" && "the wait is tested on D1" }, async () => {
     await sleep(31_000)
     assert.deepEqual(await database("/api/jobs/d-1"), { status: 503, retry: "5", body: unavailable })
+  })
+})
+
+for (const [backend, skip] of backends) test("what a request keeps beside the state, on " + backend, { skip }, async t => {
+  const admin = { down: false, calls: 0 }
+  const { object, database, run, sql, tick } = await pair(t, backend, { ttl: "120", admin })
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes"]) await sql("DELETE FROM " + table)
+  for (const id of ["l-1", "l-2"]) assert.equal((await object("/api/tasks/submit", { method: "POST", body: { id, prompt: "Work on " + id } })).status, 200)
+  const { token } = (await object("/api/nodes/tokens", { method: "POST", body: {} })).body
+  assert.equal((await object("/api/nodes/register", { method: "POST", token, body: { node_id: "l-node", providers: ["codex"] } })).status, 200)
+  const claimed = (await object("/api/nodes/l-node/claim", { method: "POST", token, body: {} })).body
+  assert.ok(claimed?.task, JSON.stringify(claimed))
+  const lease = claimed.lease_id, taken = claimed.task.task_id, waiting = taken === "l-1" ? "l-2" : "l-1"
+  const moved = await run("--skip-backup")
+  assert.equal(moved.code, 0, moved.lines.join("\n"))
+  const live = async () => (await sql("SELECT task_id, lease_id, partial FROM core_job_live ORDER BY task_id")).map(row => [row.task_id, row.lease_id, row.partial])
+  const beat = partials => database("/api/nodes/l-node/heartbeat", { method: "POST", token, body: { lease_ids: [lease], ...(partials ? { partials } : {}) } })
+
+  await t.test("the text an agent is writing is there for the next reader", async () => {
+    const first = await beat({ [lease]: "Thinking about it" })
+    assert.deepEqual([first.status, first.body.partials, first.body.lease_ids], [200, true, [lease]], JSON.stringify(first.body))
+    // Another request, and so another instance of the fleet logic, reads the job.
+    assert.equal((await database("/api/jobs/" + taken)).body.partial, "Thinking about it")
+    assert.deepEqual(await live(), [[taken, lease, "Thinking about it"]])
+    assert.equal((await beat({ [lease]: "Writing it down" })).status, 200)
+    assert.equal((await database("/api/jobs/" + taken)).body.partial, "Writing it down")
+    assert.equal((await database("/api/jobs/" + waiting)).body.partial, undefined)
+    // A heartbeat without text ends it, as it does in the Durable Object.
+    assert.equal((await beat()).status, 200)
+    assert.equal((await database("/api/jobs/" + taken)).body.partial, undefined)
+    assert.deepEqual(await live(), [])
+  })
+
+  await t.test("text for a lease that is gone is not shown, and the clock removes it", async () => {
+    assert.equal((await beat({ [lease]: "Still here" })).status, 200)
+    await sql("INSERT INTO core_job_live (project_id, task_id, lease_id, partial, updated_at) VALUES ('default', ?, 'gone', 'Left behind', 1)", [waiting])
+    assert.equal((await database("/api/jobs/" + waiting)).body.partial, undefined)
+    await tick()
+    assert.deepEqual(await live(), [[taken, lease, "Still here"]])
+  })
+
+  await t.test("a request asks Blasto Admin once while it is down", async () => {
+    // The last check-in is two minutes old, so the next request checks in again. The saved grant covers the outage.
+    const [{ data }] = await sql("SELECT data FROM core_licenses")
+    const saved = JSON.parse(data)
+    assert.ok(saved.checked > 0 && saved.signed, data)
+    await sql("UPDATE core_licenses SET data=?", [JSON.stringify({ ...saved, checked: saved.checked - 120_000 })])
+    Object.assign(admin, { down: true, calls: 0 })
+    t.after(() => { admin.down = false })
+    const submitted = await database("/api/tasks/submit", { method: "POST", body: { id: "l-3", prompt: "While Admin is down" } })
+    assert.equal(submitted.status, 200, JSON.stringify(submitted.body))
+    assert.equal(admin.calls, 1)
+  })
+
+  await t.test("the machine of a worker is saved with its registration", async () => {
+    admin.down = false
+    const made = (await database("/api/nodes/tokens", { method: "POST", body: {} })).body
+    const body = { node_id: "l-new", providers: ["codex"], machine_hash: machine }
+    assert.equal((await database("/api/nodes/register", { method: "POST", token: made.token, body })).status, 200)
+    assert.deepEqual((await sql("SELECT machine_hash FROM core_licenses")).map(row => row.machine_hash), [machine])
+    // A registration that is refused leaves the machine as it was.
+    const other = await database("/api/nodes/register", { method: "POST", token: "bt_wrong", body: { ...body, machine_hash: "cd".repeat(32) } })
+    assert.equal(other.status, 401)
+    assert.deepEqual((await sql("SELECT machine_hash FROM core_licenses")).map(row => row.machine_hash), [machine])
   })
 })

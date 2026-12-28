@@ -167,8 +167,10 @@
         "A Worker isolate that found the database to be the one to serve goes on for up to 30 seconds, then looks again. So a thaw of the Durable Object stops the database from being served within half a minute.",
         "The storeRoute rule names the routes that have moved. A request for another route answers 503 and writes nothing. The steps of the move still go to the Durable Object, also when the database cannot be served, since they are the way back.",
         "A request that has moved runs as one piece of work on a Fleet of its own: it loads the sections it needs, and commits the rows it changed in one atomic write. A part of Core that has not moved stops the request before anything is written.",
-        "The license and the machine it is bound to are kept in core_licenses. A change that others should see adds one to the project's row in core_changes after the commit.",
-        "The Worker has a cron trigger for every minute. While the Durable Object serves, the trigger does nothing and the object's alarm keeps doing the timed work. When the database serves, the trigger gives back the jobs of workers that stopped reporting and removes context previews that ran out. When the database may not be served, it does nothing.",
+        "The license and the machine it is bound to are kept in core_licenses. The machine a worker registers on is written in the same atomic write as its registration, so a registration that fails leaves it as it was. A change that others should see adds one to the project's row in core_changes after the commit.",
+        "The license is checked once for a request. Running the request again, because it needed more state or lost a race, uses that verdict and does not ask Blasto Admin again.",
+        "The text an agent is writing is kept in core_job_live. A worker's heartbeat replaces it for the jobs that worker runs, and a heartbeat without text removes it. A reader of the job gets it only for the job's current lease.",
+        "The Worker has a cron trigger for every minute. While the Durable Object serves, the trigger does nothing and the object's alarm keeps doing the timed work. When the database serves, the trigger gives back the jobs of workers that stopped reporting, removes context previews that ran out and removes text in core_job_live whose lease is gone. When the database may not be served, it does nothing.",
         "A deployment without a Durable Object binding and without BLASTO_SERVE_FROM set to database answers 503."
       ]
     }

@@ -165,7 +165,7 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
   },
   // Load, change and commit. `set` and `remove` take paths into the fleet document and `put` takes
   // credentials, where null deletes. `between` is a second request that commits first.
-  async unitWrite(store, { sections, set = [], remove = [], put = {}, locks, between }) {
+  async unitWrite(store, { sections, set = [], remove = [], put = {}, locks, between, beside = [] }) {
     const unit = await Unit.open(store, sections, tools({ locks }))
     const doc = unit.guarded(JSON.parse(unit.doc))
     for (const [path, value] of set as [string[], unknown][]) {
@@ -180,6 +180,7 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
     }
     unit.doc = JSON.stringify(doc)
     for (const [id, value] of Object.entries(put)) unit.put(id, value)
+    unit.beside((beside as Spec[]).map(spec => statement(store, spec)))
     if (between) await operations.unitWrite(store, between)
     return { statements: await unit.commit() }
   },

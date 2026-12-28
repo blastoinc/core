@@ -191,6 +191,21 @@ for (const [backend, skip] of backends) test("request-scoped state on " + backen
     assert.deepEqual(await rows("SELECT object_hash FROM core_object_chunks c WHERE NOT EXISTS (SELECT 1 FROM core_audit a WHERE a.data LIKE 'chunks:%' AND substr(a.data, 8, 64)=c.object_hash) AND c.data LIKE ?", ["%ssss%"]), [])
   })
 
+  await t.test("rows written beside the state are kept with it or not at all", async () => {
+    const status = value => [[["queues", "default", "t2", "status"], value]]
+    const license = tenant => ({ upsert: ["core_licenses", ["tenant_id"], { tenant_id: tenant, machine_hash: "m", data: "null" }] })
+    const kept = async () => (await rows("SELECT tenant_id FROM core_licenses WHERE tenant_id LIKE 'beside-%' ORDER BY tenant_id")).map(row => row.tenant_id)
+    await write({ sections: ["doc:queues"], set: status("beside"), beside: [license("beside-1")] })
+    assert.deepEqual([(await job("default", "t2")).status, await kept()], ["beside", ["beside-1"]])
+    // The state loses a race: the row beside it is not written either.
+    await lost({ sections: ["doc:queues"], set: status("beside mine"), beside: [license("beside-2")], between: { sections: ["doc:queues"], set: status("beside theirs") } })
+    assert.deepEqual(await kept(), ["beside-1"])
+    // Nothing changed in the state: the row is written on its own.
+    assert.deepEqual(await write({ sections: ["doc:queues"], beside: [license("beside-3")] }), { statements: 1 })
+    assert.deepEqual(await kept(), ["beside-1", "beside-3"])
+    await ok("run", ["DELETE FROM core_licenses WHERE tenant_id LIKE 'beside-%'"])
+  })
+
   await t.test("of two requests that change the same thing, one loses", async () => {
     const status = value => [[["queues", "default", "t2", "status"], value]]
     await lost({ sections: ["doc:queues"], set: status("mine"), between: { sections: ["doc:queues"], set: status("theirs") } })

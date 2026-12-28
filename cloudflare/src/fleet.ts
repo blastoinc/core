@@ -1527,6 +1527,16 @@ export class Fleet {
     this.onJobs()
   }
 
+  /** What one worker's agents were writing at its last heartbeat, by lease. Nothing if this instance heard none. */
+  heard(node: string) {
+    return this.partials.get(node)
+  }
+
+  /** Take over what another instance of Core heard from a worker. */
+  hear(node: string, partials: Record<string, string>) {
+    this.partials.set(node, partials)
+  }
+
   /** The message the agent of a running job is writing now. */
   private partial(job: Data) {
     const text = job.lease_id && this.partials.get(job.node_id)?.[job.lease_id]

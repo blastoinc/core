@@ -234,6 +234,7 @@ export class Unit {
   private locks = new Map<string, number>()
   private changed = false
   private done = false
+  private extra: Statement[] = []
   private missed = new Set<string>()
 
   private constructor(private store: Store, private tools: Tools) {}
@@ -361,14 +362,24 @@ export class Unit {
       .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([id, value]) => ({ id, value: structuredClone(value) }))
   }
 
+  /**
+   * Statements for rows outside the state, written in the same atomic write as the state: all of
+   * it is kept, or none. Without a change to the state they are written on their own.
+   */
+  beside(statements: Statement[]) {
+    this.extra.push(...statements)
+  }
+
   /** Make changes that are kept together or not at all. If `change` throws, the state is as it was before. */
   atomic<T>(change: () => T): T {
     const doc = this.current, changed = this.changed, credentials = new Map(this.credentials), synced = new Map(this.synced)
+    const extra = this.extra.length
     try {
       return change()
     } catch (error) {
       this.current = doc
       this.changed = changed
+      this.extra.length = extra
       this.credentials = credentials
       this.synced = synced
       throw error
@@ -434,7 +445,10 @@ export class Unit {
   async commit() {
     if (this.done) throw new Error("this unit has already committed")
     this.done = true
-    if (!this.changed) return 0
+    if (!this.changed) {
+      if (this.extra.length) await this.store.atomic(this.extra)
+      return this.extra.length
+    }
     const { rows } = await legacyRows({
       tenant: this.tools.tenant, doc: JSON.parse(this.current),
       credentials: Object.fromEntries([...this.credentials].filter(([, value]) => value !== null && value !== undefined)),
@@ -501,7 +515,11 @@ export class Unit {
     }
 
     const statements = [...deletes, ...updates, ...this.inserted(inserts)]
-    if (!statements.length) return 0
+    if (!statements.length) {
+      if (this.extra.length) await this.store.atomic(this.extra)
+      return this.extra.length
+    }
+    statements.push(...this.extra)
     for (const [name, revision] of this.locks) statements.push(revision < 0
       ? { sql: "INSERT INTO core_locks (name, revision) VALUES (?, 1)", params: [name] } : lockGuard(name, revision))
     await this.store.atomic(statements)
