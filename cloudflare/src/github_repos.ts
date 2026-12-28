@@ -7,10 +7,15 @@ export interface GitHubRepository {
   html_url?: string
   name?: string
   owner?: string
-  default_branch?: string
+  default_branch?: string | null
 }
 
-type Paging = { pageSize: number; maxPages: number; parallel: number }
+export type GitHubRepoPaging = { pageSize: number; maxPages: number; parallel: number; waitMs: number; pollMs: number }
+export type GitHubRepoConnection = { id: string; source?: string; updatedAt: string; token: string }
+export interface GitHubRepoHooks {
+  list(connection: GitHubRepoConnection, load: () => Promise<GitHubRepository[]>, timing: GitHubRepoPaging): Promise<GitHubRepository[]>
+  create<T>(connection: GitHubRepoConnection, create: () => Promise<T>): Promise<T>
+}
 
 export class GitHubRepositoryError extends Error {
   constructor(readonly status: number) {
@@ -31,7 +36,8 @@ function lastPage(link: string | null, pageSize: number) {
 }
 
 /** Ask GitHub with bounded parallelism when it identifies a last page. */
-export async function fetchGitHubRepositories(token: string, { pageSize, maxPages, parallel }: Paging, request = fetch) {
+export async function fetchGitHubRepositories(token: string,
+    { pageSize, maxPages, parallel }: Pick<GitHubRepoPaging, "pageSize" | "maxPages" | "parallel">, request = fetch) {
   async function read(page: number) {
     const url = root + path + "?" + new URLSearchParams({ per_page: String(pageSize), page: String(page) })
     const response = await request(url, { redirect: "manual", headers: {

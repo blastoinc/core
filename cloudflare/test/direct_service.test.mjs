@@ -30,13 +30,14 @@ const renamed = `
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
+async function pair(t, backend, { ttl = "1", admin, mail, github } = {}) {
   const mysql = backend === "mysql"
   const shared = name => ({
     name, modules: [...(mysql ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
     compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
     d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
     outboundService: async request => {
+      if (github && new URL(request.url).origin === "https://api.github.com") return github(request)
       // The mail provider keeps what it was asked to send.
       if (mail && request.url === "https://api.cloudflare.com/client/v4/accounts/acct/email/sending/send")
         return (mail.push(await request.json()), Response.json({ success: true }))
@@ -93,6 +94,39 @@ async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
   const mark = async () => (await sql("SELECT v FROM core_meta WHERE k='moved'")).map(row => JSON.parse(row.v))
   return { object, database, unknown, late, stale, call, run, sql, tick, mark }
 }
+
+for (const [backend, skip] of backends) test("GitHub repository responses reuse and invalidate the direct cache, on " + backend, { skip }, async t => {
+  let listed = 0, created = 0
+  const project = name => ({ full_name: "example/" + name, name, private: true,
+    html_url: "https://github.com/example/" + name, owner: { login: "example" }, default_branch: "main" })
+  const github = async request => {
+    assert.equal(request.headers.get("Authorization"), "Bearer cache-fixture-token")
+    if (request.method === "POST" && new URL(request.url).pathname === "/user/repos") {
+      const payload = await request.json()
+      created++
+      return Response.json(project(payload.name), { status: 201 })
+    }
+    assert.equal(request.method, "GET")
+    assert.equal(new URL(request.url).pathname, "/user/repos")
+    listed++
+    return Response.json([project("core"), project("vibe"), ...(created ? [project("new-repo")] : [])])
+  }
+  const { object, database, late, run, sql } = await pair(t, backend, { github })
+  for (const table of [...TABLES, "core_github_repos", "core_github_cache", "core_node_live", "core_job_live", "core_changes", "core_outbox"])
+    await sql("DELETE FROM " + table)
+  assert.equal((await object("/api/connections", { method: "POST",
+    body: { provider: "github", token: "cache-fixture-token" } })).status, 200)
+  assert.equal((await run()).code, 0)
+  const results = await Promise.all([database("/api/github/repos?q=CORE"), late("/api/github/repos?q=vibe")])
+  assert.deepEqual(results.map(answer => [answer.status, answer.body.map(row => row.full_name)]),
+    [[200, ["example/core"]], [200, ["example/vibe"]]])
+  assert.equal(listed, 1)
+  assert.equal((await database("/api/github/repos", { headers: { "X-Blasto-User-Id": "other-user" } })).status, 403)
+  const newRepo = await database("/api/github/repos", { method: "POST", body: { name: "new-repo" } })
+  assert.deepEqual([newRepo.status, newRepo.body.full_name, created], [201, "example/new-repo", 1])
+  assert.equal((await database("/api/github/repos?q=new")).body[0].full_name, "example/new-repo")
+  assert.equal(listed, 2)
+})
 
 for (const [backend, skip] of backends) test("the Worker answers from the database once the move is checked, on " + backend, { skip }, async t => {
   const { object, database, unknown, late, stale, call, run, sql, tick, mark } = await pair(t, backend)

@@ -8,8 +8,12 @@ import { notifier } from "../email"
 import type { Fleet } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
+import { githubRepoCacheKey, readGitHubRepoCache } from "./github_cache"
+import { loadGitHubRepos, refreshGitHubRepos, repositoryCreated } from "./github_repos"
 import { drain, queued, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
+import { requestEffects } from "./request_effects"
+import type { GitHubRepoConnection, GitHubRepoHooks } from "../github_repos"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
 import { NotLoaded } from "./unit"
 
@@ -93,7 +97,8 @@ async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
  * in the outbox with the change and done after it. A part of Core that has not moved refuses its first use, the request
  * answers 503 and nothing is written.
  */
-async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string): Promise<Response> {
+async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string,
+    effects?: ReturnType<typeof requestEffects>): Promise<Response> {
   const body = request.body ? await request.arrayBuffer() : undefined
   if (kind === "secrets") await renewSecrets(request, env, body)
   const store = await openStore(env)
@@ -108,9 +113,11 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     const licensing = new Licensing(env, storage, true)
     const heard = kind === "job" ? await liveText(store, path) : undefined
     let changed = new Set<string>(), last: Fleet | undefined, queue: string[] = []
+    const github = { refresh: undefined as (() => Promise<unknown>) | undefined }
     const ticket = crypto.randomUUID()
     const response = await workOn(store, env, "route:" + kind, async (fleet, unit) => {
       refusal.error = undefined
+      github.refresh = undefined
       for (const [node, partials] of heard ?? []) fleet.hear(node, partials)
       const projects = new Set<string>(), staged = new Map<string, unknown>(), waiting: string[] = []
       // Work for the outbox. Its row is written with what this run changes, and a run that is thrown away queues nothing.
@@ -119,6 +126,34 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         unit.beside([statement])
         waiting.push(id)
       }
+      const open = () => openStore(env)
+      const repoScope = async (userId: string, connection: GitHubRepoConnection) => {
+        const connectionKey = await githubRepoCacheKey(JSON.stringify([connection.source, connection.id, connection.updatedAt, connection.token]))
+        return { userId, connectionKey }
+      }
+      const repos = (userId: string): GitHubRepoHooks => ({
+        async list(connection, load, timing) {
+          const scope = await repoScope(userId, connection)
+          const cached = await readGitHubRepoCache(store, scope)
+          if (cached.state === "fresh") return cached.repos
+          if (cached.state === "stale") {
+            github.refresh = () => refreshGitHubRepos(open, scope, load)
+            return cached.repos
+          }
+          // Reauthorizing the request after the refresh also reselects the connection.
+          await effects!.run("github-repos", userId + "/" + scope.connectionKey, async () => {
+            await loadGitHubRepos(open, scope, load, timing, request.signal)
+          })
+          const refreshed = await readGitHubRepoCache(store, scope)
+          if (refreshed.state === "cold") throw new Conflict("revision")
+          return refreshed.repos
+        },
+        async create(connection, create) {
+          const scope = await repoScope(userId, connection)
+          return effects!.run("github-create", userId + "/" + scope.connectionKey,
+            () => repositoryCreated(open, scope, create))
+        },
+      })
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
         ctx: only<DurableObjectState>({
@@ -138,9 +173,13 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         notify: notifier(env, () => {}, undefined, async (to, kind, message) =>
           (afterwards({ topic: "email", payload: { to, kind, message } }, "email:" + ticket + ":" + waiting.length), true)),
         // The accounts as they are saved. What was due has been renewed before this request reads them.
-        ...(kind === "secrets" ? { hub: only<Hub>({ github: (user: string) => new Hub(fleet, env).github(user) }, later, "hub") } : {}),
+        ...(kind === "secrets" || kind === "github-repos" ?
+          { hub: only<Hub>({ github: (user: string) => new Hub(fleet, env).github(user) }, later, "hub") } : {}),
+        ...(kind === "github-repos" ? { githubRepos: repos } : {}),
         // One renewal waits for a user at a time.
-        renewOAuth: (origin: string, user: string) => kind === "secrets" ? undefined : afterwards({ topic: "oauth", payload: { origin, user } }, "oauth:" + user),
+        renewOAuth: (origin: string, user: string) => kind === "github-repos"
+          ? effects!.run("github-renew", user, () => renewFirst(env, origin, () => user))
+          : kind === "secrets" ? undefined : afterwards({ topic: "oauth", payload: { origin, user } }, "oauth:" + user),
       }, later, "host")
       const answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }))
       // The handler turned the refusal into an answer. What it changed before that is not kept.
@@ -152,6 +191,9 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     })
     // Start on the queued work now. What does not get done here is found by the clock.
     if (queue.length) exec.waitUntil(drain(env, queue).catch(error => console.error("outbox", String(error))))
+    if (response.ok && github.refresh) exec.waitUntil(github.refresh().catch(() => {
+      console.error("GitHub repository cache refresh failed")
+    }))
     // A heartbeat that is lost costs one update of the text, not the lease it renewed.
     if (kind === "heartbeat" && last) await keepLiveText(store, path, last).catch(error => console.error("live text", String(error)))
     // Readers that follow a project look for this mark. A mark that is lost costs them one update, not the change.
@@ -178,6 +220,10 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   if (down) return storageFailure(down)
   if (kind === "later" || kind === "move") return storageFailure(new StorageUnavailable(request.method + " " + url.pathname + " is not answered from the database yet"))
   try {
+    if (kind === "github-repos") {
+      const effects = requestEffects()
+      return await effects.respond(() => respond(request.clone(), env, exec, kind, effects))
+    }
     return await respond(request, env, exec, kind)
   } catch (error) {
     if (error instanceof Conflict || error instanceof StorageUnavailable) return storageFailure(error)

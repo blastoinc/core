@@ -1312,7 +1312,7 @@
               "description": "Optional case-insensitive substring filter on full_name."
             }
           },
-          "notes": "Implemented. Lists repositories visible to the selected GitHub account, from Connections or, when none matches there, from the user's Connectors. Every /api/github/ request, including GET, first renews a GitHub sign-in that expires within a minute. Optional q filters full_name. Each item keeps full_name, private and html_url, and adds name, owner and default_branch when GitHub returns them. Used by Blasto Vibe and Core Settings."
+          "notes": "Implemented. Lists repositories visible to the selected GitHub account, from Connections or, when none matches there, from the user's Connectors. Every /api/github/ request, including GET, first renews a GitHub sign-in that expires within a minute. The direct database Worker caches results for five minutes per user and connection. When a cached result expires, Core serves it while a single refresher fetches new results under a 60-second lease. Optional q filters full_name. Each item keeps full_name, private and html_url, and adds name, owner and default_branch when GitHub returns them. Used by Blasto Vibe and Core Settings."
         },
         {
           "method": "POST",
@@ -1355,7 +1355,7 @@
               "description": "Connection to use; defaults to the project's account."
             }
           },
-          "notes": "Implemented. Creates a repository with the selected GitHub account token, chosen as in GET /api/github/repos. Returns HTTP 201 with repo, full_name, private and html_url. Invalid names return 400. Missing GitHub credentials return 403. GitHub validation failures return 422."
+          "notes": "Implemented. Creates a repository with the selected GitHub account token, chosen as in GET /api/github/repos. A successful creation invalidates the direct database Worker's list for that connection. Returns HTTP 201 with repo, full_name, private and html_url. Invalid names return 400. Missing GitHub credentials return 403. GitHub validation failures return 422."
         },
         {
           "method": "GET",

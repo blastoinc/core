@@ -224,6 +224,7 @@ export function storeRoute(value: string): string {
     const m = parsed(value);
     if (!isText(m, "/method") || !isText(m, "/path") || !isFlag(m, "/waits")) { return "later"; }
     const method = text(m, "/method");
+    if ((method === "GET" || method === "POST") && text(m, "/path") === "/api/github/repos") { return "github-repos"; }
     const parts: string[] = text(m, "/path").slice(0, 1000).split("/");
     if ((parts[0] ?? "x") !== "" || (parts[1] ?? "") !== "api") { return "later"; }
     const group = parts[2] ?? "";

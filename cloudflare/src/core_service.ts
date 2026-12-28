@@ -39,6 +39,8 @@ import { StackUpdates, stackPath } from "./stack_updates"
 import { Updater } from "./update"
 import { ensureReview, type ReviewJob } from "./review"
 import { Conflict, StorageUnavailable, storageFailure } from "./db/store"
+import { RequestEffectChanged, isRequestEffectPause } from "./db/request_effects"
+import type { GitHubRepoHooks } from "./github_repos"
 
 export interface Job extends ReviewJob {
   task_id: string
@@ -119,6 +121,7 @@ export interface Host {
   notify?: Notify
   /** In place of renewing a user's OAuth tokens at once: a host that does it after its change is saved. */
   renewOAuth?: (origin: string, user: string) => Promise<void> | void
+  githubRepos?: (user: string) => GitHubRepoHooks
 }
 
 /** Core's request handling: sign-in, permissions and every route. It keeps nothing between requests. */
@@ -489,9 +492,10 @@ export class CoreService {
       }
       if (path.startsWith("/api/github/") || path.startsWith("/auth/github/")) {
         const api = admin && path.startsWith("/api/github/")
-        if (api) await this.host.fleet.refreshOAuth(url.origin, current)
+        const cache = api && "githubRepos" in this.host ? this.host.githubRepos?.(current) : undefined
+        if (api) await (cache ? this.host.renewOAuth!(url.origin, current) : this.host.fleet.refreshOAuth(url.origin, current))
         const hub = api ? await this.host.hub.github(current, url.origin) : []
-        const res = await this.host.fleet.github(url, request, body, admin, notify, lang, current, hub)
+        const res = await this.host.fleet.github(url, request, body, admin, notify, lang, current, hub, cache)
         if (res.ok && post && path.startsWith("/api/github/pulls/")) {
           this.host.broadcast(pid)
           const database = this.host.fleet.get("storage")?.database
@@ -616,6 +620,8 @@ export class CoreService {
       return this.legacy(prefix, path, get, post, body, current)
     } catch (e) {
       if (isBlastoRuntimeError(e)) throw e
+      if (isRequestEffectPause(e)) throw e
+      if (e instanceof RequestEffectChanged) return failure(409, t("invalid_request", lang))
       // The database could not answer, or a part of Core has not moved to it. Never an invalid request.
       if (e instanceof StorageUnavailable || e instanceof Conflict) return storageFailure(e)
       if (e && typeof e === "object" && "response" in e && (e as { response: Response }).response instanceof Response)

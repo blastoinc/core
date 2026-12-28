@@ -31,6 +31,7 @@ const verdictLimit = (license: Data, usage: { daily: number, burst: number[] }, 
   })
 import { checkpointKey, scopeId } from "./state_sync"
 import * as vcs from "./vcs"
+import { fetchGitHubRepositories, type GitHubRepoHooks, type GitHubRepoPaging } from "./github_repos"
 import { advertisement, matches, registry } from "./toolchains"
 import { WorkspaceManager } from "./workspaces"
 import type { Env } from "./index"
@@ -949,7 +950,7 @@ export class Fleet {
   }
 
   async github(url: URL, request: Request, d: Data, admin: boolean, notify?: Notify, lang: Language = "en", current = "owner",
-      hub: Data[] = []) {
+      hub: Data[] = [], repoHooks?: GitHubRepoHooks) {
     const fail = reject(lang)
     const owner: Owner | null = this.get("owner")
     const method = request.method
@@ -1067,9 +1068,16 @@ export class Fleet {
       return fail(403)
     }
     const token = account.env.GITHUB_TOKEN
+    const connection = { id: account.id, source: account.source, updatedAt: account.updated_at, token }
     if (action === "repos" && method === "GET") {
       const q = url.searchParams.get("q") ?? ""
       if (!holds("githubQuery", q)) throw new Refused(t("github_invalid_query", lang), 400)
+      if (repoHooks) {
+        const timing = verdict<GitHubRepoPaging>("githubRepoPaging", {})
+        const decode = async () => vault.redact(await fetchGitHubRepositories(token, timing))
+        const repos = await repoHooks.list(connection, decode, timing)
+        return json(vault.redact(repos.filter(repo => allows("githubMatch", { full_name: repo.full_name, q }))))
+      }
       const repos = []
       for (let page = 1; page <= 100; page++) {
         const batch = await githubApi("user/repos?per_page=100&page=" + page, token)
@@ -1092,7 +1100,8 @@ export class Fleet {
           : plan.error === "private" || plan.error === "auto_init" ? "invalid_request" : "github_invalid_name"
         throw new Refused(t(key, lang), 400)
       }
-      const created = vault.redact(await githubCreateRepo(token, plan, lang))
+      const create = async () => vault.redact(await githubCreateRepo(token, plan, lang))
+      const created = repoHooks ? await repoHooks.create(connection, create) : await create()
       const repo = githubRepoView(created)
       return Response.json({ repo, full_name: repo.full_name, private: repo.private, html_url: repo.html_url },
         { status: 201, headers: { "Cache-Control": "no-store" } })
