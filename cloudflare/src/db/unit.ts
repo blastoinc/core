@@ -133,12 +133,11 @@ async function shape(name: string): Promise<Shape> {
     } }
     case "queues": {
       // Every project has a queue, even an empty one. The dependency rows only index what each job holds.
-      const live = (table: string) => "EXISTS (SELECT 1 FROM core_jobs WHERE core_jobs.project_id=" +
-        table + ".project_id AND core_jobs.task_id=" + table + ".task_id)"
+      const live = "(project_id, task_id) IN (SELECT project_id, task_id FROM core_jobs)"
       return {
         reads: [all("core_jobs", "project_id, created_at, task_id"),
-          one("core_job_events", live("core_job_events"), [], "project_id, task_id, event_key"),
-          one("core_job_dependencies", live("core_job_dependencies"), []), { table: "core_projects", columns: "id", extra: true },
+          one("core_job_events", live, [], "project_id, task_id, event_key"),
+          one("core_job_dependencies", live, []), { table: "core_projects", columns: "id", extra: true },
           { table: "core_job_archive", columns: "project_id, task_id, status", order: "project_id, task_id", extra: true,
             where: "(project_id, task_id) IN (SELECT d.project_id, d.depends_on FROM core_job_dependencies d " +
               "JOIN core_jobs j ON j.project_id=d.project_id AND j.task_id=d.task_id)" }],
