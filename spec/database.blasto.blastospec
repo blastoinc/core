@@ -106,6 +106,7 @@
         "A request can name rows in core_locks. Its commit moves each one on, so requests that hold the same name take turns even when they change different rows.",
         "Using state that was not loaded is refused with the name of its section. It never reads as empty.",
           "A section named under: and a prefix loads every saved value whose key is that prefix or starts with it and a colon, such as all AI keys. A key below it that does not exist yet can be saved.",
+          "The request handler is cloudflare/src/core_service.ts. It reaches the place it runs in only through the Host interface, which the Durable Object provides today. Every member of Host is something the database-backed service has to provide before it can serve.",
           "The fleet logic reaches its state only through the FleetState interface. The Durable Object's SQLite is one implementation and a request's unit is the other, so the same rules run on both. Changes the fleet logic makes together are kept together: if one fails, the unit is as it was before.",
           "State in the database is already in its current shape. The fixes the fleet logic applies to an old document on every read run once, in the move, and not on a unit."
       ],
