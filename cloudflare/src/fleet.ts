@@ -780,7 +780,7 @@ export class Fleet {
     const vault = this.connections("", current), app = this.githubApp(), env = this.env
     return {
       vault, before: new Map(vault.accounts.map(a => [a.id, a.oauth?.refresh_token])),
-      refresh: (origin: string) => vault.refresh(env, origin, app),
+      refresh: (origin: string, failed?: (status: number) => void) => vault.refresh(env, origin, app, failed),
     }
   }
 
@@ -2342,6 +2342,7 @@ export class Fleet {
           if (j.workspace_affinity) homes[j.workspace_affinity] = name
           const lease = { node_id: name, lease_id: crypto.randomUUID(), lease_expires_at: now + ttl }
           Object.assign(j, lease, { status: "running", events: [] })
+          if (projects[project]?.max_active_tasks) this.state.hold?.(project)
           const uid = j.owner_user_id ?? "owner"
           const { prompt_snippet } = this.connections("", uid).context(project, true)
           const task: Data = { ...j }

@@ -257,6 +257,13 @@ export function outboxTake(value: string): string {
     return attempts >= 5 ? "dead" : "take";
 }
 
+/// Whether a provider's refusal of a token renewal is worth another try. The value is its HTTP status,
+/// or 0 when it did not answer. A provider that is down or busy may answer later. Any other refusal
+/// is final until the user signs in again.
+export function outboxAgain(status: string): string {
+    return "0 408 425 429 500 502 503 504".split(" ").includes(status) ? "true" : "false";
+}
+
 /// How long, in seconds, whoever took a row of the outbox has before another may take it. The
 /// topics Core knows are "email" and "oauth". An unknown topic has no time, so it is never taken.
 export function outboxLease(topic: string): string {

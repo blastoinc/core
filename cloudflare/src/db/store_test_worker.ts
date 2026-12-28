@@ -72,16 +72,23 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
 
   // One call of the API as the service hands it to the fleet logic, as one piece of work on the database.
   // A call with a `token` is a worker's. The service prepares the token, its digest and a new token's value.
-  async route(_, { url, method = "GET", body = {}, token = "", current = "owner", kind }, env) {
+  // `between` is another call that commits after this one decided and before it commits.
+  async route(_, { url, method = "GET", body = {}, token = "", current = "owner", kind, between }, env) {
     const digest = token ? await hash(token) : "", target = new URL(url, "https://core.example")
     if (!token && target.pathname === "/api/nodes/tokens") {
       const tid = crypto.randomUUID(), value = tid + "." + crypto.randomUUID() + crypto.randomUUID()
       Object.assign(body, { tid, value, hash: await hash(value) })
     }
     let tries = 0
-    const response = await withFleet(env as Env, [], fleet => {
+    const response = await withFleet(env as Env, [], async (fleet, unit) => {
       tries++
-      return fleet.run(target, method, body, !token, token, digest, {}, undefined, current)
+      const answer = await fleet.run(target, method, structuredClone(body), !token, token, digest, {}, undefined, current)
+      if (between && !unit.missing.length) {
+        const other = between
+        between = undefined
+        await operations.route(_, other, env)
+      }
+      return answer
     }, kind)
     return { status: response?.status ?? 0, body: response ? await response.json() : null, tries }
   },

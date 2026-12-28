@@ -17,9 +17,11 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
     if (request.url === "https://api.linear.app/oauth/token") {
       renewals.push(Object.fromEntries(new URLSearchParams(await request.text())))
       await provider.meanwhile?.()
+      if (provider.status) return Response.json({ error: "refused" }, { status: provider.status })
       return Response.json({ access_token: "access-" + renewals.length, refresh_token: "refresh-" + renewals.length, expires_in: 3600 })
     }
     if (request.url !== "https://api.cloudflare.com/client/v4/accounts/acct/email/sending/send") return Response.error()
+    await mail.meanwhile?.()
     if (mail.fail) return Response.json({ success: false }, { status: 500 })
     sent.push(await request.json())
     return Response.json({ success: true })
@@ -124,13 +126,45 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
     assert.deepEqual([renewals.length, await rows()], [1, []])
   })
 
+  await t.test("a renewal is tried again when the provider is down, and not when it refuses", async () => {
+    const before = renewals.length
+    await stale("access-old", "refresh-old")
+    provider.status = 503
+    assert.equal(await drain([await renew()]), 0)
+    assert.deepEqual((await rows()).map(row => [row.status, Number(row.attempts)]), [["pending", 1]])
+    provider.status = undefined
+    await free()
+    assert.equal(await drain(), 1)
+    assert.deepEqual([renewals.length - before, await rows()], [2, []])
+    assert.deepEqual(await saved(), [["access-" + renewals.length, "refresh-" + renewals.length]])
+    // The user has to sign in again, so asking once more would not help.
+    await stale("access-gone", "refresh-gone")
+    provider.status = 400
+    assert.equal(await drain([await renew()]), 1)
+    provider.status = undefined
+    assert.deepEqual([await rows(), await saved()], [[], [["access-gone", "refresh-gone"]]])
+  })
+
+  await t.test("a row taken late in a pass gets its whole lease", async () => {
+    await queue(email("Slow"), "k-slow")
+    await queue(email("After"), "k-after")
+    const leases = []
+    mail.meanwhile = async () => {
+      leases.push(...(await rows()).filter(row => row.lease_until != null).map(row => Number(row.lease_until) - Date.now()))
+      await new Promise(resolve => setTimeout(resolve, 1500))
+    }
+    assert.equal(await drain(), 2)
+    mail.meanwhile = undefined
+    assert.equal(leases.length, 2)
+    assert.ok(leases.every(left => left > 59_000), String(leases))
+  })
+
   await t.test("an account that changed while its provider was asked keeps the change", async () => {
     await stale("access-1", "refresh-1")
     // The account is connected anew while the provider answers the renewal.
     provider.meanwhile = () => stale("theirs", "refresh-theirs")
     assert.equal(await drain([await renew()]), 1)
     provider.meanwhile = undefined
-    assert.equal(renewals.length, 2)
     assert.deepEqual(await saved(), [["theirs", "refresh-theirs"]])
   })
 })

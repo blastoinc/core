@@ -1,7 +1,7 @@
 // The outbox: work that follows a change and reaches outside Core, such as an email. Its row is
 // written in the same atomic write as the change, so the work happens if the change was kept and
 // not otherwise. The work itself runs afterwards, outside any write.
-import { ask, decide } from "../blasto-policy"
+import { ask, decide, holds } from "../blasto-policy"
 import { deliver, resolve } from "../email"
 import type { Env } from "../index"
 import { withFleet } from "./request"
@@ -36,8 +36,11 @@ const work: { [T in Effect["topic"]]: (env: Env, payload: Extract<Effect, { topi
   // change in the meantime. The row's lease keeps a second renewal for the same user away meanwhile.
   async oauth(env, { origin, user }) {
     const due = await withFleet(env, [], fleet => fleet.oauthDue(user), "outbox:oauth")
-    if (await due.refresh(origin)) await withFleet(env, [], fleet => fleet.oauthRenewed(due, user), "outbox:oauth-save")
-    return true
+    let again = false
+    if (await due.refresh(origin, status => { again ||= holds("outboxAgain", String(status)) }))
+      await withFleet(env, [], fleet => fleet.oauthRenewed(due, user), "outbox:oauth-save")
+    // What was renewed is saved and not due any more, so another try asks only for the rest.
+    return !again
   },
 }
 
@@ -49,13 +52,15 @@ const work: { [T in Effect["topic"]]: (env: Env, payload: Extract<Effect, { topi
 export async function drain(env: Env, ids?: string[]) {
   const store = await openStore(env)
   try {
-    const now = Date.now(), owner = crypto.randomUUID(), most = Number(ask("storeBatch", store.dialect))
+    const started = Date.now(), owner = crypto.randomUUID(), most = Number(ask("storeBatch", store.dialect))
     const columns = "SELECT id, topic, status, due_at, lease_until, attempts, payload FROM core_outbox WHERE "
     const named = ids?.slice(0, most)
     const rows = named ? named.length ? await store.query(columns + "id IN (" + named.map(() => "?").join(",") + ")", named) : []
-      : await store.query(columns + "status='pending' AND due_at<=? ORDER BY due_at LIMIT " + Math.floor(most), [now])
+      : await store.query(columns + "status='pending' AND due_at<=? ORDER BY due_at LIMIT " + Math.floor(most), [started])
     let done = 0
     for (const row of rows) {
+      // The work before this row took its time. The lease starts when the row is taken.
+      const now = Date.now()
       const id = String(row.id), topic = String(row.topic) as Effect["topic"], attempts = Number(row.attempts)
       const step = decide("outboxTake", { status: String(row.status), attempts, due: Number(row.due_at) <= now,
         leased: row.lease_until != null && Number(row.lease_until) > now })
