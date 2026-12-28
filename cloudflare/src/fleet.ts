@@ -779,7 +779,7 @@ export class Fleet {
   oauthDue(current: string) {
     const vault = this.connections("", current), app = this.githubApp(), env = this.env
     return {
-      vault, before: new Map(vault.accounts.map(a => [a.id, a.oauth?.refresh_token])),
+      vault, waits: (origin: string) => vault.due(env, origin, app).length > 0, before: new Map(vault.accounts.map(a => [a.id, a.oauth?.refresh_token])),
       refresh: (origin: string, failed?: (status: number) => void) => vault.refresh(env, origin, app, failed),
     }
   }
@@ -790,7 +790,7 @@ export class Fleet {
     const latest = this.connections("", current)
     for (const account of latest.accounts) {
       const renewed = vault.accounts.find(a => a.id === account.id)
-      if (!renewed?.oauth || account.oauth?.refresh_token !== before.get(account.id)) continue
+      if (!renewed?.oauth || decide("connectorRenewed", { saved: true, same: account.oauth?.refresh_token === before.get(account.id) }) !== "replace") continue
       const key = definition(account.provider).oauth?.env_var
       if (key) account.env[key] = renewed.oauth.access_token
       account.oauth = renewed.oauth

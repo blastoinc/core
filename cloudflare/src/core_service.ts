@@ -544,7 +544,7 @@ export class CoreService {
       const completing = post && /^\/api\/nodes\/[\w.-]+\/complete$/.test(path)
       const claimOwner = completing ? this.host.fleet.completionOwner(token, digest, body)
         : path === "/api/nodes/secrets" ? this.host.fleet.claimOwner(token, digest, body) : undefined
-      if (claimOwner && !completing) await this.host.fleet.refreshOAuth(url.origin, claimOwner)
+      if (claimOwner && !completing) await (this.host.renewOAuth ?? ((origin, user) => this.host.fleet.refreshOAuth(origin, user)))(url.origin, claimOwner)
       const github = claimOwner && !completing
         ? { owner: claimOwner, accounts: await this.host.hub.github(claimOwner, url.origin) } : undefined
       if (github) this.host.fleet.rememberGithub(github.accounts)

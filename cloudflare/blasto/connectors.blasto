@@ -227,13 +227,6 @@ export function taskGithub(value: string): boolean {
     return text(m, "/repo") !== "" && !yes(m, "/bot") && !yes(m, "/requested") && !yes(m, "/saved");
 }
 
-/// Whether to renew a sign-in now: it has a refresh token and expires within a minute.
-export function grantDue(value: string): boolean {
-    const m = parsed(value);
-    return yes(m, "/refresh_token") && isNumber(m, "/expires_at") && isNumber(m, "/now") &&
-        amount(m, "/expires_at", 0.0) <= amount(m, "/now", 0.0) + 60.0;
-}
-
 /// Projects that may use an account: "*" on its own, or project IDs.
 export function connectionProjects(value: string): boolean {
     const m = parsed(value);
@@ -744,6 +737,13 @@ export function connectorRefresh(value: string): string {
     if (left > 60.0) { return "none"; }
     if (renewable) { return "refresh"; }
     return left <= 0.0 ? "reconnect" : "none";
+}
+
+/// Whether a renewed sign-in replaces the saved one. `/saved` says the account is still there and `/same` that it still
+/// holds the refresh token the renewal used. If not, the user signed in again or removed it meanwhile, and that stays.
+export function connectorRenewed(value: string): string {
+    const m = parsed(value);
+    return yes(m, "/saved") && yes(m, "/same") ? "replace" : "keep";
 }
 
 /// When a new grant ends: {"expires_at":...} in seconds, or null when the sign-in server does not say. The end of the
