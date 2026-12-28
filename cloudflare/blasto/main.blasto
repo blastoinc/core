@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, dashboardTiming, dashboardPage, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
+import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, dashboardTiming, dashboardPage, dashboardCursor, dashboardPageTail, dashboardNext, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -909,6 +909,16 @@ test(dashboardPage("{\"\":\"o2\",\"/limit\":\"z\",\"/cursor\":\"f\"}") === "{\"s
 test(dashboardPage("{\"\":\"o2\",\"/limit\":\"z\",\"/cursor\":\"t\"}") === "{\"size\":100,\"limit\":100}");
 test(dashboardPage("{\"\":\"o2\",\"/limit\":\"s2:25\",\"/cursor\":\"f\"}") === "{\"size\":100,\"limit\":25}");
 test(dashboardPage("{\"\":\"o2\",\"/limit\":\"s3:101\",\"/cursor\":\"f\"}") === "{\"size\":100,\"limit\":-1}");
+test(dashboardCursor("{\"\":\"o1\",\"/cursor\":\"z\"}") === "{\"second\":false,\"after\":null}");
+test(dashboardCursor("{\"\":\"o1\",\"/cursor\":\"s2:1:\"}") === "{\"second\":true,\"after\":null}");
+test(dashboardCursor("{\"\":\"o1\",\"/cursor\":\"s6:0:item\"}") === "{\"second\":false,\"after\":\"item\"}");
+test(dashboardCursor("{\"\":\"o1\",\"/cursor\":\"s6:2:item\"}") === "null");
+test(dashboardPageTail("{\"\":\"o3\",\"/limit\":\"i2\",\"/rows\":\"i2\",\"/next\":\"s4:item\"}") === "{\"next\":\"0:item\",\"size\":0,\"include\":false}");
+test(dashboardPageTail("{\"\":\"o2\",\"/limit\":\"i2\",\"/rows\":\"i2\"}") === "{\"next\":null,\"size\":1,\"include\":false}");
+test(dashboardPageTail("{\"\":\"o2\",\"/limit\":\"i7\",\"/rows\":\"i2\"}") === "{\"next\":null,\"size\":5,\"include\":true}");
+test(dashboardNext("{\"\":\"o2\",\"/include\":\"t\",\"/next\":\"s4:item\"}") === "1:item");
+test(dashboardNext("{\"\":\"o2\",\"/include\":\"f\",\"/rows\":\"i1\"}") === "1:");
+test(dashboardNext("{\"\":\"o2\",\"/include\":\"f\",\"/rows\":\"i0\"}") === "");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i0\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i4\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i5\",\"/due\":\"t\",\"/leased\":\"f\"}") === "dead");
@@ -2588,6 +2598,9 @@ function main(op: string, value: string): void {
     if (op === "storeRoute") { console.log(storeRoute(value)); }
     if (op === "dashboardTiming") { console.log(dashboardTiming(value)); }
     if (op === "dashboardPage") { console.log(dashboardPage(value)); }
+    if (op === "dashboardCursor") { console.log(dashboardCursor(value)); }
+    if (op === "dashboardPageTail") { console.log(dashboardPageTail(value)); }
+    if (op === "dashboardNext") { console.log(dashboardNext(value)); }
     if (op === "outboxTake") { console.log(outboxTake(value)); }
     if (op === "outboxAgain") { console.log(outboxAgain(value)); }
     if (op === "outboxWait") { console.log(outboxWait(value)); }

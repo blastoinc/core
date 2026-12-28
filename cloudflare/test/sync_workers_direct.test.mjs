@@ -113,10 +113,12 @@ for (const [backend, skip] of backends) test("sync snapshots and commands, on " 
     await ok("run", ["INSERT INTO core_worker_commands (id, worker_id, kind, data) VALUES (?,?,?,?)", [
       service + "-delete", worker, "task", JSON.stringify({ action: "delete", task_id: "test-task" }),
     ]])
-    assert.deepEqual((await send("review")).answer.tasks.map(command => command.action), ["delete"])
+    const commands = (await send("review")).answer.tasks
+    assert.deepEqual(commands.map(command => command.id).sort(),
+      [...review.answer.tasks.map(command => command.id), service + "-delete"].sort())
     assert.deepEqual(await query("SELECT data FROM core_sync_jobs WHERE id=?", [id]), [])
     assert.equal((await query("SELECT task_id FROM core_job_tombstones WHERE project_id=? AND task_id=?", [service, "test-task"])).length, 1)
-    assert.deepEqual((await send(null, {}, [service + "-delete"])).answer.tasks, [])
+    assert.deepEqual((await send(null, {}, commands.map(command => command.id))).answer.tasks, [])
     const trust = await query("SELECT data FROM core_audit WHERE kind=?", ["trust"])
     assert.ok(trust.map(row => JSON.parse(row.data)).some(row => row.task_id === "test-task" && row.decision === "reported"))
   })

@@ -163,12 +163,22 @@ export async function dashboardNodeIssuers(store: QueryStore, nodeIds: readonly 
   return Object.fromEntries(rows.map(row => [row.id, row]))
 }
 
+export async function dashboardReservations(store: Store, nodeIds: readonly string[], now: number) {
+  if (!nodeIds.length) return {}
+  const server = nodeFilters(store, "server_id", nodeIds)[0]
+  const rows = await store.query("SELECT id,data,revision FROM core_reservations WHERE " + server.sql + " AND expires_at>? ORDER BY id",
+    [...server.values, now]) as { id: string, data: string, revision: number }[]
+  const reservations: Record<string, unknown> = {}
+  for (const row of rows) reservations[row.id] = JSON.parse(await dashboardText(store, "core_reservations", row))
+  return reservations
+}
+
 export async function projectExists(store: QueryStore, project: string) {
   if (project === "default") return true
   return (await store.query("SELECT 1 FROM core_projects WHERE id=?", [project])).length === 1
 }
 
-type TextTable = "core_jobs" | "core_nodes" | "core_sync_jobs" | "core_sync_workers" | "core_node_live"
+type TextTable = "core_jobs" | "core_nodes" | "core_sync_jobs" | "core_sync_workers" | "core_node_live" | "core_reservations"
 type TextRow = { data: string, revision: number } & ({ project_id: string, task_id: string } | { id: string })
 
 /** Follow saved parts only if the row still points to this version after reading them. */

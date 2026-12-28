@@ -1,8 +1,8 @@
-import { allows, verdict } from "../blasto-policy"
+import { allows, decide, verdict } from "../blasto-policy"
 import { syncedSnapshot, type Job } from "../core_service"
 import type { Fleet } from "../fleet"
 import { userKey } from "../tenants"
-import { dashboardLeaseProjects, dashboardLeases, dashboardLive, dashboardNodeIssuers, dashboardNodes, dashboardSyncWorkers,
+import { dashboardLeaseProjects, dashboardLeases, dashboardLive, dashboardNodeIssuers, dashboardNodes, dashboardReservations, dashboardSyncWorkers,
   dashboardText, projectExists, projectJobs, syncedProjectJobs,
   type DashboardNodeRow, type DashboardPage, type DashboardRows, type DashboardSyncWorkerRow } from "./dashboard_rows"
 import type { Store } from "./store"
@@ -29,16 +29,16 @@ async function readRows<Row, Result>(rows: readonly Row[], read: (row: Row) => P
 
 async function twoPages<A, B>(first: Load<A>, second: Load<B>, size: number, limit: number, cursor: string | null) {
   if (!limit) return { first: await all(first, size), second: await all(second, size) }
-  if (cursor !== null && (cursor.length < 2 || cursor.length > 385 || !/^[01]:/.test(cursor))) throw new TypeError()
-  const after = cursor?.slice(2) || undefined
-  const inSecond = cursor?.startsWith("1:")
-  const a = inSecond ? { rows: [] } : await first({ limit, after })
-  if (a.next !== undefined) return { first: a.rows, second: [], next: "0:" + a.next }
-  // Peek one row when the first list exactly fills the page.
-  const remaining = limit - a.rows.length
-  const b = await second({ limit: Math.max(1, remaining), after: inSecond ? after : undefined })
-  return { first: a.rows, second: remaining ? b.rows : [],
-    next: remaining ? b.next === undefined ? undefined : "1:" + b.next : b.rows.length ? "1:" : undefined }
+  const position = verdict<{ second: boolean; after: string | null } | null>("dashboardCursor", { cursor })
+  if (!position) throw new TypeError()
+  const after = position.after ?? undefined
+  const a: DashboardRows<A> = position.second ? { rows: [] } : await first({ limit, after })
+  const tail = verdict<{ next: string | null; size: number; include: boolean }>("dashboardPageTail",
+    { limit, rows: a.rows.length, next: a.next })
+  if (tail.next !== null) return { first: a.rows, second: [], next: tail.next }
+  const b = await second({ limit: tail.size, after: position.second ? after : undefined })
+  return { first: a.rows, second: tail.include ? b.rows : [],
+    next: decide("dashboardNext", { include: tail.include, rows: b.rows.length, next: b.next }) }
 }
 
 function nodeGrant(fleet: Fleet, current: string): readonly string[] | null {
@@ -77,6 +77,7 @@ export async function dashboard(store: Store, fleet: Fleet, url: URL, project: s
     ...await dashboardLive(store, row),
   }] as const))
   const visibleNodes = Object.keys(live)
+  const reservations = await dashboardReservations(store, visibleNodes, Date.now())
   const projectIds = (await dashboardLeaseProjects(store, visibleNodes)).filter(readable)
   const shared = fleet.sharedJobs(current)
   const leaseRows = await dashboardLeases(store, visibleNodes, projectIds, projectIds.filter(shared), current, size)
@@ -85,7 +86,7 @@ export async function dashboard(store: Store, fleet: Fleet, url: URL, project: s
   }))
   if (!isState) {
     const reports = await readRows(workerPage.second, row => dashboardLive(store, row, "sync:"))
-    return appendCursor(fleet.indexedDashboard(url, project, current, readable, settings, live, [], leases, { workers: reports }), url, workerPage.next)
+    return appendCursor(fleet.indexedDashboard(url, project, current, readable, settings, live, reservations, [], leases, { workers: reports }), url, workerPage.next)
   }
   const jobScope = { projectId: project, ownerId: shared(project) ? null : current }
   const jobsPage = await twoPages(page => syncedProjectJobs(store, jobScope, page, true),
@@ -97,5 +98,5 @@ export async function dashboard(store: Store, fleet: Fleet, url: URL, project: s
   const jobs: Job[] = await readRows(jobsPage.second, async row => JSON.parse(await dashboardText(store, "core_jobs", row)))
   const legacy = { ...syncedSnapshot(project === "default" ? "" : project + "/", summaries, synced), preferred_language: language }
   const issuers = settings ? await dashboardNodeIssuers(store, visibleNodes) : undefined
-  return appendCursor(fleet.indexedDashboard(url, project, current, readable, settings, live, jobs, leases, legacy, issuers), url, jobsPage.next)
+  return appendCursor(fleet.indexedDashboard(url, project, current, readable, settings, live, reservations, jobs, leases, legacy, issuers), url, jobsPage.next)
 }

@@ -1767,11 +1767,11 @@ export class Fleet {
 
   /** The database supplies just the dashboard rows the caller may read. */
   indexedDashboard(url: URL, pid: string, current: string, readable: (project: string) => boolean, readSettings: boolean,
-    nodes: Record<string, Data>, jobs: (Data & ReviewJob)[], leases: Data[], legacy: Data, tokens: Data = {}) {
+    nodes: Record<string, Data>, reservations: Data, jobs: (Data & ReviewJob)[], leases: Data[], legacy: Data, tokens: Data = {}) {
     const { s } = this.read()
     const now = Date.now() / 1000, ttl = this.ttl()
     const state = { nodes, config: s.config, user_configs: s.user_configs, config_version: s.config_version,
-      tokens, reservations: s.reservations, paused: s.paused }
+      tokens, reservations, paused: s.paused }
     const config = userConfig(state, current)
     const all = [...jobs, ...leases]
     recoverOfflineWorkers({ nodes }, all, now, ttl, expire, release)

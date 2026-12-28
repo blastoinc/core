@@ -245,6 +245,14 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
     const workers = await database("/api/workers")
     assert.ok(workers.body.workers.some(worker => worker.node_id === "d-new"))
     assert.ok(workers.body.workers.some(worker => worker.worker_id === "demo-sync/sync-1"))
+    const expires = Date.now() + 60_000, reservation = { worker: "d-new", server: "d-old", started: Date.now() / 1000, expires: expires / 1000 }
+    await sql("INSERT INTO core_reservations (id,server_id,worker_id,expires_at,data) VALUES (?,?,?,?,?)",
+      ["dashboard-reservation", reservation.server, reservation.worker, expires, JSON.stringify(reservation)])
+    const syncOnly = await database("/api/workers?limit=1&cursor=1%3A")
+    assert.equal(syncOnly.status, 200, JSON.stringify(syncOnly.body))
+    assert.deepEqual(syncOnly.body.workers.map(worker => worker.worker_id), ["demo-sync/sync-1"])
+    assert.equal((await database("/api/workers?limit=1&cursor=2%3A")).status, 400)
+    await sql("DELETE FROM core_reservations WHERE id=?", ["dashboard-reservation"])
     for (const [path, key, id] of [["/api/state", "jobs", "task_id"], ["/api/workers", "workers", "worker_id"]]) {
       const found = [], complete = (await database(path)).body[key].map(row => row[id])
       let page = path + "?limit=1"
