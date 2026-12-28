@@ -180,7 +180,8 @@ for (const [backend, skip] of backends) test("Core update commits its deployment
   assert.equal((await run("--skip-backup")).code, 0)
   const start = () => database("/api/update", { method: "POST", body: {} })
   const responses = await Promise.all([start(), start()])
-  assert.deepEqual(responses.map(result => result.status).sort(), [200, 409])
+  assert.deepEqual(responses.map(result => result.status).sort(), [200, 409],
+    JSON.stringify({ launches, replies: responses.map(({ status, body }) => ({ status, body })) }))
   assert.equal(launches, 1)
   assert.equal((await database("/api/update/status")).body.state, "running")
 })
