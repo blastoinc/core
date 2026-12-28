@@ -190,7 +190,9 @@ jobs:
           MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core_intake
         run: |
           for backend in d1 mysql; do
-            timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
+            test_database="$MYSQL_TEST_URL"
+            if [[ "$backend" == d1 ]]; then test_database=""; fi
+            MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
               --test-name-pattern "^files and telemetry remain private after moving to ${backend}$" test/direct_service.test.mjs
           done
       - name: Run the Worker on the database, on D1 and MySQL
