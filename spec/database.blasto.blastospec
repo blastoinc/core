@@ -74,7 +74,7 @@
       "file": "cloudflare/src/db/store.ts",
       "adapters": ["cloudflare/src/db/d1.ts", "cloudflare/src/db/mysql.ts"],
       "methods": ["query", "run", "atomic", "transaction (MySQL only)", "close"],
-      "rule": "A request opens one store and closes it when it ends. An atomic write applies every statement or none. D1 sends it as one batch of at most 100 statements, and each statement takes at most 100 parameters. MySQL runs it in one transaction with the text protocol. The database server sets READ COMMITTED, because Hyperdrive resets session settings between transactions. Writes are also correct under REPEATABLE READ."
+      "rule": "A request opens one store and closes it when it ends. An atomic write applies every statement or none. D1 sends it as one batch of at most 100 statements, and each statement takes at most 100 parameters. MySQL runs it in one transaction with the text protocol. The database server sets READ COMMITTED, because Hyperdrive resets session settings between transactions. A MySQL Unit loads read-only statements in order on the same connection without opening a transaction. It still verifies split-value revisions on read and conditionally writes against the revisions it loaded. Writes are also correct under REPEATABLE READ."
     },
     "concurrency": [
       "A row is changed only if its revision is the one that was read, and the write adds one to it.",
