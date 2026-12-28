@@ -92,11 +92,12 @@ async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
   }
   const tick = async (name = "database") => (await mf.getWorker(name)).scheduled({ cron: "* * * * *" })
   const mark = async () => (await sql("SELECT v FROM core_meta WHERE k='moved'")).map(row => JSON.parse(row.v))
-  return { object, database, unknown, late, stale, call, run, sql, tick, mark, raw }
+  const getObject = async key => (await mf.getR2Bucket("STORAGE_BUCKET", "object")).get(key)
+  return { object, database, unknown, late, stale, call, run, sql, tick, mark, raw, getObject }
 }
 
 for (const [backend, skip] of backends) test("files and telemetry remain private after moving to " + backend, { skip }, async t => {
-  const { raw, sql, run, object, database, late } = await pair(t, backend, { ttl: "120" })
+  const { raw, sql, run, object, database, late, getObject } = await pair(t, backend, { ttl: "120" })
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
   const telemetry = "/api/intake/telemetry"
   const error = { message: "Failed for private@example.test", exception_class: "FixtureError", status_code: 500 }
@@ -108,7 +109,26 @@ for (const [backend, skip] of backends) test("files and telemetry remain private
   const moved = await run("--skip-backup")
   assert.equal(moved.code, 0, moved.lines.join("\n"))
   const send = (url, method = "GET", body, extra = {}) => raw("database", url, { method, body, headers: { ...headers, ...extra } })
-  assert.equal((await database("/api/storage/config")).body.config.database, backend === "mysql" ? "hyperdrive_mysql" : "d1")
+  const config = (await database("/api/storage/config")).body.config
+  assert.equal(config.database, backend === "mysql" ? "hyperdrive" : "d1")
+  if (backend === "mysql") assert.equal(config.dialect, "mysql")
+  assert.equal((await database("/api/storage/test", { method: "POST", body: {} })).status, 200)
+  assert.equal((await database("/api/storage/config", { method: "PUT", body: { ...config, prefix: "fixture" } })).status, 200)
+  assert.equal((await database("/api/storage/config", { method: "PUT", body: { ...config, database: "durable_object" } })).status, 409)
+  assert.equal((await database("/api/storage/config", { method: "PUT", body: config })).status, 200)
+  const feature = await database("/v1/intake/features", { method: "POST", body: { description: "Preserve a fixture attachment",
+    attachments: [{ name: "screen.png", content_type: "image/png", base64: "iVBORw0KGgo=" }] } })
+  assert.equal(feature.status, 200, JSON.stringify(feature.body))
+  const attachment = feature.body.item.attachments[0]
+  assert.match(attachment.key, /^intake\//)
+  let image
+  for (let attempt = 0; !image && attempt < 40; attempt++) {
+    image = await getObject(attachment.key)
+    if (!image) await sleep(50)
+  }
+  assert.equal(image?.httpMetadata.contentType, "image/png")
+  assert.deepEqual(new Uint8Array(await image.arrayBuffer()), Uint8Array.from(Buffer.from("iVBORw0KGgo=", "base64")))
+  assert.equal((await late("/api/intake/feature-requests")).body.items[0].id, feature.body.item.id)
   assert.deepEqual(await (await send("/api/files")).json(), { keys: ["folder/example.bin"] })
   assert.deepEqual(new Uint8Array(await (await send(path)).arrayBuffer()), bytes)
   assert.equal((await send(path, "GET", undefined, { "X-Blasto-User-Id": "file-peer" })).status, 404)

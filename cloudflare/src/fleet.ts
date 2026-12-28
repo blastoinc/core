@@ -1,5 +1,5 @@
 import { durableState, type FleetState } from "./fleet_state"
-import { intakePlan, intakeReply, writeUploads, type IntakeBatch } from "./intake-bridge"
+import { intakePlan, intakeReply, intakeUploads, writeUploads, type IntakeBatch, type IntakeUpload } from "./intake-bridge"
 import * as schedules from "./schedules"
 import { hasPermission, Refused, type User } from "./rbac"
 import { Trust, Reject, context, surface, control, prepare } from "./trust"
@@ -49,7 +49,8 @@ import { ensureReview, updateReviews, type ReviewJob } from "./review"
 type Data = Record<string, any>
 export interface IntakeOptions {
   jobs: () => Promise<Data[]>
-  accepted: (batch: IntakeBatch) => Promise<void>
+  accepted?: (batch: IntakeBatch) => Promise<void>
+  uploads?: (uploads: IntakeUpload[]) => Promise<void>
 }
 const DEFER_S = 30 // how long a job waits for a better worker to claim it
 function redirect(location: string, header: string) {
@@ -1256,8 +1257,9 @@ export class Fleet {
         const command = control(endpoint, "POST", body)!
         return { body, meta, command, prepared: await prepare(command) }
       }))
-      const cleanup = await writeUploads(plan, this.env.STORAGE_BUCKET ?? this.env.R2_BUCKET)
-      if (!cleanup) return intakeReply({ status: 503, code: "storage_unavailable" }, lang)
+      const bucket = this.env.STORAGE_BUCKET ?? this.env.R2_BUCKET, uploads = options?.uploads ? intakeUploads(plan) : []
+      const cleanup = options?.uploads ? undefined : await writeUploads(plan, bucket)
+      if (cleanup === null || (uploads.length && !bucket)) return intakeReply({ status: 503, code: "storage_unavailable" }, lang)
       try {
         this.state.atomic(() => {
           if (commands.length) this.state.hold?.("default")
@@ -1273,10 +1275,11 @@ export class Fleet {
           this.write(JSON.stringify(s))
         })
       } catch (error) {
-        await cleanup()
+        await cleanup?.()
         throw error
       }
-      if (options && plan.batch && (plan.status ?? 200) < 400) await options.accepted(plan.batch)
+      if (uploads.length) await options?.uploads?.(uploads)
+      if (plan.batch && (plan.status ?? 200) < 400) await options?.accepted?.(plan.batch)
       return intakeReply(plan, lang)
     }
     // Hold the DO input gate across WebCrypto and R2 awaits. Propagate failures

@@ -3,6 +3,7 @@ import {
     parsed, text, yes, given, isText, isRecord, isNull, isWhole, whole, amount, isNumber, units, listHas, alnum, madeOf,
     lowerNumeric, isAlnum, numeric, trimmed, onlyFields, nonEmpty, isFlag
 } from "./facts.blasto";
+import { intakePath, intakeRoute } from "./intake.blasto";
 
 export function ephemeral(): string { return "git_checkout sdk_cache build_cache browser_runtime scratch_tmp"; }
 export function durable(): string { return "bot_attachment bot_icon conversation_snapshot context_checkpoint build_artifact audit_log workspace_backup"; }
@@ -225,12 +226,16 @@ export function storeRoute(value: string): string {
     if (!isText(m, "/method") || !isText(m, "/path") || !isFlag(m, "/waits")) { return "later"; }
     const method = text(m, "/method");
     const path = text(m, "/path");
-    if (method === "POST" && path === "/api/intake/telemetry") { return "telemetry"; }
+    const intake = intakePath(path);
+    if (method === "POST" && intake === "/api/intake/telemetry") { return "telemetry"; }
+    const action = intakeRoute(method, intake);
+    if (action !== "" && action !== "missing") { return "intake"; }
     if (["GET", "PUT", "POST", "DELETE"].includes(method) && (path === "/api/files" || path.startsWith("/api/files/"))) {
         return "storage-io";
     }
     if (method === "POST" && path === "/api/state/checkpoints") { return "storage-io"; }
     if (method === "GET" && ["/api/storage/policy", "/api/storage/config"].includes(path)) { return "storage-read"; }
+    if ((method === "PUT" && path === "/api/storage/config") || (method === "POST" && path === "/api/storage/test")) { return "storage-io"; }
     const parts: string[] = path.slice(0, 1000).split("/");
     if ((parts[0] ?? "x") !== "" || (parts[1] ?? "") !== "api") { return "later"; }
     const group = parts[2] ?? "";
@@ -283,7 +288,7 @@ export function outboxWait(value: string): string {
 /// How long, in seconds, whoever took a row of the outbox has before another may take it. The
 /// topics Core knows are "email" and "oauth". An unknown topic has no time, so it is never taken.
 export function outboxLease(topic: string): string {
-    return topic === "email" || topic === "oauth" ? "60" : "";
+    return topic === "email" || topic === "oauth" || topic === "intake-upload" ? "60" : "";
 }
 
 /// Whether a finished check of the move lets the database be marked as holding Core's data. Every

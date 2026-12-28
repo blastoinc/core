@@ -6,12 +6,14 @@ import { Hub } from "../connectors"
 import { deliver, resolve } from "../email"
 import type { Fleet } from "../fleet"
 import type { Env } from "../index"
+import { uploadIntakeAttachment } from "./intake_uploads"
 import { withFleet } from "./request"
 import { openStore, type Statement, type Store } from "./store"
 
 export type Effect =
   | { topic: "email", payload: { to: string, kind: Parameters<typeof deliver>[3], message: string } }
   | { topic: "oauth", payload: { origin: string, user: string } }
+  | { topic: "intake-upload", payload: { key: string, contentType: string } }
 
 /**
  * The statement that queues one piece of work, and the ID of its row. While a row with the same
@@ -29,6 +31,7 @@ export function queued(dialect: Store["dialect"], effect: Effect, key: string, n
 
 // Each answers whether the work is done. One that is not done, or throws, is tried again when its lease runs out.
 const work: { [T in Effect["topic"]]: (env: Env, payload: Extract<Effect, { topic: T }>["payload"]) => Promise<boolean> } = {
+  "intake-upload": (env, { key, contentType }) => uploadIntakeAttachment(env, key, contentType),
   // The provider is read from the saved state. The message is sent after that read, outside it.
   async email(env, { to, kind, message }) {
     const config = await withFleet(env, [], fleet => resolve(env, fleet), "outbox:email")

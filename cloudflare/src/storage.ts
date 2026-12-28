@@ -110,7 +110,7 @@ async function s3(env: Partial<Env>, cfg: Config, key: string, method: string, b
 }
 
 async function request(url: URL, method: string, headers: Record<string, string>, body?: string) {
-  const response = await fetch(url, { method, headers, body, redirect: "error" })
+  const response = await fetch(url, { method, headers, body, redirect: "manual" })
   if (method === "HEAD") {
     if (response.status === 404) return false
     if (response.ok) return true
@@ -136,7 +136,7 @@ async function googleToken(account: { client_email: string, private_key: string 
   const algorithm = "RSASSA-PKCS1-v1_5"
   const key = await crypto.subtle.importKey("pkcs8", decode(pem), { name: algorithm, hash: "SHA-256" }, false, ["sign"])
   const assertion = message + "." + url64(await crypto.subtle.sign(algorithm, key, bytes.encode(message)))
-  const response = await fetch(aud, { method: "POST", redirect: "error",
+  const response = await fetch(aud, { method: "POST", redirect: "manual",
     body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion }) })
   const { access_token } = await response.json<{ access_token: string }>()
   if (!response.ok || !access_token) throw Error("GCS authentication failed")
@@ -237,7 +237,7 @@ export class Storage {
     const url = new URL(path, node.endpoint_url.replace(/\/+$/, "") + "/")
     url.search = "exp=" + expires + "&sig=" + await signLink(secret, signedMethod, key, expires)
     const payload = method === "PUT" ? Uint8Array.from(body ?? "", c => c.charCodeAt(0)) : undefined
-    const response = await fetch(url, { method: signedMethod, redirect: "error",
+    const response = await fetch(url, { method: signedMethod, redirect: "manual",
       headers: { Authorization: "Bearer " + secret }, body: payload })
     if (method === "HEAD") return response.ok
     if (method === "LIST") return response.ok ? await response.json() : []
@@ -369,6 +369,10 @@ export class Storage {
     if (this.config.database !== "durable_object")
       for (const table of ["state", "checkpoints", "health"])
         await this.query("CREATE TABLE IF NOT EXISTS foreman_" + table + " (id VARCHAR(128) PRIMARY KEY, data " + column + " NOT NULL)")
+    await this.testObjects()
+  }
+
+  async testObjects() {
     const key = "probe-" + crypto.randomUUID()
     await this.object(key, "PUT", "ok")
     try {

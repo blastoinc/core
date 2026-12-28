@@ -14,7 +14,7 @@ import { mailRoute, notifier, publicMail, recipient, type MailState, type Notify
 import { versioned } from "./assets"
 import { switcher } from "./switcher"
 import { Licensing } from "./licensing"
-import { metadata, failure } from "./contract"
+import { databaseChoice, metadata, failure } from "./contract"
 import { WORKER_STORAGE_RULES } from "./storage_policy"
 import { Storage, checkKey, fileScope, type Config, type LocalObjects } from "./storage"
 import { checkpointKey, latestCheckpoint, saveCheckpoint } from "./state_sync"
@@ -121,7 +121,7 @@ export interface Host {
   /** In place of renewing a user's OAuth tokens at once: a host that does it after its change is saved. */
   renewOAuth?: (origin: string, user: string) => Promise<void> | void
   localObjects?: LocalObjects
-  selectedDatabase?: Config["database"]
+  selectedDatabase?: Pick<Config, "database" | "dialect">
   objectEffect?: ReturnType<typeof requestEffects>["run"]
   checkpointOwner?: (token: string, digest: string, scope: string, lease?: string) => Promise<string | undefined>
   guardCheckpoint?: (token: string, digest: string, scope: string, lease: string, owner: string) => void
@@ -457,16 +457,25 @@ export class CoreService {
       if (get && path === "/api/storage/policy") return Response.json({ ...metadata, policy: WORKER_STORAGE_RULES })
       if (path === "/api/storage/config" || path === "/api/storage/test") {
         const saved = this.host.fleet.get("storage") ?? {}
-        const current = "selectedDatabase" in this.host ? { ...saved, database: this.host.selectedDatabase } : saved
-        const input = get || !Object.keys(body).length ? current : body.config ?? body
+        const selected = "selectedDatabase" in this.host ? this.host.selectedDatabase : undefined
+        const current = selected ? { ...saved, ...selected } : saved
+        const requested = get || !Object.keys(body).length ? current : body.config ?? body
+        if (selected && requested.database && databaseChoice(requested) !== databaseChoice(selected)) return failure(409)
+        const input = selected ? { ...requested, ...selected } : requested
         const access = this.host.fleet.fileAccess()
+        const local = "localObjects" in this.host ? this.host.localObjects : undefined
         const storage = new Storage(this.host.env, this.host.ctx.storage, input, access.nodes, access.secrets,
-          Number(this.host.env.LEASE_TTL) || 120)
+          Number(this.host.env.LEASE_TTL) || 120, local)
+        const probe = async () => {
+          if (!selected) return storage.test()
+          const fingerprint = await hash(JSON.stringify([current, storage.config, access.nodes, access.secrets]))
+          await this.host.objectEffect!("storage-probe", fingerprint, () => storage.testObjects())
+        }
         if (request.method === "PUT" && path === "/api/storage/config") {
-          await storage.test()
+          await probe()
           this.host.fleet.put("storage", storage.config)
           if (storage.config.database !== "durable_object") await this.host.scheduleAlarm(Date.now() + 1000)
-        } else if (post && path === "/api/storage/test") await storage.test()
+        } else if (post && path === "/api/storage/test") await probe()
         else if (!get || path !== "/api/storage/config") return failure(405)
         return Response.json(storage.status())
       }

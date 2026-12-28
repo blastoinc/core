@@ -14,6 +14,8 @@ import { drain, queued, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
 import { requestEffects } from "./request_effects"
 import { admitTelemetry, intakeJobs, processedTelemetry } from "./telemetry"
+import { stageIntakeUpload } from "./intake_uploads"
+import type { IntakeUpload } from "../intake-bridge"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
 import { NotLoaded } from "./unit"
 
@@ -127,7 +129,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       }
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
-        selectedDatabase: store.dialect === "mysql" ? "hyperdrive_mysql" : "d1",
+        selectedDatabase: store.dialect === "mysql" ? { database: "hyperdrive", dialect: "mysql" } : { database: "d1" },
         propagateStorageErrors: true,
         ...(kind === "storage-io" ? {
           localObjects: openLocalObjects(() => openStore(env)), objectEffect: effects!.run,
@@ -142,11 +144,19 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
             unit.beside(telemetry.permit.statements)
             return 0
           },
+        } : {}),
+        ...(kind === "telemetry" || kind === "intake" ? {
           telemetryIntake: (current: string) => ({
             jobs: () => intakeJobs(store, current),
-            accepted: async (batch: Parameters<typeof processedTelemetry>[2]) => {
+            ...(kind === "telemetry" ? { accepted: async (batch: Parameters<typeof processedTelemetry>[2]) => {
               if (!telemetry.permit?.allowed || telemetry.permit.owner !== current) throw new Conflict("revision")
               unit.beside(await processedTelemetry(store, telemetry.permit, batch, ticket))
+            } } : {}),
+            uploads: async (uploads: IntakeUpload[]) => {
+              for (const upload of uploads) {
+                unit.beside(await stageIntakeUpload(upload))
+                afterwards({ topic: "intake-upload", payload: { key: upload.info.key, contentType: upload.info.type } }, "intake-upload:" + upload.info.key)
+              }
             },
           }),
         } : {}),
