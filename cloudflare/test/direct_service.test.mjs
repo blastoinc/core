@@ -94,6 +94,18 @@ async function fixtureSql(t, backend, mf, name) {
   return async (text, params = []) => (await db.prepare(text).bind(...params).all()).results
 }
 
+async function withinFixtureDeadline(work, milliseconds, message) {
+  const timer = new AbortController(), request = new AbortController()
+  const deadline = sleep(milliseconds, null, { signal: timer.signal }).then(() => {
+    const error = new Error(message)
+    error.name = "FixtureTimeout"
+    request.abort(error)
+    throw error
+  })
+  try { return await Promise.race([Promise.resolve().then(() => work(request.signal)), deadline]) }
+  finally { timer.abort() }
+}
+
 async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings, outbound, httpDispatch = false } = {}) {
   const trace = backend === "d1" && httpDispatch && process.env.CI === "true"
   const traces = new Map()
@@ -121,7 +133,7 @@ async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings,
     CORE_MIGRATION_SECRET: secret, LEASE_TTL: ttl, ...(mail ? { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
       CLOUDFLARE_EMAIL_API_TOKEN: "mail-token", EMAIL_FROM: "core@example.test" } : {}) }
   // Dispatch through HTTP without changing the origin shared by the Workers.
-  const router = { name: "fixture-router", routes: ["http-fixture.test/*"], modules: true,
+  const router = { name: "fixture-router", modules: true,
     serviceBindings: { object: "object", database: "database", late: "late" }, script: `
       export default { async fetch(request, env) {
         const url = new URL(request.url), end = url.pathname.indexOf("/", 1)
@@ -149,32 +161,44 @@ async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings,
       durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
   ] })
   t.after(() => mf.dispose())
-  const sql = await fixtureSql(t, backend, mf, "object")
+  const fixtureQuery = await fixtureSql(t, backend, mf, "object")
+  const sql = httpDispatch ? (statement, params) =>
+    withinFixtureDeadline(() => fixtureQuery(statement, params), 30_000, "Fixture database query timed out") : fixtureQuery
   const request = async name => {
-    if (httpDispatch && ["object", "database", "late"].includes(name))
-      return (path, init) => mf.dispatchFetch("https://http-fixture.test/" + name + path, init)
+    if (httpDispatch && ["object", "database", "late"].includes(name)) {
+      const endpoint = await mf.ready
+      return (path, init) => fetch(new URL("/" + name + path, endpoint), { redirect: "manual", ...init })
+    }
     const worker = await mf.getWorker(name)
     return (path, init) => worker.fetch(origin + path, init)
   }
   const sender = async name => {
     const send = await request(name)
     return async (path, { method = "GET", body, token = "admin-token", headers = {} } = {}) => {
-      const signal = httpDispatch ? AbortSignal.timeout(30_000) : undefined
       const id = trace ? ++traceId : undefined
       if (id) traces.set(id, [])
-      // Use an independent loopback connection for each routed request.
-      const response = await send(path, { method, body: body && JSON.stringify(body), signal,
-        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json",
-          ...(httpDispatch && { Connection: "close" }), ...(id && { "X-Core-Fixture-Trace": String(id) }), ...headers } }).catch(async error => {
-        if (signal?.aborted) {
-          const stages = id ? traces.get(id)?.join(" -> ") || "none" : "unavailable"
-          const store = id ? await Promise.race([sql("SELECT 1 AS ready").then(() => "ready", () => "failed"),
-            sleep(2000, "timed out", { ref: false })]) : "unavailable"
-          throw new Error(`${method} ${path.split("?")[0]} timed out (${stages}, database ${store})`, { cause: error })
+      const answer = async signal => {
+        const response = await send(path, { method, body: body && JSON.stringify(body), signal,
+          headers: { Authorization: "Bearer " + token, "Content-Type": "application/json",
+            ...(id && { "X-Core-Fixture-Trace": String(id) }), ...headers } })
+        const data = await response.json().catch(() => null)
+        return { status: response.status, retry: response.headers.get("Retry-After"), body: data }
+      }
+      if (!httpDispatch) return answer()
+      const label = method + " " + path.split("?")[0]
+      try {
+        return await withinFixtureDeadline(answer, 30_000, label + " timed out")
+      } catch (error) {
+        if (error?.name === "FixtureTimeout" && id) {
+          const stages = traces.get(id)?.join(" -> ") || "none"
+          const store = await withinFixtureDeadline(() => fixtureQuery("SELECT 1 AS ready"), 2000, "Database probe timed out")
+            .then(() => "ready", failure => failure.name === "FixtureTimeout" ? "timed out" : "failed")
+          throw new Error(`${label} timed out (${stages}, database ${store})`, { cause: error })
         }
         throw error
-      }).finally(() => { if (id) traces.delete(id) })
-      return { status: response.status, retry: response.headers.get("Retry-After"), body: await response.json().catch(() => null) }
+      } finally {
+        if (id) traces.delete(id)
+      }
     }
   }
   const object = await sender("object"), database = await sender("database"), unknown = await sender("unknown")
