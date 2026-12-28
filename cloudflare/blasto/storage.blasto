@@ -284,6 +284,16 @@ export function storeConnectorSettings(method: string, parts: string[]): boolean
         alnum(parts[5] ?? "", "_.-") && ["GET", "PUT", "DELETE"].includes(method);
 }
 
+/// Account edits invalidate the signed-in user's cached GitHub access.
+export function storeGitHubCacheChange(value: string): boolean {
+    const m = parsed(value);
+    const method = text(m, "/method");
+    const parts: string[] = text(m, "/path").split("/");
+    if (!storeConnectorSettings(method, parts) || method === "GET") { return false; }
+    const group = parts[2] ?? "";
+    return group === "connections" || (group === "connectors" && (parts[3] ?? "") === "accounts");
+}
+
 /// What happens to a row of the outbox: work that follows a change and reaches outside Core, such
 /// as an email. `/status` is the row's status, `/attempts` how often it was tried, `/due` whether
 /// its time has come and `/leased` whether someone who took it may still be at work. A row that

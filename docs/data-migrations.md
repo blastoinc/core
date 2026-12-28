@@ -94,6 +94,8 @@ Set the Worker variable `BLASTO_SERVE_FROM` to `database` to answer from the dat
 
 Do not set it in production yet. Only these routes have moved: issuing a worker token, registering a worker, a worker's heartbeat, a worker claiming a job, reading its secrets and completing it, submitting tasks and reading one job. Every other route, including the dashboard and sign-in, answers `503` in this mode. So a worker can run a job that needs saved accounts, but nobody can sign in to look at it yet. The steps of the move keep working in both modes.
 
+Local connector catalogs, accounts, GitHub status, version-control bindings and AI settings use the database in this mode. GitHub repository lists are fresh for five minutes per user and selected connection. When a list expires, Core serves it while one refresh runs under a 60-second lease. Creating a repository or editing saved connections invalidates the affected cache.
+
 Email and the renewal of OAuth tokens no longer happen inside the request. Core writes them to the `core_outbox` table together with the change they follow, and does them right after. If one fails, the cron trigger tries it again a minute later, up to five times. After that the row stays in the table with the status `dead`, for you to look at. An email can arrive twice if Core stops right after sending it.
 
 The Worker now has a cron trigger that runs every minute. While the Durable Object serves, it does nothing. When the database serves, it gives back the jobs of workers that stopped reporting, removes the live text of jobs nobody runs any more and does the outbox work that waits. The trigger is a change to the Worker configuration, so the next release needs a configuration review.

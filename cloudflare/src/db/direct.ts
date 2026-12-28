@@ -1,6 +1,6 @@
 // Core's request handler on the database: one request, its own state, one write at the end.
 import { Access } from "../access"
-import { decide } from "../blasto-policy"
+import { allows, decide } from "../blasto-policy"
 import { hash } from "../auth"
 import { Hub } from "../connectors"
 import { CoreService, type Host } from "../core_service"
@@ -8,7 +8,7 @@ import { notifier } from "../email"
 import type { Fleet } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
-import { githubRepoCacheKey, readGitHubRepoCache } from "./github_cache"
+import { githubRepoCacheKey, githubRepoOwnerInvalidation, readGitHubRepoCache } from "./github_cache"
 import { loadGitHubRepos, refreshGitHubRepos, repositoryCreated } from "./github_repos"
 import { drain, queued, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
@@ -185,9 +185,12 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
             afterwards({ topic: "oauth", payload: { origin, user } }, "oauth:" + user)
         },
       }, later, "host")
-      const answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }))
+      const reader = { user: "" }
+      const answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }), reader)
       // The handler turned the refusal into an answer. What it changed before that is not kept.
       if (refusal.error) throw refusal.error
+      if (answer.ok && reader.user && connectorSettings && allows("storeGitHubCacheChange", { method: request.method, path }))
+        unit.beside(githubRepoOwnerInvalidation(reader.user))
       changed = projects
       queue = waiting
       last = fleet

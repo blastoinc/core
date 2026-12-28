@@ -166,3 +166,12 @@ export function githubRepoCacheInvalidation(dialect: Store["dialect"], scope: Gi
 export async function invalidateGitHubRepoCache(store: Store, scope: GitHubCacheScope) {
   await store.atomic(githubRepoCacheInvalidation(store.dialect, scope))
 }
+
+/** A saved connection can change which GitHub account is selected anywhere for this user. */
+export function githubRepoOwnerInvalidation(userId: string): Statement[] {
+  return [
+    { sql: "UPDATE core_github_cache SET fetched_at=NULL,generation=generation+1,lease_owner=NULL,lease_until=NULL,last_error=NULL " +
+      "WHERE owner_user_id=?", params: [userId] },
+    { sql: "DELETE FROM core_github_repos WHERE owner_user_id=?", params: [userId] },
+  ]
+}

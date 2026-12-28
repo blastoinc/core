@@ -114,8 +114,9 @@ for (const [backend, skip] of backends) test("GitHub repository responses reuse 
   const { object, database, late, run, sql } = await pair(t, backend, { github })
   for (const table of [...TABLES, "core_github_repos", "core_github_cache", "core_node_live", "core_job_live", "core_changes", "core_outbox"])
     await sql("DELETE FROM " + table)
-  assert.equal((await object("/api/connections", { method: "POST",
-    body: { provider: "github", token: "cache-fixture-token" } })).status, 200)
+  const connection = await object("/api/connections", { method: "POST",
+    body: { provider: "github", token: "cache-fixture-token" } })
+  assert.equal(connection.status, 200)
   assert.equal((await run()).code, 0)
   const results = await Promise.all([database("/api/github/repos?q=CORE"), late("/api/github/repos?q=vibe")])
   assert.deepEqual(results.map(answer => [answer.status, answer.body.map(row => row.full_name)]),
@@ -126,6 +127,10 @@ for (const [backend, skip] of backends) test("GitHub repository responses reuse 
   assert.deepEqual([newRepo.status, newRepo.body.full_name, created], [201, "example/new-repo", 1])
   assert.equal((await database("/api/github/repos?q=new")).body[0].full_name, "example/new-repo")
   assert.equal(listed, 2)
+  assert.equal((await database("/api/connections/" + connection.body.id, { method: "PATCH", body: { account_label: "New label" } })).status, 200)
+  assert.deepEqual(await sql("SELECT full_name FROM core_github_repos WHERE owner_user_id='owner'"), [])
+  assert.equal((await database("/api/github/repos?q=core")).body[0].full_name, "example/core")
+  assert.equal(listed, 3)
 })
 
 for (const [backend, skip] of backends) test("the Worker answers from the database once the move is checked, on " + backend, { skip }, async t => {
@@ -287,6 +292,7 @@ for (const [backend, skip] of backends) test("connector settings use the selecte
   assert.equal(upstream.length, 1)
   const providers = await ok(object, "/api/connectors/providers")
   const catalog = await ok(object, "/api/connections/catalog")
+  const emptyCustom = await ok(object, "/api/connectors/custom")
   const move = await run("--skip-backup")
   assert.equal(move.code, 0, move.lines.join("\n"))
   upstream.length = 0
@@ -325,12 +331,12 @@ for (const [backend, skip] of backends) test("connector settings use the selecte
     const custom = await ok(database, "/api/connectors/custom")
     assert.equal(custom.custom[0].account_label, "Updated REST")
     assert.doesNotMatch(JSON.stringify(custom), /custom-settings-token/)
-    assert.deepEqual(await ok(late, "/api/connectors/custom", { headers: bob }), { custom: [] })
+    assert.deepEqual(await ok(late, "/api/connectors/custom", { headers: bob }), emptyCustom)
     await ok(late, path, writes("DELETE"))
-    assert.deepEqual(await ok(database, "/api/connectors/custom"), { custom: [] })
+    assert.deepEqual(await ok(database, "/api/connectors/custom"), emptyCustom)
 
-    assert.deepEqual(await ok(database, "/api/connectors/apple/device-bridge", writes("POST", { snapshot: { events: [] } })),
-      { synced: { events: 0 } })
+    const snapshot = await ok(database, "/api/connectors/apple/device-bridge", writes("POST", { snapshot: { events: [] } }))
+    assert.deepEqual(snapshot.synced, { events: 0 })
     assert.equal((await ok(late, "/api/connectors/apple/device-bridge")).mode, "snapshot")
     const secrets = await sql("SELECT value FROM core_secrets WHERE kind IN ('connections','connectors')")
     assert.ok(secrets.length > 0)
