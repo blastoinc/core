@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, storeCheckpoint, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, taskIdWidth, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
+import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, storeCheckpoint, reverseAuxiliary, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, taskIdWidth, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -836,6 +836,15 @@ test(storeValues("d1") === "100");
 test(storeValues("mysql") === "100");
 test(storeValues("postgres") === "0");
 test(storeValues("") === "0");
+test(reverseAuxiliary("{\"\":\"o2\",\"/table\":\"s14:core_telemetry\",\"/status\":\"s9:processed\"}") === true);
+test(reverseAuxiliary("{\"\":\"o2\",\"/table\":\"s14:core_telemetry\",\"/status\":\"s7:pending\"}") === false);
+test(reverseAuxiliary("{\"\":\"o2\",\"/table\":\"s11:core_outbox\",\"/status\":\"s6:leased\"}") === false);
+test(reverseAuxiliary("{\"\":\"o2\",\"/table\":\"s11:core_outbox\",\"/status\":\"s4:dead\"}") === true);
+test(reverseAuxiliary("{\"\":\"o2\",\"/table\":\"s15:core_containers\",\"/status\":\"s7:running\"}") === true);
+test(reverseAuxiliary("{\"\":\"o2\",\"/table\":\"s15:core_containers\",\"/status\":\"s8:stopping\"}") === false);
+test(reverseAuxiliary("{\"\":\"o2\",\"/table\":\"s16:core_rate_limits\",\"/status\":\"s0:\"}") === true);
+test(reverseAuxiliary("{\"\":\"o2\",\"/table\":\"s18:core_remote_frames\",\"/status\":\"s0:\"}") === true);
+test(reverseAuxiliary("{\"\":\"o2\",\"/table\":\"s7:unknown\",\"/status\":\"s0:\"}") === false);
 test(storeCheckpoint("{\"\":\"o5\",\"/kind\":\"s3:row\",\"/id\":\"s1:c\",\"/recordId\":\"s1:c\",\"/scope\":\"s4:work\",\"/savedAt\":\"i1\"}") === true);
 test(storeCheckpoint("{\"\":\"o5\",\"/kind\":\"s3:row\",\"/id\":\"s1:c\",\"/recordId\":\"s1:x\",\"/scope\":\"s4:work\",\"/savedAt\":\"i1\"}") === false);
 test(storeCheckpoint("{\"\":\"o2\",\"/kind\":\"s7:pointer\",\"/scope\":\"s4:work\"}") === true);
@@ -2569,6 +2578,7 @@ function main(op: string, value: string): void {
     if (op === "storeBatch") { console.log(storeBatch(value)); }
     if (op === "storeValues") { console.log(storeValues(value)); }
     if (op === "storeCheckpoint") { console.log(storeCheckpoint(value)); }
+    if (op === "reverseAuxiliary") { console.log(reverseAuxiliary(value)); }
     if (op === "storeWiden") { console.log(storeWiden(value)); }
     if (op === "storeOutside") { console.log(storeOutside(value)); }
     if (op === "storeServes") { console.log(storeServes(value)); }

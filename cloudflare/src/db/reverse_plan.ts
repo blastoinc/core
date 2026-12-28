@@ -1,13 +1,13 @@
 import { decide } from "../blasto-policy"
 import { chunks } from "../fleet_state"
 import { limits, sha256 } from "./legacy"
-import { readFrozenLegacySnapshot, type ReverseFreeze, type ReverseSnapshot } from "./reverse"
+import { readFrozenLegacySnapshot, reverseAuxiliaryTables, type ReverseFreeze, type ReverseSnapshot } from "./reverse"
 import { StorageUnavailable, type Store } from "./store"
 import type { Tools } from "./unit"
 
 export type ImportRow = Record<string, unknown>
 const legacyTables = ["fleet", "credentials", "workers", "jobs", "events", "pending", "cutover_live", "kv"] as const
-const sidecarTables = ["foreman_checkpoints", "core_checkpoints", "core_object_chunks"] as const
+const sidecarTables = ["foreman_checkpoints", "core_checkpoints", "core_object_chunks", ...reverseAuxiliaryTables] as const
 export type ReverseDestination = { kind: "legacy"; table: typeof legacyTables[number] } | { kind: "sidecar"; table: typeof sidecarTables[number] }
 type Target = ReverseDestination
 type Span = Target & { from: number; count: number }
@@ -45,7 +45,8 @@ function* collections({ source, sidecar }: ReverseSnapshot): Generator<[Target, 
   for (const table of legacyTables) yield [{ kind: "legacy", table }, legacy[table]]
   yield [{ kind: "sidecar", table: "foreman_checkpoints" }, sidecar.legacyCheckpoints]
   yield [{ kind: "sidecar", table: "core_checkpoints" }, sidecar.unownedCheckpoints]
-  yield [{ kind: "sidecar", table: "core_object_chunks" }, sidecar.unownedCheckpointParts]
+  yield [{ kind: "sidecar", table: "core_object_chunks" }, [...sidecar.unownedCheckpointParts, ...sidecar.auxiliaryParts]]
+  for (const table of reverseAuxiliaryTables) yield [{ kind: "sidecar", table }, sidecar.auxiliary.get(table) ?? []]
 }
 
 function* plaintext(snapshot: ReverseSnapshot) {

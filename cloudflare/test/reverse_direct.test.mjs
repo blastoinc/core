@@ -7,7 +7,8 @@ import { source, TABLES } from "./fixtures/legacy_source.mjs"
 for (const [backend, skip] of backends) test("verified frozen reverse projection round-trips legacy state on " + backend, { skip }, async t => {
   const { ok, call } = await start(t, backend)
   const run = (text, params = []) => ok("run", [text, params])
-  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_job_archive"])
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_job_archive", "core_outbox", "core_telemetry",
+    "core_rate_limits", "core_remote_frames", "core_containers"])
     await run("DELETE FROM " + table)
   await run("DROP TABLE IF EXISTS foreman_checkpoints")
   const saved = source(), payload = "x".repeat(550_000)
@@ -97,11 +98,27 @@ for (const [backend, skip] of backends) test("verified frozen reverse projection
   await run("INSERT INTO foreman_checkpoints (id,data) VALUES (?,?)", [legacy.id, legacy.data])
   await refusal({ freeze }, "has legacy checkpoint history without a restore mapping")
 
+  const frameId = "fixture-frame", frameHash = createHash("sha256").update("remote-frame:" + frameId).digest("hex")
+  await run("INSERT INTO core_object_chunks (object_hash,part,data) VALUES (?,0,?)", [frameHash, '{"image":"fixture"}'])
+  await run("INSERT INTO core_remote_frames (session_id,seq,updated_at,data) VALUES (?,4,1,'chunks:1')", [frameId])
+  await run("INSERT INTO core_rate_limits (bucket,window_start,count) VALUES ('fixture-limit',1,3)")
+  await run("INSERT INTO core_telemetry (id,owner_user_id,received_at,status,payload) VALUES ('completed-telemetry','owner',1,'processed','{}')")
+  await run("INSERT INTO core_containers (node_id,status,updated_at) VALUES ('fixture-container','running',1)")
+  await run("INSERT INTO core_outbox (id,topic,dedupe_key,status,due_at,payload) VALUES ('unfinished-effect','email','fixture-effect','pending',1,'{}')")
+  const unfinished = await call("reversePlan", { freeze })
+  assert.deepEqual([unfinished.status, unfinished.error], [503, "storage_unavailable"])
+  await run("UPDATE core_outbox SET status='dead' WHERE id='unfinished-effect'")
+
   const plan = await ok("reversePlan", { freeze })
   assert.deepEqual(plan.sidecar.foreman_checkpoints, [legacy])
   assert.deepEqual(plan.sidecar.core_checkpoints.map(({ id, owner_user_id, data }) => ({ id, owner_user_id, data })),
     [{ id: "history-only", owner_user_id: "", data: unowned }])
-  assert.deepEqual(plan.sidecar.core_object_chunks.map(row => row.data), rawParts)
+  assert.deepEqual(plan.sidecar.core_object_chunks.map(row => row.data), [...rawParts, '{"image":"fixture"}'])
+  assert.deepEqual(plan.sidecar.core_remote_frames.map(row => row.session_id), [frameId])
+  assert.deepEqual(plan.sidecar.core_rate_limits.map(row => row.count), [3])
+  assert.deepEqual(plan.sidecar.core_telemetry.map(row => row.id), ["completed-telemetry"])
+  assert.deepEqual(plan.sidecar.core_containers.map(row => row.node_id), ["fixture-container"])
+  assert.deepEqual(plan.sidecar.core_outbox.map(row => row.status), ["dead"])
   assert.deepEqual([plan.stable, plan.newSalt, plan.wrongTarget, plan.wrongSecret, plan.outOfOrder, plan.tampered, plan.wrongReceipt],
     [true, true, true, true, true, true, true])
   assert.equal(plan.replay, "duplicate")
@@ -110,5 +127,5 @@ for (const [backend, skip] of backends) test("verified frozen reverse projection
 
   await run("DELETE FROM foreman_checkpoints WHERE id='checkpoint-history'")
   await run("DELETE FROM core_checkpoints WHERE id='history-only'")
-  await run("DELETE FROM core_object_chunks WHERE object_hash=?", [objectHash])
+  await run("DELETE FROM core_object_chunks WHERE object_hash IN (?,?)", [objectHash, frameHash])
 })

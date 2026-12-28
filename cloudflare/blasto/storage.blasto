@@ -184,6 +184,17 @@ export function storeCheckpoint(value: string): boolean {
         nonEmpty(m, "/scope") && isNumber(m, "/savedAt");
 }
 
+/// Keep completed direct-only records in the encrypted rollback plan. Unfinished effects block restoration.
+export function reverseAuxiliary(value: string): boolean {
+    const m = parsed(value);
+    const table = text(m, "/table");
+    const status = text(m, "/status");
+    if (table === "core_telemetry") { return status === "processed"; }
+    if (table === "core_containers") { return ["running", "stopped", "failed"].includes(status); }
+    if (table === "core_outbox") { return status === "dead"; }
+    return table === "core_rate_limits" || table === "core_remote_frames";
+}
+
 /// The most statements Core puts in one batch of reads, on either database. It is the number
 /// storeAdmit holds a D1 batch to, so a read sized by this rule is never refused there. Answers
 /// "0" for a database Core does not know, and nothing is read.

@@ -1,4 +1,4 @@
-import { holds } from "../blasto-policy"
+import { allows, holds } from "../blasto-policy"
 import { CHUNKS, KEYS, legacyRows, limits, LISTS, sha256, type Legacy, type Row } from "./legacy"
 import { MOVED } from "./serve"
 import { marks, StorageUnavailable, type SqlValue, type Store } from "./store"
@@ -10,8 +10,15 @@ export type ReverseFreeze = { id: string; object_id: string; frozen_at: number }
 type Data = Record<string, any>
 type TableCheck = { table: string; count: number; sha256: string }
 type StoredRow = Record<string, SqlValue>
+const auxiliaryKeys = {
+  core_telemetry: ["id"], core_rate_limits: ["bucket", "window_start"], core_remote_frames: ["session_id"],
+  core_containers: ["node_id"], core_outbox: ["id"],
+} as const
+export type ReverseAuxiliaryTable = keyof typeof auxiliaryKeys
+export const reverseAuxiliaryTables = Object.keys(auxiliaryKeys) as ReverseAuxiliaryTable[]
 export type ReverseSidecar = {
   legacyCheckpoints: StoredRow[]; unownedCheckpoints: StoredRow[]; unownedCheckpointParts: StoredRow[]
+  auxiliary: Map<ReverseAuxiliaryTable, StoredRow[]>; auxiliaryParts: StoredRow[]
 }
 export type ReverseSnapshot = { source: Legacy; checks: TableCheck[]; sidecar: ReverseSidecar; forwardFrozenAt: number }
 
@@ -25,9 +32,6 @@ const fixedCredentials = ["owner", "users", "idp_sessions", "idp_clients", "idp_
 
 // Cache data and internal concurrency counters have no meaning in the Durable Object.
 const scratch = new Set(["core_github_repos", "core_github_cache", "core_changes", "core_locks"])
-// The initial mapper cannot restore these. Test for presence without reading large collections.
-const unsupported = new Set(["core_telemetry", "core_rate_limits", "core_remote_frames",
-  "core_containers", "core_outbox", "core_tx_guard"])
 const moveKeys = new Set([MOVED, REVERSE_FREEZE])
 
 class ReverseSnapshotRefusal extends StorageUnavailable {}
@@ -66,16 +70,19 @@ async function inspectSchema(store: Store, preserveHistory: boolean) {
       "AND (lower(LEFT(TABLE_NAME,5))='core_' OR lower(TABLE_NAME)='foreman_checkpoints')")
   const tables = new Set(rows.map(row => row.name))
   const legacyHistory = tables.delete("foreman_checkpoints")
+  const auxiliary: ReverseAuxiliaryTable[] = []
   if (!tables.delete("core_job_archive")) throw refuse("is missing a mapped table")
   for (const table of Object.keys(KEYS)) if (!tables.has(table)) throw refuse("is missing a mapped table")
   for (const table of tables) {
     if (Object.hasOwn(KEYS, table) || scratch.has(table)) continue
-    if (!unsupported.has(table)) throw refuse("uses an unknown table")
+    if (Object.hasOwn(auxiliaryKeys, table)) {
+      if (preserveHistory) { auxiliary.push(table as ReverseAuxiliaryTable); continue }
+    } else if (table !== "core_tx_guard") throw refuse("uses an unknown table")
     if ((await store.query("SELECT 1 FROM " + table + " LIMIT 1")).length) throw refuse("has records in " + table)
   }
   if (legacyHistory && !preserveHistory && (await store.query("SELECT 1 FROM foreman_checkpoints LIMIT 1")).length)
     throw refuse("has legacy checkpoint history without a restore mapping")
-  return { archive: (await store.query("SELECT 1 FROM core_job_archive LIMIT 1")).length > 0, legacyHistory }
+  return { archive: (await store.query("SELECT 1 FROM core_job_archive LIMIT 1")).length > 0, legacyHistory, auxiliary }
 }
 
 /** Read one page by a table's stable ordering. Only internal calls supply table and column names. */
@@ -145,7 +152,7 @@ async function* jobsInOrder(store: Store, archive: boolean) {
   }
 }
 
-async function splitParts(store: Store, encoded: string, kind: "archive" | "checkpoint") {
+async function splitParts(store: Store, encoded: string, kind: "archive" | "checkpoint" | ReverseAuxiliaryTable) {
   const [, hash, count] = encoded.split(":")
   const total = number(count)
   if (!/^[a-f0-9]{64}$/.test(hash) || total < 1 || encoded !== CHUNKS + hash + ":" + total)
@@ -227,7 +234,8 @@ async function legacyExtras(store: Store, source: Legacy, frozenAt: number) {
 }
 
 async function checkpointSidecar(store: Store, preserveHistory: boolean, legacyHistory: boolean): Promise<ReverseSidecar> {
-  const sidecar: ReverseSidecar = { legacyCheckpoints: [], unownedCheckpoints: [], unownedCheckpointParts: [] }
+  const sidecar: ReverseSidecar = { legacyCheckpoints: [], unownedCheckpoints: [], unownedCheckpointParts: [],
+    auxiliary: new Map(), auxiliaryParts: [] }
   if (!preserveHistory) return sidecar
   if (legacyHistory) for await (const row of ordered(store, "foreman_checkpoints", ["id"])) {
     if (!text(row.id) || typeof row.data !== "string") throw refuse("contains an unreadable legacy checkpoint")
@@ -246,6 +254,23 @@ async function checkpointSidecar(store: Store, preserveHistory: boolean, legacyH
     }
   }
   return sidecar
+}
+
+async function addAuxiliarySidecars(store: Store, sidecar: ReverseSidecar, tables: ReverseAuxiliaryTable[]) {
+  for (const table of tables) {
+    const saved: StoredRow[] = []
+    for await (const row of ordered(store, table, [...auxiliaryKeys[table]])) {
+      if (!allows("reverseAuxiliary", { table, status: row.status })) throw refuse("has unfinished work in " + table)
+      saved.push(row)
+      const value = table === "core_telemetry" ? row.payload : table === "core_remote_frames" ? row.data : undefined
+      if (typeof value !== "string" || !value.startsWith(CHUNKS)) continue
+      const pointer = table === "core_remote_frames"
+        ? CHUNKS + await sha256("remote-frame:" + row.session_id) + ":" + value.slice(CHUNKS.length)
+        : value
+      sidecar.auxiliaryParts.push(...await splitParts(store, pointer, table))
+    }
+    sidecar.auxiliary.set(table, saved)
+  }
 }
 
 // The Durable Object uses the order and content of these rows. The database also stores its own
@@ -277,8 +302,9 @@ async function compareProjection(store: Store, projection: Row[], tools: Tools, 
     const groupKeys = table === "core_jobs" ? ["project_id"] : table === "core_worker_commands" ? [] : lists?.group ?? keys
     const key = (row: Data) => JSON.stringify(groupKeys.map(name => String(row[name])))
     const preserved = table === "core_checkpoints" ? sidecar.unownedCheckpoints
-      : table === "core_object_chunks" ? sidecar.unownedCheckpointParts : []
+      : table === "core_object_chunks" ? [...sidecar.unownedCheckpointParts, ...sidecar.auxiliaryParts] : []
     const preservedByKey = new Map(preserved.map(row => [key(row), rowEvidence(row)]))
+    if (preservedByKey.size !== preserved.length) throw refuse("has a duplicate sidecar row in " + table)
     const order = table === "core_worker_commands" ? ["seq"]
       : lists ? [...lists.group, lists.order] : keys
     const expectedGroups = new Map<string, { seen: number; rows: Row[] }>()
@@ -335,11 +361,12 @@ export async function readFrozenLegacySnapshot(store: Store, freeze: ReverseFree
     preserveHistory = false): Promise<ReverseSnapshot> {
   try {
     const before = await checkFrozen(store, freeze)
-    const { archive, legacyHistory } = await inspectSchema(store, preserveHistory)
+    const { archive, legacyHistory, auxiliary } = await inspectSchema(store, preserveHistory)
     const source: Legacy = { tenant: tools.tenant, object_id: freeze.object_id, ...await credentialsAndFleet(store, tools) }
     if (archive) await mergeArchives(store, source.doc)
     Object.assign(source, await legacyExtras(store, source, freeze.frozen_at))
     const sidecar = await checkpointSidecar(store, preserveHistory, legacyHistory)
+    await addAuxiliarySidecars(store, sidecar, auxiliary)
     const { rows } = await legacyRows(source, value => tools.seal(value))
     const checks = await compareProjection(store, rows, tools, archive, sidecar)
     if (preserveHistory && legacyHistory) await verifyLegacyHistory(store, sidecar.legacyCheckpoints)

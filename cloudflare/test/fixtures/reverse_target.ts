@@ -25,7 +25,7 @@ export class ReverseTargetFixture extends DurableObject<Env> {
         }, credentials: { owner: { token: "private-fixture-text" } }, pending: commands, kv: { token: "private-fixture-text" } },
         sidecar: { legacyCheckpoints: [{ id: "record", data: "verbatim old text" }],
           unownedCheckpoints: [{ id: "old", owner_user_id: "", scope_id: "", created_at: 0, object_key: null, data: "record" }],
-          unownedCheckpointParts: [] },
+          unownedCheckpointParts: [], auxiliary: new Map(), auxiliaryParts: [] },
       } satisfies ReverseSnapshot, expected, secret)
       const pages = []
       for await (const packet of plan.pages) pages.push(pack(packet))

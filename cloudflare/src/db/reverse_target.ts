@@ -16,6 +16,7 @@ const object = (value: unknown) => value !== null && typeof value === "object" &
 
 type Shape = { keys: string[]; fields: Record<string, (value: unknown) => boolean> }
 const nullableText = (value: unknown) => value === null || text(value)
+const nullableInteger = (value: unknown) => value === null || integer(value)
 const shape: Record<ReverseDestination["table"], Shape> = {
   fleet: { keys: ["part"], fields: { part: integer, data: text } },
   credentials: { keys: ["id"], fields: { id: text, data: text } },
@@ -29,6 +30,14 @@ const shape: Record<ReverseDestination["table"], Shape> = {
   core_checkpoints: { keys: ["id"], fields: { id: text, owner_user_id: value => value === "", scope_id: text,
     created_at: integer, object_key: nullableText, data: text } },
   core_object_chunks: { keys: ["object_hash", "part"], fields: { object_hash: text, part: integer, data: text } },
+  core_telemetry: { keys: ["id"], fields: { id: text, owner_user_id: text, received_at: integer, status: text,
+    lease_owner: nullableText, lease_until: nullableInteger, payload: text } },
+  core_rate_limits: { keys: ["bucket", "window_start"], fields: { bucket: text, window_start: integer, count: integer } },
+  core_remote_frames: { keys: ["session_id"], fields: { session_id: text, seq: integer, updated_at: integer, data: text } },
+  core_containers: { keys: ["node_id"], fields: { node_id: text, status: text, lease_owner: nullableText,
+    lease_until: nullableInteger, updated_at: integer, last_error: nullableText, revision: integer } },
+  core_outbox: { keys: ["id"], fields: { id: text, topic: text, dedupe_key: text, status: text, due_at: integer,
+    lease_owner: nullableText, lease_until: nullableInteger, attempts: integer, payload: text } },
 }
 
 function keysFor(table: ReverseDestination["table"], from: number, rows: ImportRow[], seen: Set<string>) {
