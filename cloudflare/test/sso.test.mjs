@@ -23,7 +23,7 @@ function fixture() {
     sam:{id:"sam",active:true,email:claims.email},jane:{id:"jane",active:true,email:"jane@example.com"},
   },connections:{sam:["work"]}}
   const fleet={get:k=>structuredClone(state[k]),put:(k,v)=>state[k]=structuredClone(v),
-    ssoTenants:()=>({users:{},shares:{},provision:data=>state.provision=data})}
+    checkSeats:()=>{},ssoTenants:()=>({users:{},shares:{},provision:data=>state.provision=data})}
   const access=new api.Access(fleet)
   const request=(path,init,caller=null)=>api.route(fleet,access,new Request("https://app.example.com"+api.prefix+path,init),caller,"error")
   return {state,fleet,access,request}
@@ -68,6 +68,10 @@ test("new users need an invitation and keep the viewer role",()=>{
   assert.throws(()=>api.match(fleet,access,config,p))
   assert.throws(()=>api.match(fleet,access,c,{...p,idp:"x"}))
   fleet.ssoTenants=()=>({users:{},shares:{project:{"\0new@example.com":{pending:true,role:"viewer"}}},provision:data=>state.provision=data})
+  fleet.checkSeats=()=>{ throw Error("seats exhausted") }
+  assert.throws(()=>api.match(fleet,access,c,p), /seats exhausted/)
+  assert.equal(state.provision,undefined)
+  fleet.checkSeats=()=>{}
   const uid=api.match(fleet,access,c,p)
   assert.equal(state.users[uid].core_role,"viewer")
   assert.equal(state.provision.user_id,uid)

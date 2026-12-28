@@ -571,7 +571,18 @@ export class Fleet {
     if (!this.ready) return null
     return this.state.get(id)
   }
+  cloudSeatLimit?: number
+  checkSeats(users: Record<string, User>) {
+    if (!this.env.BLASTO_CLOUD_ID) return
+    // The directory contains people. Tokens, invitations and workers live elsewhere.
+    const otherActive = (rows: Record<string, User>) =>
+      Object.entries(rows).filter(([id, user]) => id !== "owner" && user.active).length
+    if (!allows("cloudSeats", { before: otherActive(this.get("users") ?? {}), next: otherActive(users),
+      ceiling: this.cloudSeatLimit, valid: this.license?.valid, limit: this.license?.entitlements?.max_users }))
+      throw new Refused("cloud_seat_limit", 409, { code: "cloud_seat_limit" })
+  }
   put(id: string, value: unknown) {
+    if (id === "users") this.checkSeats(value as Record<string, User>)
     this.state.put(id, value)
   }
 

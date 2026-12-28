@@ -244,11 +244,22 @@ export async function account(fleet: Fleet, owner: Owner | null, path: string, m
   }
   if (gate === "logout" && current) endSessions(fleet, (s) => s.sid === current.sid)
   if (gate === "logout") return clearSession(Response.json({}, { headers: { "Cache-Control": "no-store" } }))
-  let inviteCode = ""
+  let inviteCode = "", provisioned = false
   if (gate === "setup") {
-    const raw = data.invite_code || data.inviteCode
-    inviteCode = typeof raw === "string" ? raw.trim().toUpperCase() : ""
-    if (!inviteCode) return signupFailure(400, "INVITE_REQUIRED", lang, "signup_required")
+    const email = address(data.email), grant = fleet.license?.entitlements
+    const claim = decide("cloudSetup", {
+      managed: !!env.BLASTO_CLOUD_ID, valid: fleet.license?.valid === true,
+      token: !!setupToken && typeof data.setup_token === "string" && equal(data.setup_token, setupToken),
+      origin: !!env.BLASTO_PUBLIC_URL && grant?.instance_urls?.core === env.BLASTO_PUBLIC_URL,
+      email: !!email && email === data.username &&
+        equal(await hash(env.BLASTO_CLOUD_ID + "\n" + email), grant?.cloud_owner_sha256 ?? ""),
+    })
+    if (claim === "claim") provisioned = true
+    else if (claim === "invite") {
+      const raw = data.invite_code || data.inviteCode
+      inviteCode = typeof raw === "string" ? raw.trim().toUpperCase() : ""
+      if (!inviteCode) return signupFailure(400, "INVITE_REQUIRED", lang, "signup_required")
+    } else return fail(403)
   } else if (gate === "login") {
     const user = await authenticate(fleet, data.username || data.email, data.password)
     if (!user || !owner) return fail(401)
@@ -271,9 +282,11 @@ export async function account(fleet: Fleet, owner: Owner | null, path: string, m
   let verification
   if (!owner) {
     next.email = address(data.email) || address(username) || address(next.access?.email)
-    const error = await redeem(env, inviteCode, username, next.email || "", lang)
-    if (error) return error
-    if (next.email) verification = await issue(next, "email_verification")
+    if (!provisioned) {
+      const error = await redeem(env, inviteCode, username, next.email || "", lang)
+      if (error) return error
+      if (next.email) verification = await issue(next, "email_verification")
+    }
   } else {
     delete next.password_reset
     if (!next.email && address(data.email)) {

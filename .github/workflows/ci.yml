@@ -134,6 +134,9 @@ jobs:
         run: |
           npm ci
           node --test test/database.test.mjs
+      - name: Verify recovery of a managed workspace on MySQL
+        working-directory: cloudflare
+        run: node --test test/managed.test.mjs
       - name: Run the direct store contract on D1 and MySQL
         working-directory: cloudflare
         run: node --test test/direct_store.test.mjs test/direct_concurrency.test.mjs test/migrate_direct.test.mjs
