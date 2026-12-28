@@ -3,6 +3,7 @@ import type { Env } from "./index"
 import { archiveJobs } from "./db/job_archive"
 import { drain } from "./db/outbox"
 import { withFleet } from "./db/request"
+import { runDueSchedules } from "./db/schedules"
 import { serves } from "./db/serve"
 import { openStore, StorageUnavailable } from "./db/store"
 
@@ -31,6 +32,7 @@ export async function scheduled(event: ScheduledController, env: Env) {
   try {
     await store.run("DELETE FROM core_job_live WHERE NOT EXISTS (SELECT 1 FROM core_jobs j WHERE j.project_id=core_job_live.project_id " +
       "AND j.task_id=core_job_live.task_id AND j.lease_id=core_job_live.lease_id AND j.status='running')", [])
+    await runDueSchedules(store, env)
   } finally {
     await store.close()
   }

@@ -31,6 +31,8 @@ export type Tools = {
   initial?: Record<string, unknown>
   /** Names in core_locks. A commit moves each one on, so of two requests that hold the same name only one commits. */
   locks?: string[]
+  /** An individual schedule request reads and writes only that record and its history. */
+  scheduleId?: string
 }
 
 /** Fields of the fleet document that are stored with another piece of state. */
@@ -60,7 +62,7 @@ const where = (table: string, row: Found) =>
   ({ sql: KEYS[table].map(column => column + "=?").join(" AND "), params: KEYS[table].map(column => row[column] as SqlValue) })
 
 /** How one section is read and how its rows become state again: the reverse of legacyRows. */
-async function shape(name: string): Promise<Shape> {
+async function shape(name: string, scheduleId?: string): Promise<Shape> {
   const cut = name.indexOf(":"), kind = name.slice(0, cut), id = name.slice(cut + 1)
   const all = (table: string, order?: string): Read => ({ table, order })
   const one = (table: string, where: string, params: SqlValue[], order?: string): Read => ({ table, where, params, order })
@@ -83,7 +85,7 @@ async function shape(name: string): Promise<Shape> {
     case "tokens": return table(all("core_node_tokens"), "id", field(id), true)
     case "projects": return table(all("core_projects"), "id", field(id))
     case "reservations": return table(all("core_reservations"), "id", field(id))
-    case "schedules": return table(all("core_schedules"), "id", field(id))
+    case "schedules": return table(scheduleId ? one("core_schedules", "id=?", [scheduleId]) : all("core_schedules"), "id", field(id))
     case "free_premium_usage": return table(all("core_usage"), "tenant_id", field(id))
     case "config": case "worker_updates": return setting("global", "", id, field(id))
     case "user_configs": return settings("config", field(id))
@@ -103,7 +105,9 @@ async function shape(name: string): Promise<Shape> {
       if (rows.length) state.doc.project_shares = shares
     } }
     // The newest run comes first.
-    case "schedule_runs": return { reads: [all("core_schedule_runs", "schedule_id, created_at DESC, run_key DESC")], build: ([rows], state) => {
+    case "schedule_runs": return { reads: [scheduleId
+      ? one("core_schedule_runs", "schedule_id=?", [scheduleId], "created_at DESC, run_key DESC")
+      : all("core_schedule_runs", "schedule_id, created_at DESC, run_key DESC")], build: ([rows], state) => {
       const runs: Record<string, unknown[]> = {}
       for (const row of rows) (runs[row.schedule_id] ??= []).push(parse(row.data))
       if (rows.length) state.doc.schedule_runs = runs
@@ -262,7 +266,7 @@ export class Unit {
     // Jobs are read last. A request that changes them moves the revision of a row read before, so a count of
     // jobs is never older than the revision that guards it, also where one batch does not see one moment.
     const names = [...new Set(sections)].sort((a, b) => Number(a === "doc:queues") - Number(b === "doc:queues"))
-    const shapes = await Promise.all(names.map(shape))
+    const shapes = await Promise.all(names.map(name => shape(name, tools.scheduleId)))
     // A split value is read after the row that points to it. If that row changed in between, the read lost a
     // race, and the storeRetry rule says whether it starts again.
     return retrying(async () => {

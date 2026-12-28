@@ -1,21 +1,19 @@
 // Scheduled task rules. src/schedules.ts computes run times and stores the records.
 import {
     parsed, text, yes, given, unset, isText, isRecord, isNumber, amount, filled, trimmed, alnum, numeric, choice, onlyTexts,
-    optionalText, listOf, isNull, methodOf, pathOf, quoted
+    optionalText, listOf, isNull, methodOf, pathOf, quoted, whole
 } from "./facts.blasto";
 
-/// {"action":"...","id":"..."} for a path under /api/v1/schedules. Unknown requests have no action.
-export function scheduleRoute(request: string): string {
+/// An action under /api/v1/schedules. Unknown requests have no action.
+export function scheduleAction(request: string): string {
     const method = methodOf(request);
     const path = pathOf(request);
     const base = "/api/v1/schedules";
     let action = "";
-    let id = "";
     if (path === base) {
         action = method === "GET" ? "list" : method === "POST" ? "create" : "";
     } else {
         const parts: string[] = path.stripPrefix(base + "/").slice(0, 1000).split("/");
-        id = parts[0] ?? "";
         const verb = parts[1] ?? "";
         if (parts.length <= 2) {
             if (verb === "") {
@@ -24,7 +22,22 @@ export function scheduleRoute(request: string): string {
             else if (method === "POST" && (verb === "run" || verb === "pause" || verb === "resume")) { action = verb; }
         }
     }
-    return "{\"action\":" + quoted(action) + ",\"id\":" + quoted(id) + "}";
+    return action;
+}
+
+export function scheduleRoute(request: string): string {
+    const path = pathOf(request);
+    const base = "/api/v1/schedules";
+    const id = path === base ? "" : (path.stripPrefix(base + "/").slice(0, 1000).split("/")[0] ?? "");
+    return "{\"action\":" + quoted(scheduleAction(request)) + ",\"id\":" + quoted(id) + "}";
+}
+
+/// A queued occurrence can run only while the current due time still names that slot.
+export function scheduleDue(value: string): boolean {
+    const m = parsed(value);
+    const next = whole(m, "/next", 0 - 1);
+    return text(m, "/status") === "active" && next >= 0 && next <= whole(m, "/now", 0 - 1) &&
+        (unset(m, "/expected") || whole(m, "/expected", 0 - 1) === next);
 }
 
 export function clock(value: string): boolean {

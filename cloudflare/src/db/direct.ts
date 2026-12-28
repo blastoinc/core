@@ -1,6 +1,6 @@
 // Core's request handler on the database: one request, its own state, one write at the end.
 import { Access } from "../access"
-import { decide } from "../blasto-policy"
+import { ask, decide } from "../blasto-policy"
 import { hash } from "../auth"
 import { Hub } from "../connectors"
 import { CoreService, type Host } from "../core_service"
@@ -8,36 +8,13 @@ import { notifier } from "../email"
 import type { Fleet } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
+import { licenseKeys } from "./license_keys"
 import { drain, queued, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
 import { NotLoaded } from "./unit"
 
 type Refusal = { error?: StorageUnavailable }
-
-/** What the Durable Object keeps beside its tables and the handler still reads: the license record and the machine it was activated on. */
-function licenseKeys(store: Store, tenant: string, later: (what: string) => never) {
-  const column = (key: string) => key === "blasto-license" ? "data" : key === "machine-hash" ? "machine_hash" : later("the stored value " + key)
-  return {
-    async get(key: string) {
-      const name = column(key), [row] = await store.query("SELECT machine_hash, data FROM core_licenses WHERE tenant_id=?", [tenant])
-      if (!row) return undefined
-      return (name === "data" ? JSON.parse(String(row.data)) : row.machine_hash) ?? undefined
-    },
-    /** The statements that save a value. */
-    saving(key: string, value: unknown): Statement[] {
-      const name = column(key)
-      return [
-        insertIfAbsent(store.dialect, "core_licenses", ["tenant_id"], { tenant_id: tenant, machine_hash: null, data: "null" }),
-        { sql: "UPDATE core_licenses SET " + name + "=?, revision=revision+1 WHERE tenant_id=?",
-          params: [name === "data" ? JSON.stringify(value) : String(value), tenant] },
-      ]
-    },
-    async put(key: string, value: unknown) {
-      await store.atomic(this.saving(key, value))
-    },
-  }
-}
 
 // The text an agent is writing lives in core_job_live between a worker's heartbeat and the next read of its job.
 // It is no part of the job: it is replaced with every heartbeat and gone when the lease is.
@@ -106,6 +83,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     const storage = only<DurableObjectStorage>({ get: (key: string) => keys.get(key), put: (key: string, value: unknown) => keys.put(key, value) }, later, "storage")
     // One for the whole request, and one verdict: a second run does not ask Blasto Admin again.
     const licensing = new Licensing(env, storage, true)
+    const scheduleId = kind === "schedule" ? JSON.parse(ask("scheduleRoute", request.method + " " + path)).id || undefined : undefined
     const heard = kind === "job" ? await liveText(store, path) : undefined
     let changed = new Set<string>(), last: Fleet | undefined, queue: string[] = []
     const ticket = crypto.randomUUID()
@@ -149,7 +127,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       queue = waiting
       last = fleet
       return answer
-    })
+    }, scheduleId)
     // Start on the queued work now. What does not get done here is found by the clock.
     if (queue.length) exec.waitUntil(drain(env, queue).catch(error => console.error("outbox", String(error))))
     // A heartbeat that is lost costs one update of the text, not the lease it renewed.

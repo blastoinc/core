@@ -108,6 +108,11 @@ async function post(env: Env, url: string, action: string, body: object): Promis
 
 const filled = (value: unknown) => typeof value === "string" && !!value.trim()
 
+interface LicenseKeys {
+  get<T>(key: string): Promise<T | undefined>
+  put(key: string, value: unknown): Promise<void>
+}
+
 export class Licensing {
   private pending = Promise.resolve()
   private periodic?: Promise<State>
@@ -115,7 +120,7 @@ export class Licensing {
    * `once` is for an instance that lives for one request: the first periodic check is its verdict
    * for the rest of that request, so running the request again does not ask Blasto Admin again.
    */
-  constructor(private env: Env, private storage: DurableObjectStorage, private once = false) {}
+  constructor(private env: Env, private storage: LicenseKeys, private once = false) {}
 
   private get url() {
     return (this.env.ADMIN_PUBLIC_URL || this.env.BLASTO_ADMIN_URL || "https://admin.blasto.dev").replace(/\/+$/, "")

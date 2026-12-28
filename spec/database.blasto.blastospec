@@ -97,6 +97,12 @@
       "rule": "One archive pass moves up to 25 jobs that entered completed or stopped more than seven days ago. Entering a terminal status records finished_at, and reopening the job clears it. A previously stored direct job can age from a known updated_at. Imported jobs without a known timestamp have no archive eligibility. The move checks the source's revision and queue position, copies the record, removes the source and live text, and advances its project's change revision in one atomic write. Archived events, dependency rows and split values keep their existing keys. Claims resolve prerequisite statuses from live jobs and the archive. New submissions refuse IDs that still belong to an archive record.",
       "tests": ["cloudflare/test/job_archive_direct.test.mjs", "cloudflare/test/job_archive_cron_direct.test.mjs"]
     },
+    "schedules": {
+      "module": "cloudflare/src/db/schedules.ts",
+      "cron": "* * * * *",
+      "rule": "The minute trigger reads a bounded page of active due times from the schedule index. It checks the license before the retryable unit. A unit loads one schedule and its history, confirms the current due time with scheduleDue, and commits the job, run and next deadline together. The automatic run key is derived from the schedule ID and the due time. Concurrent deliveries can only commit the slot once. HTTP routes use the existing schedule handler and read a single schedule and history when the path includes its ID.",
+      "tests": ["cloudflare/test/schedules_direct.test.mjs", "cloudflare/test/direct_service.test.mjs"]
+    },
     "unit": {
       "module": "cloudflare/src/db/unit.ts",
       "status": "Built and tested on both databases. The fleet logic runs on it through cloudflare/src/fleet_state.ts, and its first methods are tested there. cloudflare/src/db/request.ts runs one whole request: it opens the store, loads the sections, runs the work on its own Fleet, commits, and closes the store. Routes do not use it yet: they still run in the Durable Object.",

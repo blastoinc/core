@@ -94,12 +94,14 @@ export function submission(record: Data) {
 }
 
 type Submit = (record: Data) => string | null
-export function fire(state: Data, record: Data, now: number, manual: boolean, submit: Submit) {
+export function fire(state: Data, record: Data, now: number, manual: boolean, submit: Submit, slot?: { due: number; id: string }) {
   if (!manual) {
-    if (!record || record.status !== "active" || !record.next_run_at || Date.parse(record.next_run_at) > now) return
+    if (!record || !allows("scheduleDue", { status: record.status, next: Date.parse(record.next_run_at), now,
+      ...(slot && { expected: slot.due }) })) return
     record.next_run_at = nextRun(record.trigger, now)
   }
-  const run: Data = { run_id: crypto.randomUUID(), schedule_id: record.id, started_at: stamp(now),
+  const run: Data = { run_id: !manual && slot ? slot.id : crypto.randomUUID(),
+    schedule_id: record.id, started_at: stamp(now),
     triggered_by: manual ? "manual" : "schedule", job_id: null, status: "failed" }
   try {
     const id = submit(record)

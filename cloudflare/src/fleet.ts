@@ -1291,7 +1291,7 @@ export class Fleet {
     return Object.values<Data>(s.schedules ?? {})
   }
 
-  async schedule(url: URL, method: string, data: Data, current: string, user?: User, blocked = false) {
+  async schedule(url: URL, method: string, data: Data, current: string, user?: User, blocked = false, due?: number) {
     const automatic = !user
     const id = url.pathname.split("/")[4]
     const prior: Data | undefined = method === "POST" && url.pathname.endsWith("/run")
@@ -1300,6 +1300,7 @@ export class Fleet {
     const body = prior && schedules.submission(prior)
     const command = body && control(endpoint, "POST", body)
     const prepared = command && await prepare(command)
+    const slot = due === undefined ? undefined : { due, id: await hash(JSON.stringify(["schedule-run", id, due])) }
     // Reload after hashing. Never submit a stale task or overwrite intervening queue changes.
     const execute = () => {
       const { s } = this.read()
@@ -1327,10 +1328,13 @@ export class Fleet {
           throw error
         }
       }
-      const response = automatic
-        ? Response.json({ run: schedules.fire(s, s.schedules?.[id], now, false, submit) })
-        : schedules.route(s, user, current, Object.hasOwn(users, current) ? users[current].created_at : null,
-          method, url, data, now, submit)
+      if (automatic) {
+        const run = schedules.fire(s, s.schedules?.[id], now, false, submit, slot)
+        if (run) this.write(JSON.stringify(s))
+        return Response.json({ run })
+      }
+      const response = schedules.route(s, user, current, Object.hasOwn(users, current) ? users[current].created_at : null,
+        method, url, data, now, submit)
       if (method !== "GET") this.write(JSON.stringify(s))
       return response
     }

@@ -19,6 +19,7 @@ import { updateReviews } from "../review"
 import { hash } from "../auth"
 import { archiveJobs } from "./job_archive"
 import { scheduled } from "../background"
+import { dueSchedules, runScheduleSlot } from "./schedules"
 
 type Row = Record<string, SqlValue>
 // A statement as the tests write it: plain SQL, or one of the portable builders.
@@ -64,6 +65,9 @@ async function called(fleet: any, calls: [string, ...unknown[]][], swallow = fal
 }
 
 const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => Promise<unknown>> = {
+  dueSchedules: (store, now) => dueSchedules(store, now),
+  runScheduleSlot: (store, { slot, valid = true }, env) => runScheduleSlot(store, env as Env, slot, { valid }),
+
   async archive(store, { now, change }) {
     let raced = false
     return archiveJobs({ ...store, async atomic(statements) {

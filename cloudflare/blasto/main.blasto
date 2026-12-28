@@ -15,7 +15,7 @@ import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blas
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
 import { signupReply, offlineInvite } from "./signup.blasto";
-import { scheduleRoute, scheduleTrigger, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
+import { scheduleRoute, scheduleDue, scheduleTrigger, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
 import { contextScrub, importLimits, importFile, importZip, importFormat, importAuthor, importCandidate, importCommit, importChoice, contextRoute, contextEntry, contextMerge, globalContextAdmin, contextPlan, contextEpoch, contextWrite, contextVisible, contextPeer, contextCard, contextMemory, contextBudget, peerUrl, learnsFromJob } from "./context.blasto";
 import {
     parsed, text, given, isList, isText, units, item, whole, filled, trimmedSize, choice, alnum, within
@@ -887,6 +887,9 @@ test(storeServes("{\"\":\"o6\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/
 test(storeServes("{\"\":\"o5\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/state\":\"s8:verified\",\"/object\":\"t\",\"/frozen\":\"t\"}") === "unavailable");
 test(storeServes("{\"\":\"o5\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/state\":\"s8:verified\",\"/object\":\"t\",\"/same\":\"t\"}") === "unavailable");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/nodes/tokens\",\"/waits\":\"f\"}") === "token");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/v1/schedules\",\"/waits\":\"f\"}") === "schedule");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s24:/api/v1/schedules/s1/run\",\"/waits\":\"f\"}") === "schedule");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:PUT\",\"/path\":\"s20:/api/v1/schedules/s1\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/nodes/register\",\"/waits\":\"f\"}") === "register");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s23:/api/nodes/n1/heartbeat\",\"/waits\":\"f\"}") === "heartbeat");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/nodes/n1/claim\",\"/waits\":\"f\"}") === "claim");
@@ -1097,6 +1100,12 @@ test(jobLanguage("{\"\":\"o2\",\"/owner\":\"f\",\"/saved\":\"s5:ES-mx\"}") === "
 test(jobLanguage("{\"\":\"o3\",\"/owner\":\"t\",\"/saved\":\"s2:fr\",\"/legacy\":\"s2:es\"}") === "");
 test(jobLanguage("{\"\":\"o2\",\"/owner\":\"f\",\"/saved\":\"i1\"}") === "");
 test(scheduleRoute("GET /api/v1/schedules") === "{\"action\":\"list\",\"id\":\"\"}");
+test(scheduleDue("{\"\":\"o3\",\"/status\":\"s6:active\",\"/next\":\"i60\",\"/now\":\"i60\"}") === true);
+test(scheduleDue("{\"\":\"o4\",\"/status\":\"s6:active\",\"/next\":\"i60\",\"/now\":\"i61\",\"/expected\":\"i60\"}") === true);
+test(scheduleDue("{\"\":\"o4\",\"/status\":\"s6:active\",\"/next\":\"i60\",\"/now\":\"i61\",\"/expected\":\"i59\"}") === false);
+test(scheduleDue("{\"\":\"o3\",\"/status\":\"s6:active\",\"/next\":\"i61\",\"/now\":\"i60\"}") === false);
+test(scheduleDue("{\"\":\"o3\",\"/status\":\"s6:paused\",\"/next\":\"i60\",\"/now\":\"i61\"}") === false);
+test(scheduleDue("{}") === false);
 test(scheduleRoute("GET /api/v1/schedules/s1") === "{\"action\":\"read\",\"id\":\"s1\"}");
 test(scheduleRoute("PUT /api/v1/schedules/s1") === "{\"action\":\"\",\"id\":\"s1\"}");
 test(scheduleRoute("PATCH /api/v1/schedules/s1") === "{\"action\":\"update\",\"id\":\"s1\"}");
@@ -2605,6 +2614,7 @@ function main(op: string, value: string): void {
     if (op === "signupReply") { console.log(signupReply(value)); }
     if (op === "offlineInvite") { console.log(offlineInvite(value)); }
     if (op === "scheduleRoute") { console.log(scheduleRoute(value)); }
+    else if (op === "scheduleDue") { console.log(scheduleDue(value)); }
     if (op === "scheduleTrigger") { console.log(scheduleTrigger(value)); }
     if (op === "scheduleSource") { console.log(scheduleSource(value)); }
     if (op === "scheduleTask") { console.log(scheduleTask(value)); }
