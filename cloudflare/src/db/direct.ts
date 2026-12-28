@@ -1,15 +1,19 @@
 // Core's request handler on the database: one request, its own state, one write at the end.
 import { Access } from "../access"
 import { decide } from "../blasto-policy"
-import { hash } from "../auth"
+import { cookie, hash, type Session } from "../auth"
 import { Hub } from "../connectors"
 import { CoreService, type Host } from "../core_service"
 import { notifier } from "../email"
 import type { Fleet } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
+import { resolveLanguage } from "../languages"
+import { authEffects } from "./auth_effects"
+import { introspectFromStore } from "./identity"
 import { drain, outboxFor, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
+import { databaseSso } from "./sso"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
 import { NotLoaded } from "./unit"
 
@@ -97,6 +101,8 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
   const body = request.body ? await request.arrayBuffer() : undefined
   if (kind === "secrets") await renewSecrets(request, env, body)
   const store = await openStore(env)
+  const auth = authEffects(store)
+  const broker = kind === "sso" ? databaseSso(store) : undefined
   try {
     const refusal: Refusal = {}
     const later = (what: string): never => {
@@ -106,11 +112,18 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     const storage = only<DurableObjectStorage>({ get: (key: string) => keys.get(key), put: (key: string, value: unknown) => keys.put(key, value) }, later, "storage")
     // One for the whole request, and one verdict: a second run does not ask Blasto Admin again.
     const licensing = new Licensing(env, storage, true)
+    if (kind === "introspect") {
+      const lang = resolveLanguage(cookie(request, "blasto_language"), request.headers.get("Accept-Language"))
+      return await licensing.gate(lang) ?? await introspectFromStore(new Request(request.url, {
+        method: request.method, headers: request.headers, body,
+      }), env, store)
+    }
     const heard = kind === "job" ? await liveText(store, path) : undefined
     const outbox = outboxFor(env, store)
     let changed = new Set<string>(), last: Fleet | undefined, queue: string[] = []
     const ticket = crypto.randomUUID()
-    const response = await workOn(store, env, "route:" + kind, async (fleet, unit) => {
+    const signIn = ["account", "identity", "identity-admin", "sso", "qr", "access", "recovery", "profile"].includes(kind)
+    const run = () => workOn(store, env, "route:" + kind, async (fleet, unit) => {
       refusal.error = undefined
       for (const [node, partials] of heard ?? []) fleet.hear(node, partials)
       const projects = new Set<string>(), staged = new Map<string, unknown>()
@@ -121,6 +134,9 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       }
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
+        guard: signIn ? auth.guard : undefined, verifyAccess: auth.verifyAccess,
+        redeemInvite: auth.redeem, propagateStorageErrors: true,
+        ssoEffects: broker?.effects,
         ctx: only<DurableObjectState>({
           waitUntil: (promise: Promise<unknown>) => exec.waitUntil(promise),
           // What the handler saves here is written with the state it changed, or not at all.
@@ -137,6 +153,10 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         broadcast: (project?: string) => { projects.add(project ?? "*") },
         notify: notifier(env, () => {}, undefined, async (to, kind, message) =>
           (afterwards({ topic: "email", payload: { to, kind, message } }, "email:" + ticket + ":" + effects.length), true)),
+        notifyLogout: (origin: string, ended: Session[]) => {
+          const sessions = ended.map(({ sid, user_id }) => ({ sid, user_id }))
+          afterwards({ topic: "logout", payload: { origin, sessions } }, "logout:" + ticket)
+        },
         // The accounts as they are saved. What was due has been renewed before this request reads them.
         ...(kind === "secrets" ? { hub: only<Hub>({ github: (user: string) => new Hub(fleet, env).github(user) }, later, "hub") } : {}),
         // One renewal waits for a user at a time.
@@ -146,6 +166,8 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       // The handler turned the refusal into an answer. What it changed before that is not kept.
       if (refusal.error) throw refusal.error
       if (unit.missing.length) return answer
+      auth.finish(unit, answer)
+      broker?.finish(unit, answer)
       for (const { effect, key } of effects) {
         const { id, statement } = await outbox.queue(effect, key)
         unit.beside([statement])
@@ -155,7 +177,8 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       queue = waiting
       last = fleet
       return answer
-    })
+    }, signIn ? ["sso"] : [], !signIn)
+    const response = await auth.respond(() => broker ? broker.respond(run) : run())
     // Start on the queued work now. What does not get done here is found by the clock.
     if (queue.length) exec.waitUntil(drain(env, queue).catch(error => console.error("outbox", String(error))))
     // A heartbeat that is lost costs one update of the text, not the lease it renewed.
@@ -166,6 +189,8 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         { sql: "UPDATE core_changes SET revision=revision+1 WHERE project_id=?", params: [project_id] }]).catch(error => console.error("change mark", String(error)))
     return response
   } finally {
+    await auth.release().catch(() => console.error("cannot release owner setup claim"))
+    await broker?.release().catch(() => console.error("cannot release broker policy claim"))
     await store.close()
   }
 }

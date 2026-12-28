@@ -73,8 +73,8 @@ export async function withFleet<T>(env: Env, sections: string[], work: (fleet: F
 
 /** withFleet on a store the caller holds open, for work of a named kind. */
 export async function workOn<T>(store: Store, env: Env, kind: string, work: (fleet: Fleet, unit: Unit) => T | Promise<T>,
-    locks: string[] = []): Promise<T> {
-  const names = new Set([...ACCOUNTS, ...seen.get(kind) ?? []])
+    locks: string[] = [], loadConnections = true): Promise<T> {
+  const names = new Set([...(loadConnections ? ACCOUNTS : []), ...seen.get(kind) ?? []])
   const tools = serviceTools(env, store)
   if (locks.length) {
     tools.locks = [...new Set(locks)].sort()
@@ -82,13 +82,14 @@ export async function workOn<T>(store: Store, env: Env, kind: string, work: (fle
     await retrying(() => store.atomic(tools.locks!.map(name =>
       insertIfAbsent(store.dialect, "core_locks", ["name"], { name, revision: 0 }))))
   }
-  const value = await onStore(store, env, tools, names, work)
+  const value = await onStore(store, env, tools, names, work, loadConnections)
   learn(kind, names)
   return value
 }
 
 /** withFleet on a store that is already open. `names` grows by what the work reached for. */
-function onStore<T>(store: Store, env: Env, tools: Tools, names: Set<string>, work: (fleet: Fleet, unit: Unit) => T | Promise<T>): Promise<T> {
+function onStore<T>(store: Store, env: Env, tools: Tools, names: Set<string>, work: (fleet: Fleet, unit: Unit) => T | Promise<T>,
+    loadConnections = true): Promise<T> {
   return retrying(async () => {
     for (let round = 1; ; round++) {
       const unit = await Unit.open(store, names, tools)
@@ -97,7 +98,7 @@ function onStore<T>(store: Store, env: Env, tools: Tools, names: Set<string>, wo
         // The Durable Object reads the saved accounts and keys once, when it starts. Here each piece of work has
         // a fleet of its own, which reads them from its own state before the work runs.
         const fleet = Fleet.on(env, unitState(unit))
-        await fleet.loadConnections()
+        if (loadConnections) await fleet.loadConnections()
         value = await work(fleet, unit)
       } catch (error) {
         failed = { error }

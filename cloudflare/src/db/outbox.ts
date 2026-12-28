@@ -2,16 +2,19 @@
 // written in the same atomic write as the change, so the work happens if the change was kept and
 // not otherwise. The work itself runs afterwards, outside any write.
 import { ask, decide, holds } from "../blasto-policy"
+import type { Session } from "../auth"
 import { Hub } from "../connectors"
 import { deliver, resolve } from "../email"
 import type { Fleet } from "../fleet"
 import type { Env } from "../index"
+import { logoutRequests, sendLogoutRequests } from "../idp"
 import { serviceTools, withFleet } from "./request"
 import { openStore, StorageUnavailable, type Statement, type Store } from "./store"
 
 export type Effect =
   | { topic: "email", payload: { to: string, kind: Parameters<typeof deliver>[3], message: string } }
   | { topic: "oauth", payload: { origin: string, user: string } }
+  | { topic: "logout", payload: { origin: string, sessions: Pick<Session, "sid" | "user_id">[] } }
 
 /** Seal new payloads before they reach SQL. Keep reading rows queued before payload encryption. */
 export function outboxFor(env: Env, store: Store) {
@@ -41,6 +44,11 @@ const work: { [T in Effect["topic"]]: (env: Env, payload: Extract<Effect, { topi
   async email(env, { to, kind, message }) {
     const config = await withFleet(env, [], fleet => resolve(env, fleet), "outbox:email")
     return deliver(env, config, to, kind, message)
+  },
+  async logout(env, { origin, sessions }) {
+    const requests = await withFleet(env, [], fleet => logoutRequests(fleet, env, origin, sessions), "outbox:logout")
+    const statuses = await sendLogoutRequests(requests)
+    return statuses.every(status => !holds("outboxAgain", String(status)))
   },
   // Read the accounts, ask the providers, then save what they answered for the accounts that did not
   // change in the meantime. The row's lease keeps a second renewal for the same user away meanwhile.

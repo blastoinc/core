@@ -784,10 +784,10 @@ export async function logoutRequests(fleet: Fleet, env: Env, origin: string,
 
 /** Best-effort delivery. Apps also check the session with Core. */
 export async function sendLogoutRequests(requests: LogoutRequest[]) {
-  await Promise.allSettled(requests.map(async ({ url, logout_token }) => {
-    await fetch(url, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(5000),
-      body: new URLSearchParams({ logout_token }) })
-  }))
+  const attempts = await Promise.allSettled(requests.map(({ url, logout_token }) =>
+    fetch(url, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(5000),
+      body: new URLSearchParams({ logout_token }) })))
+  return attempts.map(attempt => attempt.status === "fulfilled" ? attempt.value.status : 0)
 }
 
 export async function notifyLogout(fleet: Fleet, env: Env, origin: string, ended: Session[]) {

@@ -92,11 +92,13 @@ The Core Worker is moving from its Durable Object to its own tables on D1 or on 
 
 Set the Worker variable `BLASTO_SERVE_FROM` to `database` to answer from the database. Core then checks three things: the variable, the mark, and that the Durable Object is still frozen by the same freeze. If one of them fails, every request answers `503` with `{"error":"storage_unavailable"}`. Core never switches back by itself. To go back, remove the variable and run the script with `--unfreeze`. A Worker that was serving the database checks again every 30 seconds, so it stops within half a minute of a thaw.
 
-Do not set it in production yet. Only these routes have moved: issuing a worker token, registering a worker, a worker's heartbeat, a worker claiming a job, reading its secrets and completing it, submitting tasks and reading one job. Every other route, including the dashboard and sign-in, answers `503` in this mode. So a worker can run a job that needs saved accounts, but nobody can sign in to look at it yet. The steps of the move keep working in both modes.
+Keep this setting off in production until the full migration is ready. Database mode serves worker registration and job routes, Core sign-in and recovery, accounts and access settings, MFA, QR, OpenID Connect and broker sign-in. Dashboard data and live updates remain pending. The steps of the move work in both modes.
 
 Email and the renewal of OAuth tokens no longer happen inside the request. Core writes them to the `core_outbox` table together with the change they follow, and does them right after. If one fails, the cron trigger tries it again a minute later, up to five times. After that the row stays in the table with the status `dead`, for you to look at. An email can arrive twice if Core stops right after sending it.
 
 Core encrypts new outbox payloads before saving them and reads existing rows queued before encryption. It uses the first configured key in this order, `BLASTO_MASTER_KEY`, `CORE_SECRET_KEY`, `FOREMAN_SECRET_KEY`, `BLASTO_CONNECTOR_KEY`. Without a deployment key, it uses the local vault key saved with Core's credentials.
+
+Sign-out revokes the session and its grants before Core sends back-channel logout to registered apps. The next introspection reads the session directly from the selected database and sees the revocation.
 
 The Worker now has a cron trigger that runs every minute. While the Durable Object serves, it does nothing. When the database serves, it gives back the jobs of workers that stopped reporting, removes the live text of jobs nobody runs any more and does the outbox work that waits. The trigger is a change to the Worker configuration, so the next release needs a configuration review.
 

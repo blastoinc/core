@@ -14,7 +14,7 @@ import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, rep
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
-import { signupReply, offlineInvite } from "./signup.blasto";
+import { signupReply, offlineInvite, signupLease } from "./signup.blasto";
 import { scheduleRoute, scheduleTrigger, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
 import { contextScrub, importLimits, importFile, importZip, importFormat, importAuthor, importCandidate, importCommit, importChoice, contextRoute, contextEntry, contextMerge, globalContextAdmin, contextPlan, contextEpoch, contextWrite, contextVisible, contextPeer, contextCard, contextMemory, contextBudget, peerUrl, learnsFromJob } from "./context.blasto";
 import {
@@ -895,6 +895,44 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/nodes/
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/n1/revoke\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/nodes/n1/claim/x\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s18:/api/nodes/secrets\",\"/waits\":\"f\"}") === "secrets");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s1:/\",\"/waits\":\"f\"}") === "account");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s9:/security\",\"/waits\":\"f\"}") === "account");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s11:/auth/setup\",\"/waits\":\"f\"}") === "account");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s11:/auth/login\",\"/waits\":\"f\"}") === "account");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s12:/auth/logout\",\"/waits\":\"f\"}") === "account");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s18:/api/auth/settings\",\"/waits\":\"f\"}") === "account");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s18:/api/auth/password\",\"/waits\":\"f\"}") === "account");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s15:/api/auth/token\",\"/waits\":\"f\"}") === "account");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s25:/api/auth/forgot-password\",\"/waits\":\"f\"}") === "recovery");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s24:/api/auth/reset-password\",\"/waits\":\"f\"}") === "recovery");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s30:/api/auth/verify-email/confirm\",\"/waits\":\"f\"}") === "recovery");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/auth/qr/status\",\"/waits\":\"f\"}") === "qr");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/auth/qr/approve\",\"/waits\":\"f\"}") === "qr");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/users\",\"/waits\":\"f\"}") === "access");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s5:PATCH\",\"/path\":\"s18:/api/users/u/mfa/m\",\"/waits\":\"f\"}") === "access");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:PUT\",\"/path\":\"s15:/api/mfa/policy\",\"/waits\":\"f\"}") === "access");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s15:/api/rbac/check\",\"/waits\":\"f\"}") === "access");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/app-switcher\",\"/waits\":\"f\"}") === "profile");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s33:/.well-known/openid-configuration\",\"/waits\":\"f\"}") === "identity");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s22:/.well-known/jwks.json\",\"/waits\":\"f\"}") === "identity");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s10:/authorize\",\"/waits\":\"f\"}") === "identity");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s6:/token\",\"/waits\":\"f\"}") === "identity");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s9:/userinfo\",\"/waits\":\"f\"}") === "identity");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s11:/introspect\",\"/waits\":\"f\"}") === "introspect");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s11:/introspect\",\"/waits\":\"f\"}") === "identity");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s7:/revoke\",\"/waits\":\"f\"}") === "identity");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s7:/logout\",\"/waits\":\"f\"}") === "identity");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s23:/api/admin/sso/sessions\",\"/waits\":\"f\"}") === "identity-admin");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/auth/sso/start\",\"/waits\":\"f\"}") === "sso");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s22:/api/auth/sso/callback\",\"/waits\":\"f\"}") === "sso");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/auth/sso/handoff\",\"/waits\":\"f\"}") === "sso");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:PUT\",\"/path\":\"s21:/api/admin/sso/config\",\"/waits\":\"f\"}") === "sso");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s32:/api/auth/sso/backchannel-logout\",\"/waits\":\"f\"}") === "sso");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s25:/api/auth/forgot-password\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/auth/qr/create\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/auth/sso/callback\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s31:/api/admin/sso/clients/id/extra\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s15:/api/email/test\",\"/waits\":\"f\"}") === "later");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i0\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i4\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i5\",\"/due\":\"t\",\"/leased\":\"f\"}") === "dead");
@@ -921,6 +959,7 @@ test(outboxWait("{\"\":\"o1\",\"/waited\":\"i5000\"}") === "go");
 test(outboxWait("{\"\":\"o0\"}") === "go");
 test(outboxLease("email") === "60");
 test(outboxLease("oauth") === "60");
+test(outboxLease("logout") === "60");
 test(outboxLease("") === "");
 test(outboxLease("Email") === "");
 test(outboxLease("telemetry") === "");
@@ -1032,6 +1071,8 @@ test(signupReply("{\"\":\"o2\",\"/status\":\"i200\",\"/body\":\"o3\",\"/body/ok\
 test(offlineInvite("{\"\":\"o2\",\"/codes\":\"s3:ABC\",\"/code\":\"s3:ABC\"}") === true);
 test(offlineInvite("{\"\":\"o2\",\"/codes\":\"s1:,\",\"/code\":\"s3:ABC\"}") === false);
 test(offlineInvite("{\"\":\"o2\",\"/codes\":\"s7:X , ABC\",\"/code\":\"s3:ABC\"}") === true);
+test(signupLease("invite") === "60");
+test(signupLease("") === "");
 test(mailAddress("a@b.c") === true);
 test(mailAddress("") === false);
 test(mailAddress("a@b.co.uk") === true);
@@ -2588,6 +2629,7 @@ function main(op: string, value: string): void {
     if (op === "accessClaims") { console.log(accessClaims(value)); }
     if (op === "signupReply") { console.log(signupReply(value)); }
     if (op === "offlineInvite") { console.log(offlineInvite(value)); }
+    if (op === "signupLease") { console.log(signupLease(value)); }
     if (op === "scheduleRoute") { console.log(scheduleRoute(value)); }
     if (op === "scheduleTrigger") { console.log(scheduleTrigger(value)); }
     if (op === "scheduleSource") { console.log(scheduleSource(value)); }

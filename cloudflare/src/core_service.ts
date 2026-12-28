@@ -22,12 +22,14 @@ import * as sso from "./sso"
 import * as idp from "./idp"
 import { AI_ROUTE, aiPlan, aiRefusal } from "./ai_route"
 import { Access, CHAT_PATH, chatSetting, isTheme, MFA_COOKIE, savePreference, THEME_PATH, themeCookie, userChatSendMode, userPreferences, userTheme, type Caller } from "./access"
-import { account, cookie, cookieSession, endSessions, equal, hash, legacyGithub, liveSession, sessionCookie, signedIn, type Owner } from "./auth"
+import { account, cookie, cookieSession, endSessions, equal, hash, legacyGithub, liveSession, sessionCookie, signedIn, type accessLogin, type Owner, type Session } from "./auth"
 import { Refused, hasPermission } from "./rbac"
 import { html, loginPage } from "./ui"
 import { association } from "./well_known"
 import { handles as qrHandles, isPublic as qrPublic, route as qrRoute } from "./qr_login"
 import { clientIp, guard, loginCsp, siteKey } from "./turnstile"
+import type { redeem } from "./signup"
+import { AuthPause } from "./db/auth_effects"
 
 import type { Env } from "./index"
 import { tenantRoute, validateUserId, userKey } from "./tenants"
@@ -117,6 +119,12 @@ export interface Host {
   enqueue(worker: string, kind: string, data: object): any
   /** In place of sending a notification at once: a host that sends it after its change is saved. */
   notify?: Notify
+  notifyLogout?: (origin: string, ended: Session[]) => void
+  guard?: typeof guard
+  verifyAccess?: typeof accessLogin
+  redeemInvite?: typeof redeem
+  ssoEffects?: sso.BrokerEffects
+  propagateStorageErrors?: boolean
   /** In place of renewing a user's OAuth tokens at once: a host that does it after its change is saved. */
   renewOAuth?: (origin: string, user: string) => Promise<void> | void
 }
@@ -156,7 +164,7 @@ export class CoreService {
         || (!!owner?.token && equal(digest, owner.token))
       const apiClient = token && path.startsWith("/api/")
       const session = apiClient ? null : await cookieSession(this.host.fleet, owner, request)
-      const existing = !apiClient && (session ? session.user_id === "owner" : await signedIn(owner, request))
+      const existing = !apiClient && (session ? session.user_id === "owner" : await signedIn(owner, request, this.host.verifyAccess))
       const local: Caller | null = existing || bearer ? null
         : session && !token ? { user: this.host.access.users()[session.user_id], kind: "session" } : await sso.identify(this.host.fleet,this.host.access,token || sessionCookie(request))
           ?? await idp.appCaller({ fleet: this.host.fleet, access: this.host.access }, request.method + " " + path, token)
@@ -179,7 +187,10 @@ export class CoreService {
       const admin = !!caller
       const notify = this.host.notify ?? notifier(this.host.env, promise => this.host.ctx.waitUntil(promise), this.host.fleet)
       const provider: idp.Context = { fleet: this.host.fleet, access: this.host.access, env: this.host.env, origin: url.origin, lang,
-        service: bearer, session, caller, verified, notify }
+        service: bearer, session, caller, verified, notify, guard: this.host.guard,
+        propagate: (error: unknown) => {
+          if (error instanceof AuthPause || (this.host.propagateStorageErrors && (error instanceof StorageUnavailable || error instanceof Conflict))) throw error
+        } }
       if (idp.handles(path)) {
         this.host.initialize()
         if (post && ["/token", "/introspect"].includes(path)) {
@@ -216,7 +227,7 @@ export class CoreService {
           if (!caller) return refuse(401)
           this.host.access.authorize(caller, request.method, path, "default", verified)
         }
-        const response = await sso.route(this.host.fleet,this.host.access,request,caller,t("sso_error",lang))
+        const response = await sso.route(this.host.fleet,this.host.access,request,caller,t("sso_error",lang), this.host.ssoEffects)
         if (session && post && path === sso.prefix+"logout") endSessions(this.host.fleet, s => s.sid === session.sid)
         orphans()
         return response
@@ -251,7 +262,7 @@ export class CoreService {
         intake ? await intakeBody(request) :
         form ? Object.fromEntries(new URLSearchParams(await request.text())) : JSON.parse((await request.text()) || "{}")
       if (post) {
-        const blocked = await guard(path, body, this.host.env, clientIp(request), url.hostname, lang, "core")
+        const blocked = await (this.host.guard ?? guard)(path, body, this.host.env, clientIp(request), url.hostname, lang, "core")
         if (blocked) return blocked
       }
       if (path.startsWith("/api/updates/") && (!body || typeof body !== "object" || Array.isArray(body)))
@@ -418,7 +429,7 @@ export class CoreService {
         if (claiming) this.host.claimingOwner = true
         try {
           return await account(this.host.fleet, owner, path, request.method, body, signed, admin, apiToken,
-            legacyGithub(this.host.env), notify, this.host.env, lang, session)
+            legacyGithub(this.host.env), notify, this.host.env, lang, session, this.host.redeemInvite)
         } finally {
           if (claiming) this.host.claimingOwner = false
         }
@@ -616,8 +627,12 @@ export class CoreService {
       return this.legacy(prefix, path, get, post, body, current)
     } catch (e) {
       if (isBlastoRuntimeError(e)) throw e
+      if (e instanceof AuthPause || sso.isBrokerPause(e)) throw e
       // The database could not answer, or a part of Core has not moved to it. Never an invalid request.
-      if (e instanceof StorageUnavailable || e instanceof Conflict) return storageFailure(e)
+      if (e instanceof StorageUnavailable || e instanceof Conflict) {
+        if (this.host.propagateStorageErrors) throw e
+        return storageFailure(e)
+      }
       if (e && typeof e === "object" && "response" in e && (e as { response: Response }).response instanceof Response)
         return (e as { response: Response }).response
       if (e instanceof Reject) return e.response(lang)
@@ -636,7 +651,10 @@ export class CoreService {
       return contract ? reply({ error }, 400) : failure(400, error)
     } finally {
       const ended = this.host.fleet.ended?.splice(0) ?? []
-      if (ended.length) this.host.ctx.waitUntil(idp.notifyLogout(this.host.fleet, this.host.env, url.origin, ended))
+      if (ended.length) {
+        if (this.host.notifyLogout) this.host.notifyLogout(url.origin, ended)
+        else this.host.ctx.waitUntil(idp.notifyLogout(this.host.fleet, this.host.env, url.origin, ended))
+      }
     }
   }
 
