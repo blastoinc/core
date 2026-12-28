@@ -277,6 +277,24 @@ export function outboxLease(topic: string): string {
     return topic === "email" || topic === "oauth" || topic === "container-launch" || topic === "container-stop" ? "60" : "";
 }
 
+/// Admits and advances a container operation using only the saved lifecycle and public outcomes.
+export function containerStep(value: string): string {
+    const m = parsed(value);
+    const phase = text(m, "/phase");
+    const status = text(m, "/status");
+    if (phase === "stage-launch") { return yes(m, "/bound") ? "starting" : ""; }
+    if (phase === "stage-stop") { return yes(m, "/bound") || yes(m, "/exists") ? "stopping" : ""; }
+    if (phase === "dispatch-launch") {
+        if (yes(m, "/revoked")) { return "stop"; }
+        if (!["starting", "failed"].includes(status)) { return ""; }
+        return yes(m, "/hasArguments") ? "launch" : "missing";
+    }
+    if (phase === "launch-result" && isFlag(m, "/started")) { return yes(m, "/started") ? "running" : "failed"; }
+    if (phase === "launch-race") { return yes(m, "/exists") && !yes(m, "/revoked") ? "conflict" : "stop"; }
+    if (phase === "dispatch-stop" && status === "stopping" && yes(m, "/revoked")) { return "stopped"; }
+    return "";
+}
+
 /// Whether a finished check of the move lets the database be marked as holding Core's data. Every
 /// step from the first row must have run in turn (`/whole`), with no row that differs (`/wrong`),
 /// no table holding more or fewer rows than were moved (`/counts`) and no encrypted secret that

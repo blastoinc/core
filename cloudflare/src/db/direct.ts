@@ -148,8 +148,9 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
           afterwards({ topic: "container-launch", payload: { node: id } }, "container-launch:" + id)
         },
         stopContainer: async (node: string) => {
-          if (!fleet.containerBinding && !(await store.query("SELECT 1 FROM core_containers WHERE node_id=?", [node])).length) return
-          unit.beside(await stageContainerStop(store, node))
+          const change = await stageContainerStop(store, node, !!fleet.containerBinding)
+          if (!change.length) return
+          unit.beside(change)
           afterwards({ topic: "container-stop", payload: { node } }, "container-stop:" + node)
         },
       }, later, "host")

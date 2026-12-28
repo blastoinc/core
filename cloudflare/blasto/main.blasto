@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
+import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease, containerStep } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -923,6 +923,23 @@ test(outboxLease("email") === "60");
 test(outboxLease("oauth") === "60");
 test(outboxLease("container-launch") === "60");
 test(outboxLease("container-stop") === "60");
+test(containerStep("{\"\":\"o2\",\"/phase\":\"s12:stage-launch\",\"/bound\":\"t\"}") === "starting");
+test(containerStep("{\"\":\"o2\",\"/phase\":\"s12:stage-launch\",\"/bound\":\"f\"}") === "");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s10:stage-stop\",\"/bound\":\"f\",\"/exists\":\"f\"}") === "");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s10:stage-stop\",\"/bound\":\"f\",\"/exists\":\"t\"}") === "stopping");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s15:dispatch-launch\",\"/status\":\"s8:starting\",\"/revoked\":\"t\"}") === "stop");
+test(containerStep("{\"\":\"o4\",\"/phase\":\"s15:dispatch-launch\",\"/status\":\"s8:starting\",\"/revoked\":\"f\",\"/hasArguments\":\"f\"}") === "missing");
+test(containerStep("{\"\":\"o4\",\"/phase\":\"s15:dispatch-launch\",\"/status\":\"s8:starting\",\"/revoked\":\"f\",\"/hasArguments\":\"t\"}") === "launch");
+test(containerStep("{\"\":\"o4\",\"/phase\":\"s15:dispatch-launch\",\"/status\":\"s6:failed\",\"/revoked\":\"f\",\"/hasArguments\":\"t\"}") === "launch");
+test(containerStep("{\"\":\"o4\",\"/phase\":\"s15:dispatch-launch\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/hasArguments\":\"t\"}") === "");
+test(containerStep("{\"\":\"o2\",\"/phase\":\"s13:launch-result\",\"/started\":\"t\"}") === "running");
+test(containerStep("{\"\":\"o2\",\"/phase\":\"s13:launch-result\",\"/started\":\"f\"}") === "failed");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s11:launch-race\",\"/exists\":\"t\",\"/revoked\":\"f\"}") === "conflict");
+test(containerStep("{\"\":\"o2\",\"/phase\":\"s11:launch-race\",\"/exists\":\"f\"}") === "stop");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s11:launch-race\",\"/exists\":\"t\",\"/revoked\":\"t\"}") === "stop");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s13:dispatch-stop\",\"/status\":\"s8:stopping\",\"/revoked\":\"f\"}") === "");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s13:dispatch-stop\",\"/status\":\"s8:stopping\",\"/revoked\":\"t\"}") === "stopped");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s13:dispatch-stop\",\"/status\":\"s7:stopped\",\"/revoked\":\"t\"}") === "");
 test(outboxLease("") === "");
 test(outboxLease("Email") === "");
 test(outboxLease("telemetry") === "");
@@ -2566,6 +2583,7 @@ function main(op: string, value: string): void {
     if (op === "outboxAgain") { console.log(outboxAgain(value)); }
     if (op === "outboxWait") { console.log(outboxWait(value)); }
     if (op === "outboxLease") { console.log(outboxLease(value)); }
+    if (op === "containerStep") { console.log(containerStep(value)); }
     if (op === "cutoverMark") { console.log(cutoverMark(value)); }
     if (op === "cutoverFrom") { console.log(cutoverFrom(value)); }
     if (op === "turnstileMode") { console.log(turnstileMode(value)); }
