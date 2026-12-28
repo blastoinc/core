@@ -76,7 +76,7 @@ export async function passwordHash(password: string, salt: string) {
 
 let cached: { issuer: string; expires: number; keys: (JsonWebKey & { kid: string })[] } | undefined
 
-async function accessLogin(config: Access, assertion: string) {
+export async function accessLogin(config: Access, assertion: string) {
   try {
     const parts = assertion.split(".")
     if (parts.length !== 3) return false
@@ -204,13 +204,13 @@ export async function authenticate(fleet: Fleet, login: unknown, password: unkno
   return found && latest && latest.user.id === found.user.id && equal(hashed, latest.password) ? latest.user : null
 }
 
-export async function signedIn(owner: Owner | null, request: Request) {
+export async function signedIn(owner: Owner | null, request: Request, verifyAccess = accessLogin) {
   if (!owner) return false
   const value = sessionCookie(request) || ""
   const expires = value.split(".")[0]
   if (Number(expires) > Date.now() && equal(value, await session(owner, expires))) return true
   const assertion = request.headers.get("Cf-Access-Jwt-Assertion")
-  return !!(assertion && owner.access && await accessLogin(owner.access, assertion))
+  return !!(assertion && owner.access && await verifyAccess(owner.access, assertion))
 }
 
 function providers(data: Data, owner: Owner | null) {
@@ -227,7 +227,7 @@ const success = (cookie: string) => Response.json({}, { headers: { "Set-Cookie":
 
 export async function account(fleet: Fleet, owner: Owner | null, path: string, method: string, data: Data,
                               signed: boolean, admin: boolean, setupToken?: string, legacy = false, notify?: Notify,
-                              env: SignupEnv = {}, lang: Language = "en", current?: Session | null) {
+                              env: SignupEnv = {}, lang: Language = "en", current?: Session | null, redeemInvite = redeem) {
   const gate = decide("accountGate", { method, path, signed, owner: !!owner, setup_token: !!setupToken, legacy,
     token_matches: path === "/auth/setup" && !!setupToken && typeof data.setup_token === "string" && equal(data.setup_token, setupToken) })
   if (gate === "settings" && owner) {
@@ -271,7 +271,7 @@ export async function account(fleet: Fleet, owner: Owner | null, path: string, m
   let verification
   if (!owner) {
     next.email = address(data.email) || address(username) || address(next.access?.email)
-    const error = await redeem(env, inviteCode, username, next.email || "", lang)
+    const error = await redeemInvite(env, inviteCode, username, next.email || "", lang)
     if (error) return error
     if (next.email) verification = await issue(next, "email_verification")
   } else {

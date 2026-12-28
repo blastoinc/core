@@ -2,31 +2,42 @@
 // written in the same atomic write as the change, so the work happens if the change was kept and
 // not otherwise. The work itself runs afterwards, outside any write.
 import { ask, decide, holds } from "../blasto-policy"
+import type { Session } from "../auth"
 import { Hub } from "../connectors"
 import { deliver, resolve } from "../email"
 import type { Fleet } from "../fleet"
 import type { Env } from "../index"
+import { logoutRequests, sendLogoutRequests } from "../idp"
 import { withHubProvider } from "./hub_provider"
 import { RequestEffectChanged } from "./request_effects"
-import { withFleet } from "./request"
-import { openStore, type Statement, type Store } from "./store"
+import { serviceTools, withFleet } from "./request"
+import { openStore, StorageUnavailable, type Statement, type Store } from "./store"
 
 export type Effect =
   | { topic: "email", payload: { to: string, kind: Parameters<typeof deliver>[3], message: string } }
   | { topic: "oauth", payload: { origin: string, user: string } }
+  | { topic: "logout", payload: { origin: string, sessions: Pick<Session, "sid" | "user_id">[] } }
 
-/**
- * The statement that queues one piece of work, and the ID of its row. While a row with the same
- * `key` waits, a second one is not queued: the ID then names no row.
- */
-export function queued(dialect: Store["dialect"], effect: Effect, key: string, now = Date.now()): { id: string, statement: Statement } {
-  const id = crypto.randomUUID()
-  // The table has two unique keys. The ID is new, so only the key can clash, and a clash changes nothing.
-  const insert = "INSERT INTO core_outbox (id, topic, dedupe_key, status, due_at, attempts, payload) VALUES (?,?,?,'pending',?,0,?)"
-  return { id, statement: {
-    sql: insert + (dialect === "mysql" ? " AS incoming ON DUPLICATE KEY UPDATE dedupe_key=core_outbox.dedupe_key" : " ON CONFLICT(dedupe_key) DO NOTHING"),
-    params: [id, effect.topic, key, now, JSON.stringify(effect.payload)],
-  } }
+/** Seal new payloads before they reach SQL. Keep reading rows queued before payload encryption. */
+export function outboxFor(env: Env, store: Store) {
+  const secret = env.BLASTO_MASTER_KEY || env.CORE_SECRET_KEY || env.FOREMAN_SECRET_KEY || env.BLASTO_CONNECTOR_KEY
+  const { seal, open } = serviceTools(env, store, secret)
+  return {
+    /** A duplicate key leaves the original row in place. The new ID then names no row. */
+    async queue(effect: Effect, key: string, now = Date.now()): Promise<{ id: string, statement: Statement }> {
+      const id = crypto.randomUUID()
+      const sealed = await seal(effect.payload).catch(error => { throw new StorageUnavailable("cannot seal outbox payload", error) })
+      const insert = "INSERT INTO core_outbox (id, topic, dedupe_key, status, due_at, attempts, payload) VALUES (?,?,?,'pending',?,0,?)"
+      return { id, statement: {
+        sql: insert + (store.dialect === "mysql" ? " AS incoming ON DUPLICATE KEY UPDATE dedupe_key=core_outbox.dedupe_key" : " ON CONFLICT(dedupe_key) DO NOTHING"),
+        params: [id, effect.topic, key, now, JSON.stringify({ sealed })],
+      } }
+    },
+    async read(payload: string): Promise<unknown> {
+      const saved = JSON.parse(payload)
+      return Object.hasOwn(saved, "sealed") ? open(saved.sealed) : saved
+    },
+  }
 }
 
 // Each answers whether the work is done. One that is not done, or throws, is tried again when its lease runs out.
@@ -35,6 +46,11 @@ const work: { [T in Effect["topic"]]: (env: Env, payload: Extract<Effect, { topi
   async email(env, { to, kind, message }) {
     const config = await withFleet(env, [], fleet => resolve(env, fleet), "outbox:email")
     return deliver(env, config, to, kind, message)
+  },
+  async logout(env, { origin, sessions }) {
+    const requests = await withFleet(env, [], fleet => logoutRequests(fleet, env, origin, sessions), "outbox:logout")
+    const statuses = await sendLogoutRequests(requests)
+    return statuses.every(status => !holds("outboxAgain", String(status)))
   },
   // Read the accounts, ask the providers, then save what they answered for the accounts that did not
   // change in the meantime. The row's lease keeps a second renewal for the same user away meanwhile.
@@ -70,7 +86,8 @@ export async function renewFirst(env: Env, origin: string, owner: (fleet: Fleet)
   if (!user) return
   const store = await openStore(env), key = "oauth:" + user, started = Date.now()
   try {
-    await store.atomic([queued(store.dialect, { topic: "oauth", payload: { origin, user } }, key).statement])
+    const { statement } = await outboxFor(env, store).queue({ topic: "oauth", payload: { origin, user } }, key)
+    await store.atomic([statement])
     for (let tried = false; !tried;) {
       const [row] = await store.query("SELECT id FROM core_outbox WHERE dedupe_key=?", [key])
       if (!row) return
@@ -91,6 +108,7 @@ export async function renewFirst(env: Env, origin: string, owner: (fleet: Fleet)
 export async function drain(env: Env, ids?: string[], tried?: (id: string) => void) {
   const store = await openStore(env)
   try {
+    const outbox = outboxFor(env, store)
     const started = Date.now(), owner = crypto.randomUUID(), most = Number(ask("storeBatch", store.dialect))
     const columns = "SELECT id, topic, status, due_at, lease_until, attempts, payload FROM core_outbox WHERE "
     const named = ids?.slice(0, most)
@@ -123,7 +141,8 @@ export async function drain(env: Env, ids?: string[], tried?: (id: string) => vo
           .catch(error => console.error("outbox lease", String(error)))
       }, seconds * 1000 / 3)
       try {
-        ok = await (work[topic] as (env: Env, payload: unknown) => Promise<boolean>)(env, JSON.parse(String(row.payload)))
+        const payload = await outbox.read(String(row.payload))
+        ok = await (work[topic] as (env: Env, payload: unknown) => Promise<boolean>)(env, payload)
       } catch (error) {
         // Never the payload: it can hold an address or a message.
         console.error("outbox work failed", { topic, attempts: attempts + 1, detail: (error instanceof Error ? error.name : "error") })

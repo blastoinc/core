@@ -10,11 +10,11 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, storeGitHubCacheChange, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
-import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
+import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, storeGitHubCacheChange, storeAuthRuntime, dashboardTiming, dashboardPage, dashboardCursor, dashboardPageTail, dashboardNext, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
+import { turnstileMode, turnstilePath, turnstileAttempt, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
-import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
-import { signupReply, offlineInvite } from "./signup.blasto";
+import { accountGate, githubBrowser, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
+import { signupReply, offlineInvite, signupLease } from "./signup.blasto";
 import { scheduleRoute, scheduleTrigger, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
 import { contextScrub, importLimits, importFile, importZip, importFormat, importAuthor, importCandidate, importCommit, importChoice, contextRoute, contextEntry, contextMerge, globalContextAdmin, contextPlan, contextEpoch, contextWrite, contextVisible, contextPeer, contextCard, contextMemory, contextBudget, peerUrl, learnsFromJob } from "./context.blasto";
 import {
@@ -22,14 +22,14 @@ import {
 } from "./facts.blasto";
 import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordEndpoint } from "./vault.blasto";
 import { stackRoute, stackAllowed, stackVersion, stackReport, stackConnected, stackAction, stackPending, stackAutomatic, releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
-import { workerNeeds, workerReport, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
+import { workerNeeds, workerReport, syncJobStatus, syncReview, syncStorageJobs, syncSnapshotUnchanged, syncEventLimit, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
-import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubRepoPaging, githubMatch, githubCacheWindow, githubRoute, githubAppId, githubCreate, githubCreateStatus } from "./vcs.blasto";
+import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubRepoPaging, githubMatch, githubCacheWindow, githubRoute, githubAppId, githubCreate, githubCreateStatus, githubRepoPageLink } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute, mailStep } from "./mail.blasto";
 import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, connectionCallback, callbackCompany, connectionProjects, connectionLabel, connectionName, clientField, databasePlan, databaseSignIn, databaseStep, databaseOutcome } from "./connectors.blasto";
-import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
+import { idpRoute, idpManages, indexedIntrospectionUser, indexedIntrospectionService, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
 import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
 
@@ -425,6 +425,16 @@ test(tenantUser("{\"\":\"s3:a/b\"}") === false);
 test(tenantUser("{\"\":\"s1:a\"}") === true);
 test(tenantUser("{\"\":\"s0:\"}") === false);
 test(tenantUser("{\"\":\"s101:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}") === true);
+test(githubBrowser("{\"\":\"o5\",\"/step\":\"s4:flow\",\"/cookie_match\":\"t\",\"/state_match\":\"t\",\"/expires\":\"i1000\",\"/now\":\"i999\"}") === "ok");
+test(githubBrowser("{\"\":\"o5\",\"/step\":\"s4:flow\",\"/cookie_match\":\"t\",\"/state_match\":\"t\",\"/expires\":\"i1000\",\"/now\":\"i1001\"}") === "deny");
+test(githubBrowser("{\"\":\"o5\",\"/step\":\"s4:flow\",\"/cookie_match\":\"f\",\"/state_match\":\"t\",\"/expires\":\"i1000\",\"/now\":\"i999\"}") === "deny");
+test(githubBrowser("{\"\":\"o3\",\"/step\":\"s8:consumed\",\"/taken\":\"t\",\"/owner_current\":\"t\"}") === "ok");
+test(githubBrowser("{\"\":\"o3\",\"/step\":\"s8:consumed\",\"/taken\":\"f\",\"/owner_current\":\"t\"}") === "deny");
+test(githubBrowser("{\"\":\"o3\",\"/step\":\"s8:consumed\",\"/taken\":\"t\",\"/owner_current\":\"f\"}") === "deny");
+test(githubBrowser("{\"\":\"o2\",\"/step\":\"s8:consumed\",\"/taken\":\"t\"}") === "deny");
+test(githubBrowser("{\"\":\"o4\",\"/step\":\"s7:account\",\"/owner_current\":\"t\",\"/login\":\"s3:sam\",\"/expected\":\"s3:Sam\"}") === "ok");
+test(githubBrowser("{\"\":\"o4\",\"/step\":\"s7:account\",\"/owner_current\":\"f\",\"/login\":\"s3:sam\",\"/expected\":\"s3:Sam\"}") === "deny");
+test(githubBrowser("{\"\":\"o4\",\"/step\":\"s7:account\",\"/owner_current\":\"t\",\"/login\":\"s2:Jo\",\"/expected\":\"s3:Sam\"}") === "deny");
 test(passwordOk("{\"\":\"i7\"}") === false);
 test(passwordOk("{\"\":\"i8\"}") === true);
 test(passwordOk("{\"\":\"i1024\"}") === true);
@@ -886,6 +896,19 @@ test(storeServes("{\"\":\"o6\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/
 test(storeServes("{\"\":\"o6\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/state\":\"s8:verified\",\"/object\":\"t\",\"/frozen\":\"t\",\"/same\":\"f\"}") === "unavailable");
 test(storeServes("{\"\":\"o5\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/state\":\"s8:verified\",\"/object\":\"t\",\"/frozen\":\"t\"}") === "unavailable");
 test(storeServes("{\"\":\"o5\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/state\":\"s8:verified\",\"/object\":\"t\",\"/same\":\"t\"}") === "unavailable");
+test(storeAuthRuntime("account") === true);
+test(storeAuthRuntime("identity") === true);
+test(storeAuthRuntime("identity-admin") === true);
+test(storeAuthRuntime("sso") === true);
+test(storeAuthRuntime("github-browser") === true);
+test(storeAuthRuntime("qr") === true);
+test(storeAuthRuntime("access") === true);
+test(storeAuthRuntime("recovery") === true);
+test(storeAuthRuntime("profile") === true);
+test(storeAuthRuntime("job") === false);
+test(storeAuthRuntime("introspect") === false);
+test(storeAuthRuntime("secrets") === false);
+test(storeAuthRuntime("later") === false);
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/nodes/tokens\",\"/waits\":\"f\"}") === "token");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/nodes/register\",\"/waits\":\"f\"}") === "register");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s23:/api/nodes/n1/heartbeat\",\"/waits\":\"f\"}") === "heartbeat");
@@ -895,6 +918,75 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/nodes/
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/n1/revoke\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/nodes/n1/claim/x\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s18:/api/nodes/secrets\",\"/waits\":\"f\"}") === "secrets");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s11:/api/events\",\"/waits\":\"f\"}") === "events");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s11:/api/events\",\"/waits\":\"f\"}") === "later");
+test(dashboardTiming("{\"\":\"o1\",\"/route\":\"s6:events\"}") === "{\"pollMs\":1000,\"closeMs\":55000}");
+test(dashboardTiming("{\"\":\"o2\",\"/route\":\"s3:job\",\"/poll\":\"i0\"}") === "500");
+test(dashboardTiming("{\"\":\"o2\",\"/route\":\"s3:job\",\"/poll\":\"i1\"}") === "1000");
+test(dashboardTiming("{\"\":\"o0\"}") === "");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/workers\",\"/waits\":\"f\"}") === "dashboard");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s13:/api/projects\",\"/waits\":\"f\"}") === "projects");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s13:/api/projects\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/sync/heartbeat\",\"/waits\":\"f\"}") === "sync-heartbeat");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/sync/heartbeat\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s10:/api/state\",\"/waits\":\"f\"}") === "later");
+test(dashboardPage("{\"\":\"o2\",\"/limit\":\"z\",\"/cursor\":\"f\"}") === "{\"size\":100,\"limit\":0}");
+test(dashboardPage("{\"\":\"o2\",\"/limit\":\"z\",\"/cursor\":\"t\"}") === "{\"size\":100,\"limit\":100}");
+test(dashboardPage("{\"\":\"o2\",\"/limit\":\"s2:25\",\"/cursor\":\"f\"}") === "{\"size\":100,\"limit\":25}");
+test(dashboardPage("{\"\":\"o2\",\"/limit\":\"s3:101\",\"/cursor\":\"f\"}") === "{\"size\":100,\"limit\":-1}");
+test(dashboardCursor("{\"\":\"o1\",\"/cursor\":\"z\"}") === "{\"second\":false,\"after\":null}");
+test(dashboardCursor("{\"\":\"o1\",\"/cursor\":\"s2:1:\"}") === "{\"second\":true,\"after\":null}");
+test(dashboardCursor("{\"\":\"o1\",\"/cursor\":\"s6:0:item\"}") === "{\"second\":false,\"after\":\"item\"}");
+test(dashboardCursor("{\"\":\"o1\",\"/cursor\":\"s6:2:item\"}") === "null");
+test(dashboardPageTail("{\"\":\"o3\",\"/limit\":\"i2\",\"/rows\":\"i2\",\"/next\":\"s4:item\"}") === "{\"next\":\"0:item\",\"size\":0,\"include\":false}");
+test(dashboardPageTail("{\"\":\"o2\",\"/limit\":\"i2\",\"/rows\":\"i2\"}") === "{\"next\":null,\"size\":1,\"include\":false}");
+test(dashboardPageTail("{\"\":\"o2\",\"/limit\":\"i7\",\"/rows\":\"i2\"}") === "{\"next\":null,\"size\":5,\"include\":true}");
+test(dashboardNext("{\"\":\"o2\",\"/include\":\"t\",\"/next\":\"s4:item\"}") === "1:item");
+test(dashboardNext("{\"\":\"o2\",\"/include\":\"f\",\"/rows\":\"i1\"}") === "1:");
+test(dashboardNext("{\"\":\"o2\",\"/include\":\"f\",\"/rows\":\"i0\"}") === "");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s1:/\",\"/waits\":\"f\"}") === "account");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s9:/security\",\"/waits\":\"f\"}") === "account");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s11:/auth/setup\",\"/waits\":\"f\"}") === "account");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s11:/auth/login\",\"/waits\":\"f\"}") === "account");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s12:/auth/logout\",\"/waits\":\"f\"}") === "account");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s18:/api/auth/settings\",\"/waits\":\"f\"}") === "account");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s18:/api/auth/password\",\"/waits\":\"f\"}") === "account");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s15:/api/auth/token\",\"/waits\":\"f\"}") === "account");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s25:/api/auth/forgot-password\",\"/waits\":\"f\"}") === "recovery");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s24:/api/auth/reset-password\",\"/waits\":\"f\"}") === "recovery");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s30:/api/auth/verify-email/confirm\",\"/waits\":\"f\"}") === "recovery");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/auth/qr/status\",\"/waits\":\"f\"}") === "qr");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/auth/qr/approve\",\"/waits\":\"f\"}") === "qr");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/users\",\"/waits\":\"f\"}") === "access");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s5:PATCH\",\"/path\":\"s18:/api/users/u/mfa/m\",\"/waits\":\"f\"}") === "access");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:PUT\",\"/path\":\"s15:/api/mfa/policy\",\"/waits\":\"f\"}") === "access");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s15:/api/rbac/check\",\"/waits\":\"f\"}") === "access");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/app-switcher\",\"/waits\":\"f\"}") === "profile");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s33:/.well-known/openid-configuration\",\"/waits\":\"f\"}") === "identity");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s22:/.well-known/jwks.json\",\"/waits\":\"f\"}") === "identity");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s10:/authorize\",\"/waits\":\"f\"}") === "identity");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s6:/token\",\"/waits\":\"f\"}") === "identity");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s9:/userinfo\",\"/waits\":\"f\"}") === "identity");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s11:/introspect\",\"/waits\":\"f\"}") === "introspect");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s11:/introspect\",\"/waits\":\"f\"}") === "identity");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s7:/revoke\",\"/waits\":\"f\"}") === "identity");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s7:/logout\",\"/waits\":\"f\"}") === "identity");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s23:/api/admin/sso/sessions\",\"/waits\":\"f\"}") === "identity-admin");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/auth/sso/start\",\"/waits\":\"f\"}") === "sso");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s22:/api/auth/sso/callback\",\"/waits\":\"f\"}") === "sso");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/auth/sso/handoff\",\"/waits\":\"f\"}") === "sso");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:PUT\",\"/path\":\"s21:/api/admin/sso/config\",\"/waits\":\"f\"}") === "sso");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s32:/api/auth/sso/backchannel-logout\",\"/waits\":\"f\"}") === "sso");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s25:/api/auth/forgot-password\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/auth/qr/create\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/auth/sso/callback\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s31:/api/admin/sso/clients/id/extra\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s15:/api/email/test\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s18:/auth/github/login\",\"/waits\":\"f\"}") === "github-browser");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s21:/auth/github/callback\",\"/waits\":\"f\"}") === "github-browser");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/auth/github/callback\",\"/waits\":\"f\"}") === "github-browser");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s18:/auth/github/login\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/github/repos\",\"/waits\":\"f\"}") === "github-repos");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s25:/api/connectors/providers\",\"/waits\":\"f\"}") === "connector-local");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s5:PATCH\",\"/path\":\"s32:/api/connectors/accounts/example\",\"/waits\":\"f\"}") === "connector-local");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:PUT\",\"/path\":\"s26:/api/ai/keys/global/openai\",\"/waits\":\"f\"}") === "connector-local");
@@ -950,12 +1042,13 @@ test(outboxWait("{\"\":\"o1\",\"/waited\":\"i5000\"}") === "go");
 test(outboxWait("{\"\":\"o0\"}") === "go");
 test(outboxLease("email") === "60");
 test(outboxLease("oauth") === "60");
+test(outboxLease("logout") === "60");
 test(outboxLease("") === "");
 test(outboxLease("Email") === "");
 test(outboxLease("telemetry") === "");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/tasks/submit\",\"/waits\":\"f\"}") === "submit");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"f\"}") === "job");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/github/repos\",\"/waits\":\"f\"}") === "github-repos");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"t\"}") === "job-wait");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/github/repos\",\"/waits\":\"f\"}") === "github-repos");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/github/pulls\",\"/waits\":\"f\"}") === "github-pulls");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/github/pulls/link\",\"/waits\":\"f\"}") === "github-pulls");
@@ -971,12 +1064,11 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s23:/api/nodes
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/nodes/model-route\",\"/waits\":\"f\"}") === "model-pool");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s24:/api/nodes/model-release\",\"/waits\":\"f\"}") === "model-pool");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s22:/api/nodes/model-route\",\"/waits\":\"f\"}") === "later");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"t\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s25:/api/nodes/n1/heartbeat/x\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/nodes//heartbeat\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/container\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/nodes/tokens\",\"/waits\":\"f\"}") === "later");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/state\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/state\",\"/waits\":\"f\"}") === "dashboard");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s9:/api/jobs\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/jobs/\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/jobs/t1/logs\",\"/waits\":\"f\"}") === "later");
@@ -984,8 +1076,6 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s12:/api/jobs/
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s6:DELETE\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/tasks/submit/x\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s16:/api/tasks/other\",\"/waits\":\"f\"}") === "later");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s11:/auth/login\",\"/waits\":\"f\"}") === "later");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s1:/\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s16:api/nodes/tokens\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/x/api/nodes/tokens\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/API/nodes/tokens\",\"/waits\":\"f\"}") === "later");
@@ -1039,6 +1129,9 @@ test(turnstilePath("{\"\":\"o2\",\"/path\":\"s10:/authorize\",\"/password\":\"t\
 test(turnstilePath("{\"\":\"o2\",\"/path\":\"s10:/authorize\",\"/password\":\"f\"}") === "{\"limit\":20,\"counted\":false,\"action\":\"\"}");
 test(turnstilePath("{\"\":\"o2\",\"/path\":\"s11:/auth/setup\",\"/password\":\"t\"}") === "{\"limit\":0,\"counted\":false,\"action\":\"setup\"}");
 test(turnstilePath("{\"\":\"o2\",\"/path\":\"s24:/api/auth/reset-password\",\"/password\":\"t\"}") === "{\"limit\":10,\"counted\":true,\"action\":\"\"}");
+test(turnstileAttempt("{\"/now\":\"i1000000\",\"/limit\":\"i2\",\"/hits\":\"a2\",\"/hits/0\":\"i100000\",\"/hits/1\":\"i100001\"}") === "{\"allowed\":true,\"hits\":[100001,1000000],\"expires\":1900000}");
+test(turnstileAttempt("{\"/now\":\"i1000000\",\"/limit\":\"i2\",\"/hits\":\"a2\",\"/hits/0\":\"i100001\",\"/hits/1\":\"i999999\"}") === "{\"allowed\":false,\"hits\":[100001,999999],\"expires\":1899999}");
+test(turnstileAttempt("{\"/now\":\"i1000000\",\"/limit\":\"i2\",\"/hits\":\"z\"}") === "null");
 test(turnstileVerdict("{\"\":\"o5\",\"/success\":\"t\",\"/result_hostname\":\"s6:h.test\",\"/result_action\":\"s5:login\",\"/hostname\":\"s6:H.TEST\",\"/expected_action\":\"s5:login\"}") === true);
 test(turnstileVerdict("{\"\":\"o5\",\"/success\":\"t\",\"/result_hostname\":\"s6:h.test\",\"/result_action\":\"s5:login\",\"/hostname\":\"s0:\",\"/expected_action\":\"s5:login\"}") === false);
 test(turnstileVerdict("{\"\":\"o5\",\"/success\":\"t\",\"/result_hostname\":\"s6:h.test\",\"/result_action\":\"s5:login\",\"/hostname\":\"s6:H.TEST\",\"/expected_action\":\"s5:setup\"}") === false);
@@ -1077,6 +1170,9 @@ test(signupReply("{\"\":\"o2\",\"/status\":\"i200\",\"/body\":\"o3\",\"/body/ok\
 test(offlineInvite("{\"\":\"o2\",\"/codes\":\"s3:ABC\",\"/code\":\"s3:ABC\"}") === true);
 test(offlineInvite("{\"\":\"o2\",\"/codes\":\"s1:,\",\"/code\":\"s3:ABC\"}") === false);
 test(offlineInvite("{\"\":\"o2\",\"/codes\":\"s7:X , ABC\",\"/code\":\"s3:ABC\"}") === true);
+test(signupLease("invite") === "60");
+test(signupLease("sso-policy") === "60");
+test(signupLease("") === "");
 test(mailAddress("a@b.c") === true);
 test(mailAddress("") === false);
 test(mailAddress("a@b.co.uk") === true);
@@ -1380,6 +1476,31 @@ test(deployRun("{\"\":\"o3\",\"/status\":\"z\",\"/conclusion\":\"z\",\"/age\":\"
 test(deployRun("{\"\":\"o3\",\"/status\":\"s9:completed\",\"/conclusion\":\"z\",\"/age\":\"x\"}") === "failed");
 test(deployRun("{\"\":\"o3\",\"/status\":\"s9:completed\",\"/conclusion\":\"s7:success\",\"/age\":\"x\"}") === "rollout");
 test(deployRun("{\"\":\"o3\",\"/status\":\"s9:completed\",\"/conclusion\":\"s7:success\",\"/age\":\"i120001\"}") === "stale");
+test(syncJobStatus("{\"\":\"o2\",\"/status\":\"s7:running\",\"/previous\":\"z\"}") === "{\"audit\":\"reported\",\"mail\":\"\",\"stoppable\":true}");
+test(syncJobStatus("{\"\":\"o2\",\"/status\":\"s7:running\",\"/previous\":\"s7:running\"}") === "{\"audit\":\"\",\"mail\":\"\",\"stoppable\":true}");
+test(syncJobStatus("{\"\":\"o2\",\"/status\":\"s6:review\",\"/previous\":\"s7:running\"}") === "{\"audit\":\"finish\",\"mail\":\"activity\",\"stoppable\":false}");
+test(syncJobStatus("{\"\":\"o2\",\"/status\":\"s11:needs_human\",\"/previous\":\"z\"}") === "{\"audit\":\"\",\"mail\":\"human_needed\",\"stoppable\":true}");
+test(syncJobStatus("{\"\":\"o2\",\"/status\":\"s7:blocked\",\"/previous\":\"s7:blocked\"}") === "{\"audit\":\"\",\"mail\":\"\",\"stoppable\":false}");
+test(syncJobStatus("{\"\":\"o2\",\"/status\":\"s9:completed\",\"/previous\":\"z\"}") === "{\"audit\":\"\",\"mail\":\"\",\"stoppable\":false}");
+test(syncReview("{\"\":\"o3\",\"/unchanged\":\"t\",\"/review\":\"f\",\"/same_result\":\"f\"}") === "keep");
+test(syncReview("{\"\":\"o3\",\"/unchanged\":\"f\",\"/review\":\"t\",\"/same_result\":\"t\"}") === "carry");
+test(syncReview("{\"\":\"o3\",\"/unchanged\":\"f\",\"/review\":\"t\",\"/same_result\":\"f\"}") === "reset");
+test(syncReview("{\"\":\"o3\",\"/unchanged\":\"f\",\"/review\":\"f\",\"/same_result\":\"t\"}") === "reset");
+test(syncStorageJobs("{\"\":\"a0\"}") === "[]");
+test(syncStorageJobs("{\"\":\"a1\",\"/0\":\"o4\",\"/0/owner\":\"f\",\"/0/project\":\"t\",\"/0/incoming\":\"t\",\"/0/worker\":\"t\"}") === "[\"conflict\"]");
+test(syncStorageJobs("{\"\":\"a1\",\"/0\":\"o4\",\"/0/owner\":\"t\",\"/0/project\":\"f\",\"/0/incoming\":\"t\",\"/0/worker\":\"f\"}") === "[\"conflict\"]");
+test(syncStorageJobs("{\"\":\"a1\",\"/0\":\"o4\",\"/0/owner\":\"t\",\"/0/project\":\"t\",\"/0/incoming\":\"t\",\"/0/worker\":\"t\"}") === "[\"keep\"]");
+test(syncStorageJobs("{\"\":\"a1\",\"/0\":\"o4\",\"/0/owner\":\"t\",\"/0/project\":\"t\",\"/0/incoming\":\"f\",\"/0/worker\":\"t\"}") === "[\"remove\"]");
+test(syncStorageJobs("{\"\":\"a1\",\"/0\":\"o4\",\"/0/owner\":\"t\",\"/0/project\":\"t\",\"/0/incoming\":\"t\",\"/0/worker\":\"f\"}") === "[\"outside\"]");
+test(syncSnapshotUnchanged("{\"\":\"o6\",\"/summary\":\"t\",\"/job_count\":\"t\",\"/job_changes\":\"i0\",\"/events\":\"i0\",\"/ack\":\"i0\",\"/commands\":\"i0\"}") === true);
+test(syncSnapshotUnchanged("{\"\":\"o6\",\"/summary\":\"f\",\"/job_count\":\"t\",\"/job_changes\":\"i0\",\"/events\":\"i0\",\"/ack\":\"i0\",\"/commands\":\"i0\"}") === false);
+test(syncSnapshotUnchanged("{\"\":\"o6\",\"/summary\":\"t\",\"/job_count\":\"f\",\"/job_changes\":\"i0\",\"/events\":\"i0\",\"/ack\":\"i0\",\"/commands\":\"i0\"}") === false);
+test(syncSnapshotUnchanged("{\"\":\"o6\",\"/summary\":\"t\",\"/job_count\":\"t\",\"/job_changes\":\"i1\",\"/events\":\"i0\",\"/ack\":\"i0\",\"/commands\":\"i0\"}") === false);
+test(syncSnapshotUnchanged("{\"\":\"o6\",\"/summary\":\"t\",\"/job_count\":\"t\",\"/job_changes\":\"i0\",\"/events\":\"i1\",\"/ack\":\"i0\",\"/commands\":\"i0\"}") === false);
+test(syncSnapshotUnchanged("{\"\":\"o6\",\"/summary\":\"t\",\"/job_count\":\"t\",\"/job_changes\":\"i0\",\"/events\":\"i0\",\"/ack\":\"i1\",\"/commands\":\"i0\"}") === false);
+test(syncSnapshotUnchanged("{\"\":\"o6\",\"/summary\":\"t\",\"/job_count\":\"t\",\"/job_changes\":\"i0\",\"/events\":\"i0\",\"/ack\":\"i0\",\"/commands\":\"i1\"}") === false);
+test(syncEventLimit("") === "2000");
+test(syncEventLimit("other") === "");
 test(workerReport("{\"\":\"o2\"}") === true);
 test(workerReport("{\"\":\"o2\",\"/telemetry\":\"t\"}") === false);
 test(workerReport("{\"\":\"o2\",\"/capabilities\":\"t\"}") === false);
@@ -1604,6 +1725,12 @@ test(githubOrg("bad_org") === false);
 test(githubQuery("") === true);
 test(githubQuery("core") === true);
 test(githubRepoPaging("") === "{\"pageSize\":100,\"maxPages\":100,\"parallel\":4,\"waitMs\":5000,\"pollMs\":250}");
+test(githubRepoPageLink("{\"\":\"o5\",\"/origin\":\"s22:https://api.github.com\",\"/path\":\"s11:/user/repos\",\"/page\":\"i5\",\"/page_size\":\"i2\",\"/per_page\":\"s1:2\"}") === true);
+test(githubRepoPageLink("{\"\":\"o5\",\"/origin\":\"s22:https://api.github.net\",\"/path\":\"s11:/user/repos\",\"/page\":\"i5\",\"/page_size\":\"i2\",\"/per_page\":\"s1:2\"}") === false);
+test(githubRepoPageLink("{\"\":\"o5\",\"/origin\":\"s22:https://api.github.com\",\"/path\":\"s11:/user/teams\",\"/page\":\"i5\",\"/page_size\":\"i2\",\"/per_page\":\"s1:2\"}") === false);
+test(githubRepoPageLink("{\"\":\"o5\",\"/origin\":\"s22:https://api.github.com\",\"/path\":\"s11:/user/repos\",\"/page\":\"i5\",\"/page_size\":\"i2\",\"/per_page\":\"s2:02\"}") === false);
+test(githubRepoPageLink("{\"\":\"o5\",\"/origin\":\"s22:https://api.github.com\",\"/path\":\"s11:/user/repos\",\"/page\":\"n2.5\",\"/page_size\":\"i2\",\"/per_page\":\"s1:2\"}") === false);
+test(githubRepoPageLink("{\"\":\"o5\",\"/origin\":\"s22:https://api.github.com\",\"/path\":\"s11:/user/repos\",\"/page\":\"i1\",\"/page_size\":\"i2\",\"/per_page\":\"s1:2\"}") === false);
 test(githubMatch("{\"\":\"o2\",\"/full_name\":\"s13:blastoinc/core\",\"/q\":\"s4:Core\"}") === true);
 test(githubMatch("{\"\":\"o2\",\"/full_name\":\"s13:blastoinc/core\",\"/q\":\"s4:vibe\"}") === false);
 test(githubMatch("{\"\":\"o2\",\"/full_name\":\"s13:blastoinc/core\",\"/q\":\"s0:\"}") === true);
@@ -2597,6 +2724,20 @@ test(sessionLife("{}") === "{\"expires\":86400,\"cookie_age\":0}");
 test(idpManages("/api/admin/sso/clients") === true);
 test(idpManages("/api/admin/sso/x") === false);
 test(idpManages("/api/admin/sso/clients/a") === true);
+test(indexedIntrospectionUser("{\"\":\"o4\",\"/canonical_owner\":\"t\",\"/owner_present\":\"t\",\"/indexed_active\":\"i0\",\"/saved_active\":\"f\"}") === "canonical-owner");
+test(indexedIntrospectionUser("{\"\":\"o5\",\"/canonical_owner\":\"t\",\"/owner_present\":\"f\",\"/indexed_active\":\"i1\",\"/saved_active\":\"t\",\"/core_role\":\"s5:owner\"}") === "");
+test(indexedIntrospectionUser("{\"\":\"o4\",\"/canonical_owner\":\"f\",\"/indexed_active\":\"i1\",\"/saved_active\":\"t\",\"/core_role\":\"s5:owner\"}") === "fill-owner-apps");
+test(indexedIntrospectionUser("{\"\":\"o4\",\"/canonical_owner\":\"f\",\"/indexed_active\":\"i1\",\"/saved_active\":\"t\",\"/core_role\":\"s5:admin\"}") === "saved");
+test(indexedIntrospectionUser("{\"\":\"o4\",\"/canonical_owner\":\"f\",\"/indexed_active\":\"i0\",\"/saved_active\":\"t\",\"/core_role\":\"s5:owner\"}") === "");
+test(indexedIntrospectionUser("{\"\":\"o4\",\"/canonical_owner\":\"f\",\"/indexed_active\":\"i1\",\"/saved_active\":\"f\",\"/core_role\":\"s5:owner\"}") === "");
+test(indexedIntrospectionUser("{\"\":\"o4\",\"/canonical_owner\":\"f\",\"/indexed_active\":\"s1:1\",\"/saved_active\":\"t\",\"/core_role\":\"s5:owner\"}") === "");
+test(indexedIntrospectionUser("{\"\":\"o3\",\"/indexed_active\":\"i1\",\"/saved_active\":\"t\",\"/core_role\":\"s5:owner\"}") === "");
+test(indexedIntrospectionService("{\"\":\"o3\",\"/installation_match\":\"t\",\"/bearer\":\"t\",\"/canonical_owner\":\"f\"}") === true);
+test(indexedIntrospectionService("{\"\":\"o3\",\"/installation_match\":\"f\",\"/bearer\":\"t\",\"/canonical_owner\":\"t\"}") === true);
+test(indexedIntrospectionService("{\"\":\"o3\",\"/installation_match\":\"f\",\"/bearer\":\"t\",\"/canonical_owner\":\"f\"}") === false);
+test(indexedIntrospectionService("{\"\":\"o3\",\"/installation_match\":\"f\",\"/bearer\":\"f\",\"/canonical_owner\":\"t\"}") === false);
+test(indexedIntrospectionService("{\"\":\"o3\",\"/installation_match\":\"f\",\"/bearer\":\"s4:true\",\"/canonical_owner\":\"t\"}") === false);
+test(indexedIntrospectionService("{\"\":\"o0\"}") === false);
 test(redirectRegistered("{\"\":\"o2\",\"/uris\":\"a1\",\"/uris/0\":\"s15:https://a.co/cb\",\"/uri\":\"s15:https://a.co/cb\"}") === true);
 test(redirectRegistered("{\"\":\"o2\",\"/uris\":\"a1\",\"/uris/0\":\"s15:https://a.co/cb\",\"/uri\":\"s0:\"}") === false);
 test(redirectRegistered("{\"\":\"o2\",\"/uris\":\"a1\",\"/uris/0\":\"s32:http://127.0.0.1:*/auth/callback\",\"/uri\":\"s15:https://a.co/cb\"}") === false);
@@ -2838,6 +2979,12 @@ function main(op: string, value: string): void {
     if (op === "storeOutside") { console.log(storeOutside(value)); }
     if (op === "storeServes") { console.log(storeServes(value)); }
     if (op === "storeRoute") { console.log(storeRoute(value)); }
+    if (op === "dashboardTiming") { console.log(dashboardTiming(value)); }
+    if (op === "dashboardPage") { console.log(dashboardPage(value)); }
+    if (op === "dashboardCursor") { console.log(dashboardCursor(value)); }
+    if (op === "dashboardPageTail") { console.log(dashboardPageTail(value)); }
+    if (op === "dashboardNext") { console.log(dashboardNext(value)); }
+    if (op === "storeAuthRuntime") { console.log(storeAuthRuntime(value)); }
     if (op === "storeGitHubCacheChange") { console.log(storeGitHubCacheChange(value)); }
     if (op === "outboxTake") { console.log(outboxTake(value)); }
     if (op === "outboxAgain") { console.log(outboxAgain(value)); }
@@ -2847,6 +2994,7 @@ function main(op: string, value: string): void {
     if (op === "cutoverFrom") { console.log(cutoverFrom(value)); }
     if (op === "turnstileMode") { console.log(turnstileMode(value)); }
     if (op === "turnstilePath") { console.log(turnstilePath(value)); }
+    if (op === "turnstileAttempt") { console.log(turnstileAttempt(value)); }
     if (op === "turnstileVerdict") { console.log(turnstileVerdict(value)); }
     if (op === "browserRoute") { console.log(browserRoute(value)); }
     if (op === "browserAction") { console.log(browserAction(value)); }
@@ -2865,11 +3013,13 @@ function main(op: string, value: string): void {
     if (op === "qrRedeem") { console.log(qrRedeem(value)); }
     if (op === "qrApprove") { console.log(qrApprove(value)); }
     if (op === "qrStatus") { console.log(qrStatus(value)); }
+    if (op === "githubBrowser") { console.log(githubBrowser(value)); }
     if (op === "passwordOk") { console.log(passwordOk(value)); }
     if (op === "signInProviders") { console.log(signInProviders(value)); }
     if (op === "accessClaims") { console.log(accessClaims(value)); }
     if (op === "signupReply") { console.log(signupReply(value)); }
     if (op === "offlineInvite") { console.log(offlineInvite(value)); }
+    if (op === "signupLease") { console.log(signupLease(value)); }
     if (op === "scheduleRoute") { console.log(scheduleRoute(value)); }
     if (op === "scheduleTrigger") { console.log(scheduleTrigger(value)); }
     if (op === "scheduleSource") { console.log(scheduleSource(value)); }
@@ -2929,6 +3079,11 @@ function main(op: string, value: string): void {
     if (op === "crashLoop") { console.log(crashLoop(value)); }
     if (op === "workerNeeds") { console.log(workerNeeds(value)); }
     if (op === "workerReport") { console.log(workerReport(value)); }
+    if (op === "syncJobStatus") { console.log(syncJobStatus(value)); }
+    if (op === "syncReview") { console.log(syncReview(value)); }
+    if (op === "syncStorageJobs") { console.log(syncStorageJobs(value)); }
+    if (op === "syncSnapshotUnchanged") { console.log(syncSnapshotUnchanged(value).toString()); }
+    if (op === "syncEventLimit") { console.log(syncEventLimit(value)); }
     if (op === "smartRouting") { console.log(smartRouting(value)); }
     if (op === "routeCandidates") { console.log(routeCandidates(value)); }
     if (op === "rolloutRoute") { console.log(rolloutRoute(value)); }
@@ -2952,6 +3107,7 @@ function main(op: string, value: string): void {
     if (op === "vcsEndpoint") { console.log(vcsEndpoint(value)); }
     if (op === "githubQuery") { console.log(githubQuery(value)); }
     if (op === "githubRepoPaging") { console.log(githubRepoPaging(value)); }
+    if (op === "githubRepoPageLink") { console.log(githubRepoPageLink(value).toString()); }
     if (op === "githubMatch") { console.log(githubMatch(value)); }
     if (op === "githubCacheWindow") { console.log(githubCacheWindow(value)); }
     if (op === "githubRoute") { console.log(githubRoute(value)); }
@@ -3027,6 +3183,8 @@ function main(op: string, value: string): void {
     if (op === "connectionName") { console.log(connectionName(value)); }
     if (op === "idpRoute") { console.log(idpRoute(value)); }
     if (op === "idpManages") { console.log(idpManages(value)); }
+    if (op === "indexedIntrospectionUser") { console.log(indexedIntrospectionUser(value)); }
+    if (op === "indexedIntrospectionService") { console.log(indexedIntrospectionService(value)); }
     if (op === "redirectRegistered") { console.log(redirectRegistered(value)); }
     if (op === "clientUris") { console.log(clientUris(value)); }
     if (op === "clientRecord") { console.log(clientRecord(value)); }

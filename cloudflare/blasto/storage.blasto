@@ -1,8 +1,12 @@
 // Where data may be stored. src/storage.ts talks to the object stores.
 import {
     parsed, text, yes, given, isText, isRecord, isNull, isWhole, whole, amount, isNumber, units, listHas, alnum, madeOf,
-    lowerNumeric, isAlnum, numeric, trimmed, onlyFields, nonEmpty, isFlag
+    lowerNumeric, isAlnum, numeric, quoted, trimmed, onlyFields, nonEmpty, isFlag
 } from "./facts.blasto";
+import { accessHandles } from "./access.blasto";
+import { qrRoute } from "./auth.blasto";
+import { idpManages, idpRoute } from "./identity.blasto";
+import { mailRoute } from "./mail.blasto";
 import { connectorRoute } from "./connectors.blasto";
 
 export function ephemeral(): string { return "git_checkout sdk_cache build_cache browser_runtime scratch_tmp"; }
@@ -218,20 +222,42 @@ export function storeServes(value: string): string {
 /// that has not moved is refused with 503, never sent to the Durable Object. The first group is
 /// the life of a job, and the answer names the route: "token" for a new worker token, "register",
 /// "heartbeat", "claim", "secrets" and "complete" for a worker, "submit" for a new task and "job" for reading a job.
-/// `/waits` says the caller asked to wait for the job to change, which has not moved. The steps
+/// `/waits` says the caller asked to wait for the job to change. Sign-in and
+/// account routes use their own handlers, and introspection reads individual identity records. The steps
 /// of the move itself stay with the Durable Object and answer "move". Everything else, and
 /// missing facts, answer "later".
 export function storeRoute(value: string): string {
     const m = parsed(value);
     if (!isText(m, "/method") || !isText(m, "/path") || !isFlag(m, "/waits")) { return "later"; }
     const method = text(m, "/method");
-    if ((method === "GET" || method === "POST") && text(m, "/path") === "/api/github/repos") { return "github-repos"; }
-    if ((method === "GET" && text(m, "/path") === "/api/github/pulls") ||
-        (method === "POST" && ["/api/github/pulls/link", "/api/github/pulls/merge"].includes(text(m, "/path")))) { return "github-pulls"; }
-    if (method === "POST" && text(m, "/path") === "/api/v1/ai/route") { return "ai-app"; }
-    if (method === "POST" && ["/api/nodes/ai-chat", "/api/nodes/workers-ai"].includes(text(m, "/path"))) { return "ai-worker"; }
-    if (method === "POST" && ["/api/nodes/model-server", "/api/nodes/model-route", "/api/nodes/model-release"].includes(text(m, "/path"))) { return "model-pool"; }
-    const parts: string[] = text(m, "/path").slice(0, 1000).split("/");
+    const path = text(m, "/path");
+    if (method === "GET" && path === "/api/events") { return "events"; }
+    if (method === "GET" && (path === "/api/state" || path === "/api/workers")) { return "dashboard"; }
+    if (method === "GET" && path === "/api/projects") { return "projects"; }
+    if (method === "POST" && path === "/api/sync/heartbeat") { return "sync-heartbeat"; }
+    const call = method + " " + path;
+    const identity = idpRoute(call);
+    if (identity === "introspect") { return "introspect"; }
+    if (identity !== "") { return "identity"; }
+    if (idpManages(path)) { return "identity-admin"; }
+    if (qrRoute(call) !== "") { return "qr"; }
+    if (accessHandles(path)) { return "access"; }
+    if (["forgot", "reset", "verify-request", "verify-confirm"].includes(mailRoute(call))) { return "recovery"; }
+    if (["GET /", "GET /security", "GET /api/auth/settings", "POST /auth/setup", "POST /auth/login", "POST /auth/logout",
+         "POST /api/auth/password", "POST /api/auth/providers", "POST /api/auth/token"].includes(call)) { return "account"; }
+    if (["GET /auth/github/login", "GET /auth/github/callback", "POST /auth/github/callback"].includes(call)) { return "github-browser"; }
+    if (["GET /api/auth/sso/providers", "GET /api/auth/sso/start", "GET /api/auth/sso/callback", "POST /api/auth/sso/link/confirm",
+         "POST /api/auth/sso/handoff", "POST /api/auth/sso/logout", "POST /api/auth/sso/backchannel-logout",
+         "GET /api/admin/sso/config", "PUT /api/admin/sso/config"].includes(call)) { return "sso"; }
+    if (call === "GET /api/app-switcher" || call === "GET /api/preferences" || call === "POST /api/preferences" ||
+        path === "/api/profile/theme" || path === "/api/profile/chat") { return "profile"; }
+    if ((method === "GET" || method === "POST") && path === "/api/github/repos") { return "github-repos"; }
+    if ((method === "GET" && path === "/api/github/pulls") ||
+        (method === "POST" && ["/api/github/pulls/link", "/api/github/pulls/merge"].includes(path))) { return "github-pulls"; }
+    if (method === "POST" && path === "/api/v1/ai/route") { return "ai-app"; }
+    if (method === "POST" && ["/api/nodes/ai-chat", "/api/nodes/workers-ai"].includes(path)) { return "ai-worker"; }
+    if (method === "POST" && ["/api/nodes/model-server", "/api/nodes/model-route", "/api/nodes/model-release"].includes(path)) { return "model-pool"; }
+    const parts: string[] = path.slice(0, 1000).split("/");
     if ((parts[0] ?? "x") !== "" || (parts[1] ?? "") !== "api") { return "later"; }
     if (storeConnectorSettings(method, parts)) { return "connector-local"; }
     const group = parts[2] ?? "";
@@ -266,7 +292,7 @@ export function storeRoute(value: string): string {
     if (group === "vcs" && ["prs", "actions"].includes(name) && ["GET", "POST"].includes(method)) { return "vcs"; }
     if (group === "migration") { return parts.length === 4 ? "move" : "later"; }
     if (method === "GET") {
-        return group === "jobs" && parts.length === 4 && !yes(m, "/waits") ? "job" : "later";
+        return group === "jobs" && parts.length === 4 ? (yes(m, "/waits") ? "job-wait" : "job") : "later";
     }
     if (method !== "POST") { return "later"; }
     if (group === "tasks") { return parts.length === 4 && name === "submit" ? "submit" : "later"; }
@@ -275,6 +301,59 @@ export function storeRoute(value: string): string {
     if (parts.length !== 5) { return "later"; }
     const step = parts[4] ?? "";
     return step === "heartbeat" || step === "claim" || step === "complete" ? step : "later";
+}
+
+/// Timing of dashboard streams and job wait polls, in milliseconds.
+export function dashboardTiming(value: string): string {
+    const m = parsed(value);
+    const route = text(m, "/route");
+    if (route === "events") { return "{\"pollMs\":1000,\"closeMs\":55000}"; }
+    if (route === "job" && isWhole(m, "/poll")) { return whole(m, "/poll", 0) === 0 ? "500" : "1000"; }
+    return "";
+}
+
+/// Page size for dashboard reads. A missing cursor and limit keep the original full response.
+export function dashboardPage(value: string): string {
+    const m = parsed(value);
+    const raw = text(m, "/limit");
+    const size: i64 = 100;
+    let limit: i64 = yes(m, "/cursor") ? size : 0;
+    if (!isNull(m, "/limit")) {
+        limit = numeric(raw) && raw.chars() <= 3 ? i64(raw) : 0 - 1;
+        if (limit < 1 || limit > size) { limit = 0 - 1; }
+    }
+    return "{\"size\":" + size.toString() + ",\"limit\":" + limit.toString() + "}";
+}
+
+/// Decode the cursor for the first or second ordered list. An invalid cursor returns null.
+export function dashboardCursor(value: string): string {
+    const m = parsed(value);
+    if (isNull(m, "/cursor")) { return "{\"second\":false,\"after\":null}"; }
+    const cursor = text(m, "/cursor");
+    const second = cursor.startsWith("1:");
+    if (cursor.chars() > 385 || (!second && !cursor.startsWith("0:"))) { return "null"; }
+    const after = second ? cursor.stripPrefix("1:") : cursor.stripPrefix("0:");
+    return "{\"second\":" + (second ? "true" : "false") + ",\"after\":" + (after === "" ? "null" : quoted(after)) + "}";
+}
+
+/// After the first list, either continue it or use the space left for the second list.
+export function dashboardPageTail(value: string): string {
+    const m = parsed(value);
+    if (isText(m, "/next")) { return "{\"next\":" + quoted("0:" + text(m, "/next")) + ",\"size\":0,\"include\":false}"; }
+    const left = whole(m, "/limit", 0) - whole(m, "/rows", 0);
+    return "{\"next\":null,\"size\":" + Math.max(1, left).toString() + ",\"include\":" + (left > 0 ? "true" : "false") + "}";
+}
+
+/// Continue the second list if it has another page, including a row read only to see if it exists.
+export function dashboardNext(value: string): string {
+    const m = parsed(value);
+    if (yes(m, "/include")) { return isText(m, "/next") ? "1:" + text(m, "/next") : ""; }
+    return whole(m, "/rows", 0) > 0 ? "1:" : "";
+}
+
+/// Routes in the authentication unit use the shared auth lock and do not load connection secrets.
+export function storeAuthRuntime(route: string): boolean {
+    return ["account", "identity", "identity-admin", "sso", "github-browser", "qr", "access", "recovery", "profile"].includes(route);
 }
 
 /// Connector and AI settings that can be answered with stored state. Provider requests and
@@ -357,9 +436,9 @@ export function outboxWait(value: string): string {
 }
 
 /// How long, in seconds, whoever took a row of the outbox has before another may take it. The
-/// topics Core knows are "email" and "oauth". An unknown topic has no time, so it is never taken.
+/// topics Core knows are "email", "oauth" and "logout". An unknown topic has no time, so it is never taken.
 export function outboxLease(topic: string): string {
-    return topic === "email" || topic === "oauth" ? "60" : "";
+    return topic === "email" || topic === "oauth" || topic === "logout" ? "60" : "";
 }
 
 /// Whether a finished check of the move lets the database be marked as holding Core's data. Every

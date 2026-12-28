@@ -1,6 +1,9 @@
 import type { Unit } from "./db/unit"
 import type { WorkerModelScope } from "./ai_provider"
 
+export type OidcGrantKind = "code" | "refresh"
+export type AuthFlowKind = "qr_challenges" | "sso_handoffs"
+
 /**
  * Where the fleet logic keeps its state. Today that is the Durable Object's SQLite. Once Core
  * serves from the selected database, each request gets a state of its own, loaded from the tables.
@@ -32,6 +35,9 @@ export interface FleetState {
   alone<T>(work: () => Promise<T>): Promise<T>
   /** Only where requests run side by side: a job was started under this project's limit on running jobs. */
   hold?(project: string): void
+  /** Require the selected credential to still be live when its redemption commits. */
+  guardOidcGrant?(kind: OidcGrantKind, digest: string): void
+  guardAuthFlow?(kind: AuthFlowKind, id: string): void
   /** Fence worker claims and model reservations against a concurrent change to their node. */
   holdNode?(id: string): void
   /** Confirm the token, worker and any live job still authorize a model reservation. */
@@ -123,6 +129,8 @@ export function unitState(unit: Unit): FleetState {
     // Requests do not wait for each other here. The commit decides which of two that clash is kept.
     alone: work => work(),
     hold(project) { unit.hold(project) },
+    guardOidcGrant: (kind, digest) => unit.guardOidcGrant(kind, digest),
+    guardAuthFlow: (kind, id) => unit.guardAuthFlow(kind, id),
     holdNode(id) { unit.holdNode(id) },
     holdModelWorker(worker) { unit.holdModelWorker(worker) },
     partial: doc => unit.guarded(doc),

@@ -92,7 +92,10 @@ The Core Worker is moving from its Durable Object to its own tables on D1 or on 
 
 Set the Worker variable `BLASTO_SERVE_FROM` to `database` to answer from the database. Core then checks three things: the variable, the mark, and that the Durable Object is still frozen by the same freeze. If one of them fails, every request answers `503` with `{"error":"storage_unavailable"}`. Core never switches back by itself. To go back, remove the variable and run the script with `--unfreeze`. A Worker that was serving the database checks again every 30 seconds, so it stops within half a minute of a thaw.
 
-Do not set it in production yet. Only these routes have moved: issuing a worker token, registering a worker, a worker's heartbeat, a worker claiming a job, reading its secrets and completing it, submitting tasks and reading one job. Every other route, including the dashboard and sign-in, answers `503` in this mode. So a worker can run a job that needs saved accounts, but nobody can sign in to look at it yet. The steps of the move keep working in both modes.
+Keep this setting off in production until the full migration is ready. Database mode serves worker and job routes, Core browser and GitHub sign-in, account recovery, accounts and access settings, MFA, QR, OpenID Connect, broker sign-in, dashboard data, sync heartbeats and the event stream. Routes still being moved answer `503`. The steps of the move work in both modes.
+
+
+In database mode, `GET /api/state` and `GET /api/workers` accept an optional `limit` from 1 to 100. Follow the `Link` response header for the next page. The state page limits jobs, and its counts describe those jobs. Requests without pagination parameters get the full response. Authorized event streams reconnect after 55 seconds. Job waits use the existing `after` revision and `wait` parameters.
 
 Local connector catalogs, accounts, GitHub status, version-control bindings and AI settings use the database in this mode. GitHub repository lists are fresh for five minutes per user and selected connection. When a list expires, Core serves it while one refresh runs under a 60-second lease. Creating a repository or editing saved connections invalidates the affected cache.
 
@@ -113,6 +116,10 @@ Blasto Pulse and Blasto Command Center can use `POST /api/v1/ai/route` in databa
 Worker model requests through `POST /api/nodes/ai-chat` and `POST /api/nodes/workers-ai` also reserve usage in the database before contacting a provider. The reservation checks the current worker token, node and any active job lease. If that lease ends during the call, the completed usage belongs to the job owner and the reply is refused.
 
 Database mode supports model-server registration and lets workers reserve and release capacity. The server revision guards each reservation and release, so concurrent Workers share the configured capacity.
+
+Core encrypts new outbox payloads before saving them and reads existing rows queued before encryption. It uses the first configured key in this order, `BLASTO_MASTER_KEY`, `CORE_SECRET_KEY`, `FOREMAN_SECRET_KEY`, `BLASTO_CONNECTOR_KEY`. Without a deployment key, it uses the local vault key saved with Core's credentials.
+
+Sign-out revokes the session and its grants before Core sends back-channel logout to registered apps. The next introspection reads the session directly from the selected database and sees the revocation.
 
 The Worker now has a cron trigger that runs every minute. While the Durable Object serves, it does nothing. When the database serves, it gives back the jobs of workers that stopped reporting, removes the live text of jobs nobody runs any more and does the outbox work that waits. The trigger is a change to the Worker configuration, so the next release needs a configuration review.
 

@@ -1,3 +1,5 @@
+import { allows } from "./blasto-policy"
+
 const root = "https://api.github.com"
 const path = "/user/repos"
 
@@ -29,9 +31,11 @@ function lastPage(link: string | null, pageSize: number) {
     if (!match) continue
     let url: URL
     try { url = new URL(match[1]) } catch { continue }
-    if (url.origin !== root || url.pathname !== path || url.searchParams.get("per_page") !== String(pageSize)) continue
     const page = Number(url.searchParams.get("page"))
-    if (Number.isSafeInteger(page) && page > 1) return page
+    // Keep only decimal evidence from the query. An extra character preserves an overlong size.
+    const perPage = url.searchParams.get("per_page")?.slice(0, 17).replace(/[^0-9]/g, "?")
+    if (allows("githubRepoPageLink", { origin: url.origin, path: url.pathname, page, page_size: pageSize,
+      per_page: perPage })) return page
   }
 }
 
@@ -46,7 +50,7 @@ export async function fetchGitHubRepositories(token: string,
     if (!response.ok) throw new GitHubRepositoryError(response.status)
     const data: unknown = await response.json()
     if (!Array.isArray(data)) throw new GitHubRepositoryError(502)
-    return { data, last: lastPage(response.headers.get("Link"), pageSize) }
+    return { data, last: page === 1 ? lastPage(response.headers.get("Link"), pageSize) : undefined }
   }
   const repositories: GitHubRepository[] = []
   const append = (data: any[]) => {
