@@ -157,6 +157,20 @@ for (const [backend, skip] of backends) test("request-scoped state on " + backen
     assert.equal(await parts(), stored)
   })
 
+  await t.test("many split values in one section are read in batches the database takes", async () => {
+    // More split values than one batch of reads holds: each takes a statement for its parts and one for its row.
+    const count = 51, hash = n => String(n).padStart(64, "0")
+    for (let n = 0; n < count; n++) {
+      await ok("run", ["INSERT INTO core_jobs (project_id, task_id, tenant_id, owner_user_id, status, created_at, updated_at, revision, data) VALUES (?,?,?,?,?,?,?,?,?)",
+        ["bulk", "b" + String(n).padStart(2, "0"), "acme", "owner", "waiting", n, 0, 1, "chunks:" + hash(n) + ":1"]])
+      await ok("run", ["INSERT INTO core_object_chunks (object_hash, part, data) VALUES (?,?,?)", [hash(n), 0, JSON.stringify({ status: "waiting", n })]])
+    }
+    const { bulk } = (await ok("unitRead", { sections: ["doc:queues"] })).doc.queues
+    assert.deepEqual(Object.values(bulk).map(job => job.n), Array.from({ length: count }, (_, n) => n))
+    await ok("run", ["DELETE FROM core_jobs WHERE project_id=?", ["bulk"]])
+    await ok("run", ["DELETE FROM core_object_chunks WHERE object_hash LIKE ?", ["0000000000%"]])
+  })
+
   await t.test("of two requests that change the same thing, one loses", async () => {
     const status = value => [[["queues", "default", "t2", "status"], value]]
     await lost({ sections: ["doc:queues"], set: status("mine"), between: { sections: ["doc:queues"], set: status("theirs") } })

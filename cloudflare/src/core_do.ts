@@ -51,7 +51,8 @@ export class ForemanState extends DurableObject<Env> {
     this.fleet = new Fleet(this.sql, env, ctx)
     this.cutover = new Cutover(ctx, env, this.fleet, {
       initialize: () => this.initialize(), synced: () => Object.fromEntries(this.synced),
-      table: name => this.sql.exec("SELECT * FROM " + name + " ORDER BY 1").toArray(),
+      // In the order the rows were stored: queued commands are delivered in that order.
+      table: name => this.sql.exec("SELECT * FROM " + name + " ORDER BY rowid").toArray(),
       wake: () => this.scheduleAlarm(Date.now()),
     })
     this.fleet.onJobs = () => this.waits.check()

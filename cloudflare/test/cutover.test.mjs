@@ -81,6 +81,11 @@ for (const [backend, skip] of backends) test("freeze, copy, verify and thaw on "
   assert.equal((await send("/api/tasks/submit", { method: "POST", body: { id: "cut-1", spec: "Write the report" } })).status, 200)
   assert.equal((await send("/api/tasks/submit?project=default", { method: "POST", body: { id: "cut-2", spec: "Check it ñ 😀", depends_on: ["cut-1"] } })).status, 200)
   assert.equal((await send("/api/state/checkpoints", { method: "POST", body: { scope_id: "cut-scope", context_summary: "so far" } })).status, 200)
+  // Commands queued for a worker that reports in by itself. They are delivered in the order they were given.
+  assert.equal((await send("/api/sync/heartbeat", { method: "POST", body: { project: "default", worker: "cut-sync", heartbeat: new Date().toISOString(),
+    ack: [], events: [], state: { providers: {}, jobs: [] } } })).status, 200)
+  const limits = [5, 3, 8, 1, 7, 2, 6, 4]
+  for (const max_jobs of limits) assert.equal((await send("/api/control", { method: "POST", body: { action: "max_jobs", max_jobs } })).status, 200)
   const file = await mf.dispatchFetch("https://core.test/api/files/notes.bin", { method: "PUT", body: new Uint8Array([0xff, 0, 0x80, 0x41]),
     headers: { Authorization: "Bearer admin-token" } })
   assert.equal(file.status, 200, await file.text())
@@ -124,6 +129,8 @@ for (const [backend, skip] of backends) test("freeze, copy, verify and thaw on "
     assert.equal((await sql("SELECT COUNT(*) AS n FROM core_checkpoint_heads WHERE scope_id='cut-scope'"))[0].n, 1)
     const [object] = await sql("SELECT size_bytes, sha256 FROM core_objects WHERE object_key LIKE '%/notes.bin'")
     assert.deepEqual([Number(object.size_bytes), object.sha256], [4, createHash("sha256").update(Buffer.from([0xff, 0, 0x80, 0x41])).digest("hex")])
+    const queued = await sql("SELECT data FROM core_worker_commands WHERE worker_id='cut-sync' ORDER BY seq")
+    assert.deepEqual(queued.map(row => JSON.parse(row.data).max_jobs), limits)
     // The database knows it was filled from a frozen Durable Object, and which one.
     const [state] = await sql("SELECT v FROM core_meta WHERE k='cutover'")
     assert.equal(JSON.parse(state.v).frozen, true)

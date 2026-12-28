@@ -84,7 +84,7 @@
       "module": "cloudflare/blasto/storage.blasto",
       "operations": ["storeBackend", "storeFault", "storeRetry", "storeAdmit",
         "storeParts",
-        "storeHome", "storeUpsert", "storeFits", "storeNames", "storeSound", "cutoverGate", "storeKept", "storeOnce"
+        "storeHome", "storeUpsert", "storeFits", "storeNames", "storeSound", "cutoverGate", "storeKept", "storeOnce", "storeBatch"
       ]
     },
     "tests": ["cloudflare/test/direct_store.test.mjs", "cloudflare/test/direct_concurrency.test.mjs",
@@ -99,7 +99,7 @@
         "A commit that changes nothing writes nothing.",
         "Job events, the audit trails and recoveries are lists. A commit adds rows at the end and removes rows from the front, and leaves the rest alone.",
         "A change inside one part of a split value moves the revision of the row that points to it. So does a new event or dependency of a job, and a new lease or audit entry of a trust record. If that row was changed or deleted in the meantime, the commit fails, and nothing is left without the row it belongs to.",
-          "A split value is read after the row that points to it. If that row changed in between, the read starts again, up to three times, and then fails as a conflict. A row left behind by a record that is gone is not read.",
+          "A split value is read after the row that points to it. If that row changed in between, the read lost a race: the storeRetry rule decides whether it starts again, and after three more tries it fails as a conflict. The parts are read in batches sized by the storeBatch rule, so a section with many split values still loads on D1. A row left behind by a record that is gone is not read.",
         "A single-use sign-in code has no revision. Deleting it must remove exactly one row, so it is redeemed once. The storeOnce rule names the tables this holds for.",
         "A new job takes the current time and a place behind every job the request read, also one queued a moment earlier. The times the store keeps for a job and the lease of a schedule are never overwritten by a commit. The storeKept rule names those columns.",
         "A file server secret that did not change keeps its stored ciphertext.",
@@ -147,6 +147,7 @@
         "The cutoverGate rule decides every call. A frozen Core answers 503 with {\"error\":\"frozen\"} and Retry-After: 30 to everything but the migration routes, and its alarm does nothing.",
         "The freeze is saved under the credentials key cutover, which moves to core_meta with the rest. A step that needs a frozen Core answers 409 otherwise.",
         "A running alarm counts as work in flight, and the script waits for it and for open requests before it copies.",
+        "Rows are read from the Durable Object in the order they were stored, so commands queued for a worker keep their order.",
         "The text agents were writing moves to core_job_live. The last report of each sync worker moves to core_node_live under sync: and its ID.",
         "The backup is one or more files of JSON lines, one line for each row of fleet, credentials, workers, jobs, events and pending and for each storage key. Each file is encrypted with AES-256-GCM under a key derived from the migration secret with HKDF-SHA-256, and starts with its 12-byte nonce. manifest.json holds the salt, the files with the SHA-256 of their plain text, and the rows and SHA-256 of every table.",
         "The script refuses a --target that is not the database the Worker runs with. It keeps its place in a state file, so a stopped move continues with --resume.",

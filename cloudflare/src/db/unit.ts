@@ -1,6 +1,6 @@
 import { ask } from "../blasto-policy"
 import { CHUNKS, EVENT_KEY, homeOf, KEYS, legacyRows, sha256, SPLIT, type Row } from "./legacy"
-import { Conflict, lockGuard, type SqlValue, type Statement, type Store } from "./store"
+import { Conflict, lockGuard, retrying, type SqlValue, type Statement, type Store } from "./store"
 
 // One request's view of Core's state. It loads the sections a route needs from the core_ tables,
 // hands them to the fleet logic in the shape that logic has always used, and on commit writes only
@@ -56,8 +56,6 @@ const rule = (op: string, table: string) => {
 const kept = (table: string) => rule("storeKept", table).split(" ").filter(Boolean)
 /** Whether deleting a row spends it, so the delete must remove exactly one. The storeOnce rule decides. */
 const once = (table: string) => rule("storeOnce", table) === "once"
-/** How often a read starts again when a split value changed under it. */
-const READS = 3
 /** D1 takes at most 100 bound values in a statement, so a longer insert is sent as several. */
 const VALUES = 100
 
@@ -246,12 +244,13 @@ export class Unit {
   /** Load `sections` in one read. A section with nothing stored reads as empty, not as missing. */
   static async open(store: Store, sections: Iterable<string>, tools: Tools) {
     const names = [...new Set(sections)], shapes = await Promise.all(names.map(shape))
-    // A split value is read after the row that points to it. If that row changed in between, the read starts again.
-    for (let attempt = 1; ; attempt++) {
+    // A split value is read after the row that points to it. If that row changed in between, the read lost a
+    // race, and the storeRetry rule says whether it starts again.
+    return retrying(async () => {
       const unit = await Unit.load(store, names, shapes, tools)
-      if (unit) return unit
-      if (attempt >= READS) throw new Conflict("revision")
-    }
+      if (!unit) throw new Conflict("revision")
+      return unit
+    })
   }
 
   private static async load(store: Store, names: string[], shapes: Shape[], tools: Tools) {
@@ -286,15 +285,26 @@ export class Unit {
       }))
     })
     // The parts, and then each pointing row once more. A change to a part moves its row's revision in the same write.
-    const parts = split.length ? await store.atomic([
-      ...split.map(({ pointer }) => ({ sql: "SELECT * FROM core_object_chunks WHERE object_hash=? ORDER BY part", params: [pointer.split(":")[1]] })),
-      ...split.map(({ table, row }) => {
-        const key = where(table, row)
-        return { sql: "SELECT * FROM " + table + " WHERE " + key.sql, params: key.params }
-      }),
-    ]) : []
+    // Each value takes two statements, and a batch holds as many values as the storeBatch rule allows.
+    const most = Math.floor(Number(ask("storeBatch", store.dialect)) / 2)
+    if (split.length && !(most >= 1)) throw new RangeError("no batch size for " + store.dialect)
+    const parts: Found[][] = [], pointing: Found[][] = []
+    for (let start = 0; start < split.length; start += most) {
+      const group = split.slice(start, start + most)
+      const answers = await store.atomic([
+        ...group.map(({ pointer }) => ({ sql: "SELECT * FROM core_object_chunks WHERE object_hash=? ORDER BY part", params: [pointer.split(":")[1]] })),
+        ...group.map(({ table, row }) => {
+          const key = where(table, row)
+          return { sql: "SELECT * FROM " + table + " WHERE " + key.sql, params: key.params }
+        }),
+      ])
+      for (const index of group.keys()) {
+        parts.push(answers[index].rows)
+        pointing.push(answers[group.length + index].rows)
+      }
+    }
     for (const [index, { row, column, pointer, held }] of split.entries()) {
-      const pieces = parts[index].rows, [now] = parts[split.length + index].rows
+      const pieces = parts[index], [now] = pointing[index]
       if (!now || now[column] !== pointer || !same(now.revision, row.revision) || pieces.length !== Number(pointer.split(":")[2])) return null
       for (const piece of pieces) held?.set(keyOf("core_object_chunks", piece), piece)
       row[column] = pieces.map(piece => piece.data).join("")

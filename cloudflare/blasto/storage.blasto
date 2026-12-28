@@ -162,6 +162,13 @@ export function storeAdmit(value: string): string {
     return "";
 }
 
+/// The most statements Core puts in one batch of reads, on either database. It is the number
+/// storeAdmit holds a D1 batch to, so a read sized by this rule is never refused there. Answers
+/// "0" for a database Core does not know, and nothing is read.
+export function storeBatch(dialect: string): string {
+    return dialect === "d1" || dialect === "mysql" ? "100" : "0";
+}
+
 /// What the Durable Object does with a call while Core's data moves to the database. `/kind` is
 /// "request", or "alarm" or "wait" for work the Durable Object starts itself. `/configured` is the
 /// length of the migration secret and `/match` whether the caller presented it. Answers "pass",
