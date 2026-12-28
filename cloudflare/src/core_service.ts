@@ -16,7 +16,7 @@ import { switcher } from "./switcher"
 import { Licensing } from "./licensing"
 import { metadata, failure } from "./contract"
 import { WORKER_STORAGE_RULES } from "./storage_policy"
-import { Storage, checkKey, fileScope, type LocalObjects } from "./storage"
+import { Storage, checkKey, fileScope, type Config, type LocalObjects } from "./storage"
 import { checkpointKey, latestCheckpoint, saveCheckpoint } from "./state_sync"
 import * as sso from "./sso"
 import * as idp from "./idp"
@@ -121,6 +121,7 @@ export interface Host {
   /** In place of renewing a user's OAuth tokens at once: a host that does it after its change is saved. */
   renewOAuth?: (origin: string, user: string) => Promise<void> | void
   localObjects?: LocalObjects
+  selectedDatabase?: Config["database"]
   objectEffect?: ReturnType<typeof requestEffects>["run"]
   checkpointOwner?: (token: string, digest: string, scope: string, lease?: string) => Promise<string | undefined>
   guardCheckpoint?: (token: string, digest: string, scope: string, lease: string, owner: string) => void
@@ -455,7 +456,8 @@ export class CoreService {
       const prefix = pid === "default" ? "" : pid + "/"
       if (get && path === "/api/storage/policy") return Response.json({ ...metadata, policy: WORKER_STORAGE_RULES })
       if (path === "/api/storage/config" || path === "/api/storage/test") {
-        const current = this.host.fleet.get("storage") ?? {}
+        const saved = this.host.fleet.get("storage") ?? {}
+        const current = "selectedDatabase" in this.host ? { ...saved, database: this.host.selectedDatabase } : saved
         const input = get || !Object.keys(body).length ? current : body.config ?? body
         const access = this.host.fleet.fileAccess()
         const storage = new Storage(this.host.env, this.host.ctx.storage, input, access.nodes, access.secrets,

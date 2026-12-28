@@ -127,6 +127,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       }
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
+        selectedDatabase: store.dialect === "mysql" ? "hyperdrive_mysql" : "d1",
         propagateStorageErrors: true,
         ...(kind === "storage-io" ? {
           localObjects: openLocalObjects(() => openStore(env)), objectEffect: effects!.run,

@@ -108,6 +108,7 @@ for (const [backend, skip] of backends) test("files and telemetry remain private
   const moved = await run("--skip-backup")
   assert.equal(moved.code, 0, moved.lines.join("\n"))
   const send = (url, method = "GET", body, extra = {}) => raw("database", url, { method, body, headers: { ...headers, ...extra } })
+  assert.equal((await database("/api/storage/config")).body.config.database, backend === "mysql" ? "hyperdrive_mysql" : "d1")
   assert.deepEqual(await (await send("/api/files")).json(), { keys: ["folder/example.bin"] })
   assert.deepEqual(new Uint8Array(await (await send(path)).arrayBuffer()), bytes)
   assert.equal((await send(path, "GET", undefined, { "X-Blasto-User-Id": "file-peer" })).status, 404)
