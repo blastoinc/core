@@ -195,6 +195,16 @@ const operations: Record<string, (store: Store, input: any) => Promise<unknown>>
   },
 
   // Two writes started together on one connection: the second is refused, not mixed into the first.
+  // A statement sent on its own while a transaction is open. Answers what became of each.
+  async beside(store, { name }) {
+    const answers = await Promise.allSettled([
+      store.atomic([{ sql: "INSERT INTO core_meta (k, v) VALUES (?, ?)", params: [name + ":in", "1"] }, { sql: "INSERT INTO core_meta (k, v) VALUES (?, ?)", params: [name + ":in", "1"] }]),
+      store.run("INSERT INTO core_meta (k, v) VALUES (?, ?)", [name + ":beside", "1"]),
+      store.query("SELECT 1 AS n"),
+    ])
+    return answers.map(answer => answer.status === "fulfilled" ? "done" : String(answer.reason?.fault ?? answer.reason?.message))
+  },
+
   async overlap(store, { name }) {
     const write = (k: string) => store.atomic([{ sql: "INSERT INTO core_meta (k, v) VALUES (?, ?)", params: [k, "1"] }])
     const answers = await Promise.allSettled([write(name + ":a"), write(name + ":b")])

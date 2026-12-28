@@ -84,9 +84,12 @@ export async function migrate(chosen, call, { log = console.log, wait = sleep, s
   const plan = await step("POST", "plan")
   report(plan, log)
   if (!chosen.verify) {
-    const saved = chosen.resume ? state.read() : null
+    // What an earlier run wrote down counts only for the same freeze. After a thaw and a new freeze the
+    // data may have changed, so the copy starts over and the backup is written again.
+    const read = chosen.resume ? state.read() : null
+    const saved = read && read.frozen_at === status.frozen_at ? read : null
     // Rows keep their order while Core is frozen, so a stopped move continues where it was.
-    let from = saved && saved.frozen_at === status.frozen_at && saved.total === plan.total ? saved.next : 0
+    let from = saved && saved.total === plan.total ? saved.next : 0
     if (!chosen["skip-backup"] && !saved?.backup) {
       if (!status.backup) throw new Error("No object store is bound for the backup. Bind one, or run again with --resume --skip-backup. Core stays frozen.")
       const backup = await step("POST", "export")

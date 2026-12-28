@@ -1,5 +1,5 @@
 import { ask } from "../blasto-policy"
-import { CHUNKS, EVENT_KEY, homeOf, KEYS, legacyRows, sha256, SPLIT, type Row } from "./legacy"
+import { CHUNKS, EVENT_KEY, homeOf, KEYS, legacyRows, LISTS, sha256, SPLIT, type Row } from "./legacy"
 import { Conflict, lockGuard, retrying, type SqlValue, type Statement, type Store } from "./store"
 
 // One request's view of Core's state. It loads the sections a route needs from the core_ tables,
@@ -37,15 +37,6 @@ const TOGETHER: Record<string, string> = { jobs: "doc:queues", workspaceHomes: "
 /** The section that holds a field of the fleet document. */
 export const docSection = (field: string) => TOGETHER[field] ?? "doc:" + field
 
-/**
- * Tables that hold a list in its order. `group` names one list and `order` sorts it. Their rows are
- * matched by content, never by key: a commit drops rows from the front and adds rows at the end.
- */
-const LISTS: Record<string, { group: string[], order: string }> = {
-  core_audit: { group: ["user_id", "kind"], order: "id" },
-  core_recoveries: { group: [], order: "id" },
-  core_job_events: { group: ["project_id", "task_id"], order: "event_key" },
-}
 const answers = new Map<string, string>()
 const rule = (op: string, table: string) => {
   const name = op + " " + table

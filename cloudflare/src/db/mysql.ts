@@ -88,10 +88,15 @@ export function mysqlStore(binding: MySQLBinding): Store {
     }
   }
 
+  // A statement sent on its own while a transaction is open would join that transaction, and be undone with it.
+  const alone = (sql: string, params?: SqlValue[]) => {
+    if (open) throw Error("a MySQL transaction is already open on this connection")
+    return send(sql, params)
+  }
   const store: Store = {
     dialect: "mysql",
-    query: async (sql, params) => (await send(sql, params)).rows,
-    run: send,
+    query: async (sql, params) => (await alone(sql, params)).rows,
+    run: async (sql, params) => alone(sql, params),
     atomic: statements => statements.length ? transaction(() => each(statements)) : Promise.resolve([]),
     transaction,
     async close() {

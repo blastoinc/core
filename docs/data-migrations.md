@@ -85,10 +85,10 @@ The Core Worker is moving from its Durable Object to its own tables on D1 or on 
    ```
 
    The script freezes Core, waits for open requests and a running alarm, writes the backup, copies the rows and reads every row back. While Core is frozen, every other request gets `503` with `Retry-After: 30`.
-6. If it stops, run it again with `--resume`. To check again without copying, use `--verify`.
+6. If it stops, run it again with `--resume`. To check again without copying, use `--verify`. The script trusts its state file only for the freeze it was written in. After `--unfreeze` and a new freeze it copies from the start and writes the backup again.
 7. To go back, run it with `--unfreeze`. Core serves from the Durable Object again. `--reverse`, which copies the database back into the Durable Object, comes with the release that serves from the database.
 
-**The backup.** The files are under `cutover/<Durable Object ID>/<freeze time>/` in the object store. `manifest.json` lists them, with the rows and SHA-256 of every table. Each file holds lines of JSON and is encrypted with AES-256-GCM. Its first 12 bytes are the nonce. The key is derived from the migration secret with HKDF-SHA-256, the salt in the manifest and the label `blasto-core-cutover-backup`. Keep the secret for as long as you keep the backup.
+**The backup.** The files are under `cutover/<Durable Object ID>/<freeze time>/` in the object store. `manifest.json` lists them, with the rows and SHA-256 of every table. The table `cutover_live` holds what was only in memory at the freeze: the text agents were writing and the last report of each sync worker. Each file holds lines of JSON and is encrypted with AES-256-GCM. Its first 12 bytes are the nonce. The key is derived from the migration secret with HKDF-SHA-256, the salt in the manifest and the label `blasto-core-cutover-backup`. Keep the secret for as long as you keep the backup.
 
 ## Core to Vibe coding data
 

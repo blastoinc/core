@@ -87,9 +87,19 @@ export function homeOf(name: string) {
   return home
 }
 
-type Sizes = { part: number, rows: number, chars: number }
+type Sizes = { part: number, rows: number, chars: number, step: number, file: number }
 let sizes: Sizes | undefined
-const limits = () => sizes ??= verdict<Sizes>("storeParts", {})
+export const limits = () => sizes ??= verdict<Sizes>("storeParts", {})
+
+/**
+ * Tables that hold a list in its order. `group` names one list and `order` sorts it. Their rows are
+ * matched by content, never by key: a commit drops rows from the front and adds rows at the end.
+ */
+export const LISTS: Record<string, { group: string[], order: string }> = {
+  core_audit: { group: ["user_id", "kind"], order: "id" },
+  core_recoveries: { group: [], order: "id" },
+  core_job_events: { group: ["project_id", "task_id"], order: "event_key" },
+}
 
 const J = (value: unknown) => JSON.stringify(value)
 const text = (value: unknown, fallback = "") => typeof value === "string" ? value : value == null ? fallback : String(value)
@@ -460,6 +470,7 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
 
   // Split what is too large for one value, and measure the longest text headed for each column.
   const { part } = limits(), seen = new Set<string>(), fitted: Row[] = [], longest = new Map<string, { chars: number, item: Row }>()
+  const alike = new Map<string, number>()
   for (const item of rows) {
     const keys = KEYS[item.table], id = keys.map(key => item.row[key]).join("\0")
     if (seen.has(item.table + "\0" + id)) { unsound("duplicate", item.table, id.replaceAll("\0", " ")); continue }
@@ -470,7 +481,17 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
       const name = item.table + " " + column
       if (value.length > (longest.get(name)?.chars ?? -1)) longest.set(name, { chars: value.length, item })
       if (!SPLIT.includes(column) || item.table === "core_object_chunks" || value.length <= part) continue
-      const object_hash = await sha256("row:" + item.table + ":" + column + ":" + id)
+      // A row of a list has no lasting key: its number depends on what else was mapped with it, and its place
+      // moves when the list is trimmed. Its parts are named by its list and its content, and by a count when
+      // two rows of one list are alike.
+      const list = LISTS[item.table]
+      let whose = "row:" + item.table + ":" + column + ":" + id
+      if (list) {
+        const like = "list:" + item.table + ":" + column + ":" + list.group.map(key => item.row[key]).join("\0") + ":" + await sha256(value)
+        alike.set(like, (alike.get(like) ?? 0) + 1)
+        whose = like + ":" + alike.get(like)
+      }
+      const object_hash = await sha256(whose)
       let count = 0
       for (let start = 0; start < value.length; count++) {
         let end = Math.min(value.length, start + part)

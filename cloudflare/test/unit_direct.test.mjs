@@ -171,6 +171,26 @@ for (const [backend, skip] of backends) test("request-scoped state on " + backen
     await ok("run", ["DELETE FROM core_object_chunks WHERE object_hash LIKE ?", ["0000000000%"]])
   })
 
+  await t.test("large records of two audit lists keep apart, however they are loaded", async () => {
+    // Both are split into parts. Their parts are named by list and content, not by a number that depends on
+    // which lists were loaded together.
+    const big = letter => ({ event: "login", time: 1700001300, detail: letter.repeat(600_000) })
+    const before = await ok("unitRead", { sections: ["doc:trust", "cred:sso_audit"] }), [user] = Object.keys(before.doc.trust)
+    const audit = [...before.doc.trust[user].audit ?? [], { ...big("t"), at: "2026-01-01T00:00:00.000Z" }]
+    await write({ sections: ["doc:trust", "cred:sso_audit"], set: [[["trust", user, "audit"], audit]], put: { sso_audit: [...before.credentials.sso_audit, big("s")] } })
+    const alone = await ok("unitRead", { sections: ["cred:sso_audit"] })
+    assert.equal(alone.credentials.sso_audit.at(-1).detail.length, 600_000)
+    // Saving the list as it is writes nothing, and adding to it leaves the other list's parts alone.
+    assert.equal((await write({ sections: ["cred:sso_audit"], put: { sso_audit: alone.credentials.sso_audit } })).statements, 0)
+    await write({ sections: ["cred:sso_audit"], put: { sso_audit: [...alone.credentials.sso_audit, big("s"), { event: "logout", time: 1700001400 }] } })
+    const after = await ok("unitRead", { sections: ["doc:trust", "cred:sso_audit"] })
+    assert.deepEqual(after.credentials.sso_audit.map(event => event.detail?.[0] ?? event.event), [...before.credentials.sso_audit.map(event => event.event), "s", "s", "logout"])
+    assert.deepEqual(after.doc.trust[user].audit.at(-1).detail, "t".repeat(600_000))
+    // Put both lists back as they were.
+    await write({ sections: ["doc:trust", "cred:sso_audit"], set: [[["trust", user, "audit"], before.doc.trust[user].audit ?? []]], put: { sso_audit: before.credentials.sso_audit } })
+    assert.deepEqual(await rows("SELECT object_hash FROM core_object_chunks c WHERE NOT EXISTS (SELECT 1 FROM core_audit a WHERE a.data LIKE 'chunks:%' AND substr(a.data, 8, 64)=c.object_hash) AND c.data LIKE ?", ["%ssss%"]), [])
+  })
+
   await t.test("of two requests that change the same thing, one loses", async () => {
     const status = value => [[["queues", "default", "t2", "status"], value]]
     await lost({ sections: ["doc:queues"], set: status("mine"), between: { sections: ["doc:queues"], set: status("theirs") } })

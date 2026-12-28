@@ -262,7 +262,8 @@ for (const [backend, skip] of backends) test("the move writes and checks every r
   const { ok } = await start(t, backend), input = source()
   input.doc.queues.web.t1.patch = big
   const { rows } = await ok("legacyRows", { source: input }), total = rows.length
-  for (const table of TABLES) if (!SHARED[table]) await ok("run", ["DELETE FROM " + table])
+  // The tables for live reports are emptied too: another test file may have left rows there.
+  for (const table of [...TABLES, "core_node_live", "core_job_live"]) if (!SHARED[table]) await ok("run", ["DELETE FROM " + table])
   for (const { table, row } of rows) if (SHARED[table])
     await ok("run", ["DELETE FROM " + table + " WHERE " + SHARED[table].map(key => key + "=?").join(" AND "), SHARED[table].map(key => row[key])])
   const clean = answer => assert.deepEqual([answer.wrong, answer.counts.filter(row => backend === "d1" || !SHARED[row.table])], [[], []])

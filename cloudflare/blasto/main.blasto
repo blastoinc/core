@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch } from "./storage.blasto";
+import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, cutoverFrom } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -668,7 +668,19 @@ test(storeRetry("{\"\":\"o2\",\"/fault\":\"s8:revision\",\"/attempt\":\"i0\"}") 
 test(storeRetry("{\"\":\"o1\",\"/fault\":\"s4:busy\"}") === "{\"again\":false,\"status\":409}");
 test(storeRetry("{\"\":\"o2\",\"/fault\":\"s9:duplicate\",\"/attempt\":\"i1\"}") === "{\"again\":false,\"status\":409}");
 test(storeRetry("{\"\":\"o2\",\"/fault\":\"s11:unavailable\",\"/attempt\":\"i1\"}") === "{\"again\":false,\"status\":503,\"retry_after\":5}");
-test(storeParts() === "{\"part\":500000,\"rows\":40,\"chars\":1000000}");
+test(storeParts() === "{\"part\":500000,\"rows\":40,\"chars\":1000000,\"step\":400,\"file\":4000000}");
+test(cutoverFrom("{\"\":\"o4\",\"/given\":\"f\",\"/whole\":\"f\",\"/from\":\"i0\",\"/total\":\"i10\"}") === "0");
+test(cutoverFrom("{\"\":\"o4\",\"/given\":\"f\",\"/whole\":\"f\",\"/from\":\"i7\",\"/total\":\"i10\"}") === "0");
+test(cutoverFrom("{\"\":\"o4\",\"/given\":\"t\",\"/whole\":\"t\",\"/from\":\"i0\",\"/total\":\"i10\"}") === "0");
+test(cutoverFrom("{\"\":\"o4\",\"/given\":\"t\",\"/whole\":\"t\",\"/from\":\"i400\",\"/total\":\"i1000\"}") === "400");
+test(cutoverFrom("{\"\":\"o4\",\"/given\":\"t\",\"/whole\":\"t\",\"/from\":\"i10\",\"/total\":\"i10\"}") === "10");
+test(cutoverFrom("{\"\":\"o4\",\"/given\":\"t\",\"/whole\":\"t\",\"/from\":\"i11\",\"/total\":\"i10\"}") === "");
+test(cutoverFrom("{\"\":\"o4\",\"/given\":\"t\",\"/whole\":\"t\",\"/from\":\"i-1\",\"/total\":\"i10\"}") === "");
+test(cutoverFrom("{\"\":\"o4\",\"/given\":\"t\",\"/whole\":\"f\",\"/from\":\"i5\",\"/total\":\"i10\"}") === "");
+test(cutoverFrom("{\"\":\"o2\",\"/given\":\"t\",\"/whole\":\"t\"}") === "");
+test(cutoverFrom("{\"\":\"o3\",\"/given\":\"t\",\"/whole\":\"t\",\"/from\":\"i3\"}") === "");
+test(cutoverFrom("{\"\":\"o2\",\"/whole\":\"t\",\"/total\":\"i10\"}") === "");
+test(cutoverFrom("{\"\":\"o0\"}") === "");
 test(storeUpsert("core_trust_leases") === "two");
 test(storeUpsert("core_outbox") === "two");
 test(storeUpsert("core_jobs") === "");
@@ -2309,6 +2321,7 @@ function main(op: string, value: string): void {
     if (op === "storeKept") { console.log(storeKept(value)); }
     if (op === "storeOnce") { console.log(storeOnce(value)); }
     if (op === "storeBatch") { console.log(storeBatch(value)); }
+    if (op === "cutoverFrom") { console.log(cutoverFrom(value)); }
     if (op === "turnstileMode") { console.log(turnstileMode(value)); }
     if (op === "turnstilePath") { console.log(turnstilePath(value)); }
     if (op === "turnstileVerdict") { console.log(turnstileVerdict(value)); }

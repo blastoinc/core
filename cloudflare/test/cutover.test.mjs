@@ -33,7 +33,7 @@ async function core(t, backend, bindings = {}) {
     // A binding set to null is left out.
     bindings: Object.fromEntries(Object.entries({ CORE_API_TOKEN: "admin-token", BLASTO_DATABASE: backend === "mysql" ? "hyperdrive_mysql" : "d1",
       CORE_MIGRATION_SECRET: secret, ...bindings }).filter(([, value]) => value !== null)),
-    d1Databases: ["DB"], r2Buckets: ["STORAGE_BUCKET"], ...(url ? { hyperdrives: { HYPERDRIVE: url } } : {}),
+    d1Databases: ["DB"], r2Buckets: ["STORAGE_BUCKET"], ...(backend === "mysql" ? { hyperdrives: { HYPERDRIVE: url } } : {}),
     durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } },
   })
   t.after(() => mf.dispose())
@@ -47,7 +47,8 @@ async function core(t, backend, bindings = {}) {
     sql = async (text, params = []) => (await connection.query(text, params))[0]
   } else {
     for (const statement of schema("d1")) await db.prepare(statement).run()
-    sql = async (text, params = []) => (await db.prepare(text).bind(...params).all()).results
+    // Asked for each time: a restart of the Worker makes the earlier handle unusable.
+    sql = async (text, params = []) => (await (await mf.getD1Database("DB")).prepare(text).bind(...params).all()).results
   }
   const send = async (path, { method = "GET", body, headers = {} } = {}) => {
     const response = await mf.dispatchFetch("https://core.test" + path, { method, body: body && JSON.stringify(body),
@@ -151,7 +152,7 @@ for (const [backend, skip] of backends) test("freeze, copy, verify and thaw on "
     const manifestKey = objects.map(object => object.key).find(key => key.endsWith("/manifest.json"))
     const manifest = await (await bucket.get(manifestKey)).json()
     assert.deepEqual([manifest.version, manifest.cipher, manifest.kdf], [1, "AES-256-GCM", "HKDF-SHA-256"])
-    assert.deepEqual(Object.keys(manifest.tables), ["fleet", "credentials", "workers", "jobs", "events", "pending", "kv"])
+    assert.deepEqual(Object.keys(manifest.tables), ["fleet", "credentials", "workers", "jobs", "events", "pending", "cutover_live", "kv"])
     const key = Buffer.from(hkdfSync("sha256", secret, Buffer.from(manifest.salt, "base64"), manifest.info, 32))
     let lines = []
     for (const entry of manifest.files) {
@@ -171,6 +172,42 @@ for (const [backend, skip] of backends) test("freeze, copy, verify and thaw on "
     }
     assert.ok(lines.some(line => line.table === "fleet" && line.row.data.includes("Write the report")))
     assert.ok(lines.some(line => line.table === "kv" && line.row.key.endsWith("/notes.bin:000000")))
+  })
+
+  // What is kept lives in the Durable Object's own storage, the same for both databases. Miniflare leaves the
+  // Hyperdrive proxy of a restarted Worker open, and the test process could not end, so this runs on D1.
+  await t.test("what was only in memory outlasts a restart of the Durable Object", { skip: backend === "mysql" && "restart is tested on D1" }, async () => {
+    const before = (await call("POST", "plan")).body
+    assert.equal(before.tables.core_node_live, 1)
+    assert.deepEqual(await sql("SELECT node_id FROM core_node_live"), [{ node_id: "sync:cut-sync" }])
+    // The same Worker, started again: the memory of the Durable Object is gone, and its storage is not.
+    await mf.restart()
+    const after = (await call("POST", "plan")).body
+    assert.deepEqual([after.frozen, after.total, after.tables], [true, before.total, before.tables])
+    assert.equal((await run("--verify")).code, 0)
+  })
+
+  await t.test("a row to start at is a whole number within the move", async () => {
+    const { total } = (await call("POST", "plan")).body
+    for (const from of [-1, 1.5, "3", null, total + 1]) for (const step of ["copy", "verify"])
+      assert.deepEqual(await call("POST", step, { from }), { status: 400, retry: null, body: { error: "invalid_cursor" } })
+    assert.deepEqual((await call("POST", "copy", { from: total })).body, { next: total, total, done: true })
+  })
+
+  await t.test("progress written down for another freeze is not trusted", async () => {
+    // An earlier run saved that the backup was written and where the copy was. Core was thawed and frozen again since.
+    const calls = [], now = (await call("GET", "status")).body.frozen_at
+    const counted = (method, step, body) => (calls.push(step), call(method, step, body))
+    const moved = saved => {
+      let kept = saved
+      return migrate(options(["--target", backend, "--resume"]), counted, { log: () => {}, wait: () => sleep(20),
+        state: { read: () => kept, write: next => { kept = next }, clear: () => { kept = null } } })
+    }
+    assert.equal(await moved({ frozen_at: now - 1, total: 1, next: 1, backup: true }), 0)
+    assert.ok(calls.includes("export"), calls.join(" "))
+    calls.length = 0
+    assert.equal(await moved({ frozen_at: now, total: 1, next: 1, backup: true }), 0)
+    assert.ok(!calls.includes("export") && calls.includes("copy"), calls.join(" "))
   })
 
   await t.test("a stopped move continues, and a difference is found", async () => {

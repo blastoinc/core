@@ -222,6 +222,9 @@ for (const [backend, skip] of backends) test(backend, { skip }, async t => {
     const both = await ok("overlap", { name })
     assert.deepEqual(both, ["saved", "a MySQL transaction is already open on this connection"])
     assert.deepEqual([(await meta(name + ":a"))?.v, await meta(name + ":b")], ["1", undefined])
+    // Nor does a single statement join a transaction that is open: it would report success and be undone with it.
+    assert.deepEqual(await ok("beside", { name }), ["duplicate", ...Array(2).fill("a MySQL transaction is already open on this connection")])
+    assert.equal(await meta(name + ":beside"), undefined)
     // The connection is usable again after the rollback.
     assert.equal(await ok("locked", { name }), 2)
   })

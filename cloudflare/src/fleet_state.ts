@@ -34,7 +34,7 @@ export interface FleetState {
 }
 
 /** The parts of a long text for one row each. Both halves of a character stay together. */
-function* chunks(text: string) {
+export function* chunks(text: string) {
   for (let at = 0, end; at < text.length; at = end) {
     end = at + 200000
     if (text.codePointAt(end - 1)! > 0xffff) end++

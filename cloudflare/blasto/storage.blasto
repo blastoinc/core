@@ -289,8 +289,25 @@ export function storeSound(value: string): string {
 }
 
 /// The sizes of one move into the direct store, well under D1's 2 MB limit on a value: the characters
-/// kept in one value before it is split into parts, and the rows and characters sent in one write.
-export function storeParts(): string { return "{\"part\":500000,\"rows\":40,\"chars\":1000000}"; }
+/// kept in one value before it is split into parts, the rows and characters sent in one write, the
+/// rows copied or checked in one call of the move, and the characters of plain text in one file of
+/// its backup.
+export function storeParts(): string { return "{\"part\":500000,\"rows\":40,\"chars\":1000000,\"step\":400,\"file\":4000000}"; }
+
+/// Where one call of the copy or the check starts. `/given` says whether the caller named a row,
+/// `/whole` whether that was a whole number, `/from` the number and `/total` the rows there are.
+/// Answers the row to start at. No row named means the beginning. A row that is not a whole
+/// number from 0 to the total is refused with "", and so are missing facts.
+export function cutoverFrom(value: string): string {
+    const m = parsed(value);
+    if (!isFlag(m, "/given") || !isFlag(m, "/whole")) { return ""; }
+    const total = whole(m, "/total", -1);
+    if (total < 0) { return ""; }
+    if (!yes(m, "/given")) { return "0"; }
+    if (!yes(m, "/whole")) { return ""; }
+    const from = whole(m, "/from", -1);
+    return from < 0 || from > total ? "" : from.toString();
+}
 
 export function docHome(key: string): string {
     if ("nodes queues jobs tokens projects reservations workspaces workspaceHomes recoveries tombstones file_secrets free_premium_usage tenant_users project_shares trust schedules schedule_runs intake".split(" ").includes(key)) { return key; }

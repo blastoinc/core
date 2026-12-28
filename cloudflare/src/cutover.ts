@@ -1,6 +1,7 @@
 import { equal } from "./auth"
 import { decide } from "./blasto-policy"
-import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown, sha256, type Legacy, type Row } from "./db/legacy"
+import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown, sha256, type Legacy, type Row, limits } from "./db/legacy"
+import { chunks } from "./fleet_state"
 import { Conflict, openStore, storageFailure, StorageUnavailable, type Store, type StoreEnv } from "./db/store"
 import type { Fleet } from "./fleet"
 
@@ -27,11 +28,8 @@ type Hooks = {
   wake(): Promise<void>
 }
 
-/** Rows written or checked in one call. Small enough to stay inside one request's limits on both databases. */
-const STEP = 400
-/** The most characters of plain text in one file of the backup. */
-const CHUNK = 4_000_000
-const SOURCES = ["fleet", "credentials", "workers", "jobs", "events", "pending"]
+/** The Durable Object's tables, as the backup holds them. cutover_live is what was only in memory at the freeze. */
+const SOURCES = ["fleet", "credentials", "workers", "jobs", "events", "pending", "cutover_live"]
 const base64 = (bytes: Uint8Array) => btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(""))
 const reply = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store", ...headers } })
@@ -43,6 +41,8 @@ export class Cutover {
   private saved?: Saved
   /** The rows to write, mapped once. The state cannot change while Core is frozen. */
   private mapped?: { rows: Row[], skipped: string[] }
+  /** Whether this instance froze Core itself. One that started frozen has lost what was in memory, and uses the saved copy. */
+  private awake = false
 
   constructor(private ctx: DurableObjectState, private env: Env, private fleet: Fleet, private hooks: Hooks) {}
 
@@ -70,12 +70,16 @@ export class Cutover {
     try {
       this.hooks.initialize()
       const body = request.method === "POST" ? await request.json().catch(() => ({})) as { from?: unknown } : {}
-      const from = Number.isSafeInteger(body.from) && Number(body.from) > 0 ? Number(body.from) : 0
       if (step === "freeze") await this.freeze()
       if (step === "unfreeze") await this.thaw()
       if (step === "plan") return reply(await this.plan())
-      if (step === "copy") return reply(await this.stored(async store => legacyWrite(store, (await this.rows()).rows, from, STEP)))
-      if (step === "verify") return reply(await this.stored(store => this.verify(store, from)))
+      if (step === "copy" || step === "verify") {
+        const { rows } = await this.rows(), whole = Number.isSafeInteger(body.from)
+        const start = decide("cutoverFrom", { given: body.from !== undefined, whole, from: whole ? Number(body.from) : 0, total: rows.length })
+        if (start === "") return reply({ error: "invalid_cursor" }, 400)
+        const from = Number(start)
+        return reply(await this.stored(store => step === "copy" ? legacyWrite(store, rows, from, limits().step) : this.verify(store, from)))
+      }
       if (step === "export") return reply(await this.backup(secret))
       return reply(this.status())
     } catch (error) {
@@ -95,6 +99,8 @@ export class Cutover {
 
   private async freeze() {
     if (this.state.frozen) return
+    this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS cutover_live (part INTEGER PRIMARY KEY, data TEXT)")
+    this.awake = true
     this.save({ frozen: true, frozen_at: Date.now() })
     // The key that encrypts file server secrets is created on first use. Create it now, so the state stays as it is.
     await this.source().seal("")
@@ -103,6 +109,8 @@ export class Cutover {
   private async thaw() {
     if (!this.state.frozen) return
     this.save({ frozen: false, frozen_at: this.state.frozen_at, unfrozen_at: Date.now() })
+    this.ctx.storage.sql.exec("DROP TABLE IF EXISTS cutover_live")
+    this.awake = false
     await this.hooks.wake()
   }
 
@@ -112,14 +120,36 @@ export class Cutover {
     this.mapped = undefined
   }
 
+  /**
+   * The text agents are writing and the last report of each sync worker live only in memory, and
+   * memory does not outlast a restart of the Durable Object. While Core is frozen they are kept in
+   * SQLite. The instance that froze Core saves them again on every read, since a request that was
+   * still running may have added to them. An instance that started frozen reads what was saved.
+   */
+  private live(partials: Record<string, Record<string, string>>): NonNullable<Legacy["live"]> {
+    const at = this.state.frozen_at ?? 0, sql = this.ctx.storage.sql
+    if (!this.state.frozen) return { at, partials, synced: this.hooks.synced() }
+    if (this.awake) {
+      sql.exec("DELETE FROM cutover_live")
+      let part = 0
+      for (const chunk of chunks(JSON.stringify({ partials, synced: this.hooks.synced() }))) sql.exec("INSERT INTO cutover_live VALUES (?,?)", part++, chunk)
+    }
+    const saved = sql.exec("SELECT data FROM cutover_live ORDER BY part").toArray().map(row => row.data).join("")
+    // Nothing saved means the freeze did not finish. Guessing that memory was empty could lose work.
+    if (!saved) throw new RangeError("what was in memory at the freeze was not saved; unfreeze and freeze again")
+    return { at, ...JSON.parse(saved) }
+  }
+
   /** Everything the Durable Object holds, with what heartbeats left in memory written down first. */
   private source() {
-    const { doc, credentials, partials, seal, open } = this.ctx.storage.transactionSync(() => this.fleet.settle())
+    const { doc, credentials, seal, open, live } = this.ctx.storage.transactionSync(() => {
+      const settled = this.fleet.settle()
+      return { ...settled, live: this.live(settled.partials) }
+    })
     const table = (name: string) => this.hooks.table(name) as any[]
     const state = (kv: Record<string, unknown>): Legacy => ({
       tenant: this.env.LICENSE_TENANT_ID?.trim() || "owner", object_id: this.ctx.id.toString(), doc, credentials,
-      workers: table("workers"), jobs: table("jobs"), events: table("events"), pending: table("pending"), kv,
-      live: { at: this.state.frozen_at ?? 0, partials, synced: this.hooks.synced() },
+      workers: table("workers"), jobs: table("jobs"), events: table("events"), pending: table("pending"), kv, live,
     })
     return { state, seal, open }
   }
@@ -150,7 +180,7 @@ export class Cutover {
 
   /** Compare one step of rows. The last step also counts every table and opens the secrets that were encrypted on the way. */
   private async verify(store: Store, from: number) {
-    const { rows } = await this.rows(), result = await legacyCheck(store, rows, from, STEP)
+    const { rows } = await this.rows(), result = await legacyCheck(store, rows, from, limits().step)
     if (!result.done) return result
     const counts = (await legacyCounts(store, rows)).filter(row => row.expected !== row.stored)
     const secrets = rows.filter(item => item.sealed), { state, open } = this.source(), tokens = state({}).doc.file_secrets ?? {}
@@ -199,7 +229,7 @@ export class Cutover {
       const text = rows.map(row => JSON.stringify({ table, row }) + "\n")
       tables[table] = { rows: rows.length, sha256: await sha256(text.join("")) }
       for (const line of text) {
-        if (size && size + line.length > CHUNK) await flush()
+        if (size && size + line.length > limits().file) await flush()
         lines.push(line)
         size += line.length
       }
