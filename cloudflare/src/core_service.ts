@@ -115,6 +115,10 @@ export interface Host {
   stopSynced(current: string, stop: Record<string, string>): any
   snapshot(prefix: string, current: string): any
   enqueue(worker: string, kind: string, data: object): any
+  /** In place of sending a notification at once: a host that sends it after its change is saved. */
+  notify?: Notify
+  /** In place of renewing a user's OAuth tokens at once: a host that does it after its change is saved. */
+  renewOAuth?: (origin: string, user: string) => Promise<void> | void
 }
 
 /** Core's request handling: sign-in, permissions and every route. It keeps nothing between requests. */
@@ -173,7 +177,7 @@ export class CoreService {
       lang = resolveLanguage(saved ?? browser, request.headers.get("Accept-Language"))
       // authorize() below limits what each caller may do.
       const admin = !!caller
-      const notify = notifier(this.host.env, promise => this.host.ctx.waitUntil(promise), this.host.fleet)
+      const notify = this.host.notify ?? notifier(this.host.env, promise => this.host.ctx.waitUntil(promise), this.host.fleet)
       const provider: idp.Context = { fleet: this.host.fleet, access: this.host.access, env: this.host.env, origin: url.origin, lang,
         service: bearer, session, caller, verified, notify }
       if (idp.handles(path)) {
@@ -580,7 +584,7 @@ export class CoreService {
       if (res?.ok && post && /^\/api\/nodes\/[\w.-]+\/claim$/.test(path)) {
         const { task } = await res.clone().json<{ task: Job | null }>()
         if (task) {
-          await this.host.fleet.refreshOAuth(url.origin, task.owner_user_id ?? "owner")
+          await (this.host.renewOAuth ?? ((origin, user) => this.host.fleet.refreshOAuth(origin, user)))(url.origin, task.owner_user_id ?? "owner")
           await this.host.wakeSchedules()
         }
       }

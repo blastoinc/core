@@ -232,6 +232,7 @@ export class Unit {
   /** Stored file-server secrets by what they hold, so an unchanged one is not encrypted again. */
   private sealed = new Map<string, unknown>()
   private locks = new Map<string, number>()
+  private counted = new Set<string>()
   private changed = false
   private done = false
   private extra: Statement[] = []
@@ -248,7 +249,10 @@ export class Unit {
 
   /** Load `sections` in one read. A section with nothing stored reads as empty, not as missing. */
   static async open(store: Store, sections: Iterable<string>, tools: Tools) {
-    const names = [...new Set(sections)], shapes = await Promise.all(names.map(shape))
+    // Jobs are read last. A request that changes them moves the revision of a row read before, so a count of
+    // jobs is never older than the revision that guards it, also where one batch does not see one moment.
+    const names = [...new Set(sections)].sort((a, b) => Number(a === "doc:queues") - Number(b === "doc:queues"))
+    const shapes = await Promise.all(names.map(shape))
     // A split value is read after the row that points to it. If that row changed in between, the read lost a
     // race, and the storeRetry rule says whether it starts again.
     return retrying(async () => {
@@ -360,6 +364,12 @@ export class Unit {
     if (![...this.prefixes].some(loaded => loaded === name || name.startsWith(loaded + ":"))) throw this.miss("under:" + name)
     return [...this.credentials].filter(([id, value]) => value !== null && value !== undefined && (id.startsWith(name + ":") || own && id === name))
       .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([id, value]) => ({ id, value: structuredClone(value) }))
+  }
+
+  /** What was decided depends on how many jobs of this project run. Of two requests that decide so, one commits. */
+  hold(project: string) {
+    if (!this.stored.has("doc:projects")) throw this.miss("doc:projects")
+    this.counted.add(project)
   }
 
   /**
@@ -491,6 +501,7 @@ export class Unit {
         })
       }
       this.lists(before, after, deletes, inserts, touch)
+      for (const item of unchanged) if (item.table === "core_projects" && this.counted.has(String(item.row.id))) touched.add(item)
       // Parts, events and the like have no revision of their own. A change to one moves the revision of the row
       // it belongs to, so it fails if that row was changed or deleted in the meantime.
       for (const parent of touched) {
