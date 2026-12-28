@@ -13,7 +13,8 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 
 from blasto_node import signing
 from blasto_node.connections import CATALOG
@@ -241,6 +242,91 @@ class ConnectorServices(unittest.TestCase):
                 self.answer(dict(access_token=SECRET), {})
                 self.failure(account, "hub_key_file_invalid")
                 self.assertEqual(self.calls, [])
+
+    @staticmethod
+    def apple_keys():
+        """One key as Apple writes it, and as openssl writes it with its parameters first."""
+        key = ec.generate_private_key(ec.SECP256R1())
+        forms = serialization.PrivateFormat.PKCS8, serialization.PrivateFormat.TraditionalOpenSSL
+        new, old = (key.private_bytes(serialization.Encoding.PEM, x, serialization.NoEncryption()).decode() for x in forms)
+        return key.public_key(), new, "-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n-----END EC PARAMETERS-----\n" + old
+
+    def test_app_store(self):
+        public, *files = self.apple_keys()
+        settings = dict(issuer_id="i-1", key_id="K1", bundle_id="com.example.cafe")
+        for file in files:
+            account = self.saved(provider="appstore", settings=settings, credentials=dict(private_key=file))
+            self.assertNotIn("PRIVATE", json.dumps(account))
+            self.answer({"status": 1})
+            self.assertEqual(self.check(account)[0], 200)
+            self.assertEqual(self.calls[0]["url"], "https://api.storekit.apple.com/inApps/v1/lookup/BLASTOCHECK")
+            head, claims, signature = self.calls[0]["headers"]["Authorization"].removeprefix("Bearer ").split(".")
+            raw = [base64.urlsafe_b64decode(x + "=" * (-len(x) % 4)) for x in (head, claims, signature)]
+            self.assertEqual(json.loads(raw[0]), dict(alg="ES256", kid="K1", typ="JWT"))
+            claimed = json.loads(raw[1])
+            self.assertEqual(claimed, dict(iss="i-1", iat=claimed["iat"], exp=claimed["iat"] + 1200,
+                                           aud="appstoreconnect-v1", bid="com.example.cafe"))
+            pair = encode_dss_signature(*(int.from_bytes(x, "big") for x in (raw[2][:32], raw[2][32:])))
+            public.verify(pair, (head + "." + claims).encode(), ec.ECDSA(hashes.SHA256()))
+        self.answer(HttpError(401))
+        self.failure(account, "hub_fail_key")
+        for text in ("tea", "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----"):
+            self.api("accounts/" + account["id"], dict(credentials=dict(private_key=text)), "PATCH")
+            self.answer({})
+            self.failure(account, "hub_private_key_invalid")
+            self.assertEqual(self.calls, [])
+
+    def test_push_key(self):
+        account = self.saved(provider="apns", settings=dict(team_id="T1", key_id="K1", bundle_id="com.example.cafe"),
+                             credentials=dict(private_key=self.apple_keys()[1]))
+        self.answer(HttpError(500))
+        code, body = self.check(account)
+        self.assertEqual((code, body["health"], body["note"]), (200, "ok", t("hub_note_push_key", "en")))
+        code, body = self.api("actions/invoke", dict(account_id=account["id"], action="profile"))
+        self.assertEqual((code, body["result"]), (200, {}))
+        self.assertEqual(self.calls, [])
+
+    def test_cloudkit(self):
+        public, *files = self.apple_keys()
+        for file in files:
+            account = self.saved(provider="cloudkit", settings=dict(container="iCloud.com.example.cafe", key_id="0a",
+                                                                    environment="development"), credentials=dict(private_key=file))
+            self.answer({})
+            self.assertEqual(self.check(account)[0], 200)
+            path = "/database/1/iCloud.com.example.cafe/development/public/users/caller"
+            self.assertEqual(self.calls[0]["url"], "https://api.apple-cloudkit.com" + path)
+            sent, name = self.calls[0]["headers"], "X-Apple-CloudKit-Request-"
+            self.assertEqual((sent[name + "KeyID"], "Authorization" in sent), ("0a", False))
+            text = sent[name + "ISO8601Date"] + ":47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:" + path
+            public.verify(base64.b64decode(sent[name + "SignatureV1"]), text.encode(), ec.ECDSA(hashes.SHA256()))
+
+    def test_storage(self):
+        keys = dict(access_key_id="AKIAIOSFODNN7EXAMPLE", secret_access_key="wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+        # The list example of the Amazon S3 guide.
+        sent = signing.aws_headers("https://examplebucket.s3.amazonaws.com/?max-keys=2&prefix=J", "s3", "us-east-1", keys,
+                                   datetime(2013, 5, 24, tzinfo=timezone.utc))
+        self.assertTrue(sent["Authorization"].endswith("=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"))
+        account = self.saved(provider="r2", settings=dict(r2_account_id="0a" * 16, region="eu", bucket="cafe"), credentials=keys)
+        self.answer({})
+        self.assertEqual(self.check(account)[0], 200)
+        self.assertEqual(self.calls[0]["url"], f"https://{'0a' * 16}.eu.r2.cloudflarestorage.com/cafe?list-type=2&max-keys=1")
+        self.assertIn("/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date,",
+                      self.calls[0]["headers"]["Authorization"])
+        self.answer(HttpError(403))
+        self.failure(account, "hub_fail_key")
+
+    def test_firebase(self):
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        file = dict(client_email="robot@example.iam.gserviceaccount.com", private_key=key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode())
+        account = self.saved(provider="firebase", credentials=dict(service_account_json=json.dumps(file)))
+        self.answer(dict(access_token=SECRET), dict(results=[]))
+        self.assertEqual(self.check(account)[0], 200)
+        claims = parse_qs(self.calls[0]["body"].decode())["assertion"][0].split(".")[1]
+        self.assertEqual(json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4)))["scope"],
+                         "https://www.googleapis.com/auth/firebase.readonly")
+        self.assertEqual(self.calls[1]["url"], "https://firebase.googleapis.com/v1beta1/projects?pageSize=1")
+        self.limited(account)
 
     def test_sign_in_without_a_token(self):
         for reply in ({}, dict(access_token=""), dict(access_token=" "), dict(access_token=5), []):

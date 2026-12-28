@@ -105,6 +105,11 @@ Core asks for the smallest useful access. Most of these sign-ins only read a pro
 | AWS | `region` (optional) | `access_key_id`, `secret_access_key`, `session_token` (optional) |
 | Azure | `tenant_id`, `client_id` | `client_secret`, or an access `token` alone |
 | Google Cloud | | `service_account_json`, or an access `token` alone |
+| Firebase | | `service_account_json` |
+| Cloudflare R2 | `r2_account_id`, `bucket` (optional), `region` (`global`, `eu`, `us` or `fedramp`, optional) | `access_key_id`, `secret_access_key` |
+| App Store | `issuer_id`, `key_id`, `bundle_id` | `private_key` |
+| Apple Push Notifications | `team_id`, `key_id`, `bundle_id` | `private_key` |
+| CloudKit | `container`, `key_id`, `environment` (`production` or `development`, optional) | `private_key` |
 | Jira | `site`, `email` for an API token | `token` |
 | Datadog | `site` | `api_key`, `application_key` (optional) |
 | New Relic | `region` (`us` or `eu`) | `api_key` |
@@ -129,6 +134,8 @@ Core asks for the smallest useful access. Most of these sign-ins only read a pro
 PayPal, UPS, FedEx, USPS, Amazon Seller and Auth0 trade the client ID and secret for a short token on each request. UPS, FedEx, USPS and Auth0 have no small request to read, so their test only checks that this sign-in works. OpenWeather and Mapbox accept a key only in the address of a request. Their test looks up London, and the Google Maps test searches for it.
 
 Core saves a pasted key under the name in this table. It removes white space around a pasted key, but saves mail passwords exactly as given. Older apps and API clients can send it as `token`, `access_token` or `api_key`, and one saved that way is listed under the name in the table and moves to it on the next edit. The `api_key` of Trello is a separate value. A new key always replaces the saved one, whatever its name.
+
+App Store, Apple Push Notifications and CloudKit give you a private key file. Core uses it to sign each request and never sends the file itself. Apple checks a push key only when a real notification is sent, so its test signs one token, sends nothing and passes with a `note`.
 
 Twilio has one box for its secret, so a saved `api_key_secret` is listed as `auth_token`. It keeps its own name until you replace it. A new `auth_token` sent without an `api_key_secret` also removes the saved `api_key_secret`, and with `api_key_sid` it is used as the secret of that API key. If you send both, Core keeps both: `api_key_secret` signs requests while `api_key_sid` is set, and `auth_token` signs them otherwise.
 

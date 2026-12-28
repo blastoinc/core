@@ -343,6 +343,14 @@ export function connectorDetail(provider: string, name: string, given: string): 
     if (provider === "azure" && name === "tenant_id") { return plainId(value) && alnum(value, ".-") && !value.includes("..") ? value : ""; }
     if (provider === "azure" && name === "client_id") { return siteLabel(value); }
     if (name === "client_id") { return alnum(value, "._-") ? value : ""; }
+    if (provider === "cloudkit" && name === "environment") { return ["production", "development"].includes(value.toLowerCase()) ? value.toLowerCase() : ""; }
+    if (provider === "r2" && name === "region") { return ["global", "eu", "us", "fedramp"].includes(value.toLowerCase()) ? value.toLowerCase() : ""; }
+    if (name === "r2_account_id") { return cloudflareAccount(value) ? value.toLowerCase() : ""; }
+    if (name === "bucket") { return siteLabel(value); }
+    if (name === "issuer_id") { return alnum(value, "-") ? value : ""; }
+    if (name === "team_id") { return alnum(value, "") ? value : ""; }
+    if (name === "bundle_id") { return alnum(value, ".-") ? value : ""; }
+    if (name === "container") { return value.startsWith("iCloud.") && value !== "iCloud." && alnum(value, "._-") && !value.stripPrefix("iCloud.").includes("..") ? value : ""; }
     if (name === "environment") { return ["production", "sandbox"].includes(value.toLowerCase()) ? value.toLowerCase() : ""; }
     if (provider === "auth0" && name === "domain") { return publicHost(hostOf(value)) ? hostOf(value) : ""; }
     if (provider === "amazon" && name === "region") { return ["na", "eu", "fe"].includes(value.toLowerCase()) ? value.toLowerCase() : ""; }
@@ -361,6 +369,10 @@ export function detailNames(provider: string): string {
     if (["paypal", "plaid", "ups", "fedex", "usps"].includes(provider)) { return "client_id environment"; }
     if (provider === "amazon") { return "client_id region"; }
     if (provider === "auth0") { return "domain client_id"; }
+    if (provider === "r2") { return "r2_account_id bucket region"; }
+    if (provider === "appstore") { return "issuer_id key_id bundle_id"; }
+    if (provider === "apns") { return "team_id key_id bundle_id"; }
+    if (provider === "cloudkit") { return "container key_id environment"; }
     if (provider === "azure") { return "tenant_id client_id"; }
     if (provider === "jira") { return "site email"; }
     if (provider === "datadog") { return "site"; }
@@ -427,7 +439,7 @@ export function signInAddress(provider: string, sandbox: boolean): string {
 /// How to sign one request to a provider. Evidence holds the saved details and which credentials exist, never their values.
 /// Templates name a credential in braces and the host fills it in. "profile" replaces the test request of the catalog,
 /// "from" and "to" replace part of its address, and "exchange" names a grant to obtain first. A Google Cloud key file must
-/// name an account and hold a private key. "key_file" says only whether it does.
+/// name an account and hold a private key. "key_file" says only whether it does, and "pem" whether an Apple key looks whole.
 export function connectorPlan(value: string): string {
     const m = parsed(value);
     const provider = text(m, "/provider");
@@ -469,13 +481,42 @@ export function connectorPlan(value: string): string {
             address = "https://login.microsoftonline.com/" + text(m, "/settings/tenant_id") + "/oauth2/v2.0/token";
             scope = "https://management.azure.com/.default";
         } else if (!yes(m, "/token")) { return refusal(missing, ""); }
-    } else if (provider === "gcp" && pasted) {
+    } else if (provider === "r2") {
+        const missing = absent(m, "r2_account_id access_key_id secret_access_key");
+        if (missing !== "") { return refusal(missing, ""); }
+        // Buckets that must stay in one place have an address of their own. A key for one bucket cannot list the others.
+        const place = text(m, "/settings/region");
+        const bucket = text(m, "/settings/bucket");
+        profile = "GET https://" + text(m, "/settings/r2_account_id") + (place === "" || place === "global" ? "" : "." + place) +
+            ".r2.cloudflarestorage.com/" + (bucket === "" ? "" : bucket + "?list-type=2&max-keys=1");
+        exchange = "aws";
+        headers = "";
+        region = "auto";
+        more = ",\"service\":\"s3\"";
+    } else if (["appstore", "apns", "cloudkit"].includes(provider)) {
+        const kind = provider === "appstore" ? "issuer_id key_id bundle_id" : provider === "apns" ? "team_id key_id bundle_id" : "container key_id";
+        const missing = absent(m, kind + " private_key");
+        if (missing !== "") { return refusal(missing, ""); }
+        if (!yes(m, "/pem")) { return refusal("", "hub_private_key_invalid"); }
+        exchange = provider === "cloudkit" ? "cloudkit" : "apple";
+        if (provider === "cloudkit") {
+            const place = text(m, "/settings/environment");
+            headers = "";
+            profile = "GET https://api.apple-cloudkit.com/database/1/" + text(m, "/settings/container") + "/" +
+                (place === "" ? "production" : place) + "/public/users/caller";
+        } else if (provider === "appstore") {
+            more = ",\"issuer\":" + quoted(text(m, "/settings/issuer_id")) + ",\"audience\":\"appstoreconnect-v1\",\"bundle\":" + quoted(text(m, "/settings/bundle_id"));
+        } else {
+            // Apple checks this key only with a real notification, so a test signs and sends nothing.
+            more = ",\"issuer\":" + quoted(text(m, "/settings/team_id")) + ",\"note\":\"hub_note_push_key\"";
+        }
+    } else if ((provider === "gcp" || provider === "firebase") && pasted) {
         if (yes(m, "/has/service_account_json")) {
             const complete = yes(m, "/key_file/client_email") && yes(m, "/key_file/private_key") && yes(m, "/key_file/pem");
             if (!complete) { return refusal("", "hub_key_file_invalid"); }
             exchange = "service_account";
             address = "https://oauth2.googleapis.com/token";
-            scope = "https://www.googleapis.com/auth/cloud-platform";
+            scope = "https://www.googleapis.com/auth/" + (provider === "firebase" ? "firebase.readonly" : "cloud-platform");
         } else if (!yes(m, "/token")) { return refusal("service_account_json", ""); }
     } else if (provider === "twilio") {
         const key = text(m, "/settings/api_key_sid");
@@ -674,7 +715,7 @@ export function connectorOutcome(value: string): string {
     else if (cause === "exchange") { key = "hub_fail_key"; }
     else if (code === "missing_permissions") { key = "hub_fail_permission"; }
     // These services answer a wrong key with 400 or 403 instead of 401.
-    else if ((status === 403 && ["aws", "datadog", "easypost"].includes(provider)) ||
+    else if ((status === 403 && ["aws", "datadog", "easypost", "r2"].includes(provider)) ||
         (status === 400 && test && ["xai", "gemini", "resend", "plaid", "gmaps"].includes(provider))) { key = "hub_fail_key"; }
     else if (status === 401) { key = wrong; }
     else if (status === 403) { key = "hub_fail_permission"; }
