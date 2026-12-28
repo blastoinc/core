@@ -169,13 +169,22 @@ jobs:
         run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-name-pattern '^sign-in and account state stay consistent' test/direct_service.test.mjs
       - name: Verify OAuth callbacks and provider access on D1 and MySQL
         working-directory: cloudflare
-        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit test/connector_oauth_direct.test.mjs
+        run: |
+          for backend in d1 mysql; do
+            node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-name-pattern " on ${backend}$" test/connector_oauth_direct.test.mjs
+          done
       - name: Verify connector settings in a separate Worker process on D1 and MySQL
         working-directory: cloudflare
-        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit test/connector_settings_direct.test.mjs
+        run: |
+          for backend in d1 mysql; do
+            node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-name-pattern " on ${backend}$" test/connector_settings_direct.test.mjs
+          done
       - name: Verify GitHub repository and pull request operations on D1 and MySQL
         working-directory: cloudflare
-        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit test/github_service_direct.test.mjs
+        run: |
+          for backend in d1 mysql; do
+            node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-name-pattern " on ${backend}$" test/github_service_direct.test.mjs
+          done
       - name: Verify GitHub repository caching on D1 and MySQL
         working-directory: cloudflare
         run: node --test test/github_cache.test.mjs
