@@ -23,7 +23,7 @@ function fixture(runtime=api) {
   const state={sso:config,owner:{username:"owner",key:api.random()},users:{
     sam:{id:"sam",active:true,email:claims.email},jane:{id:"jane",active:true,email:"jane@example.com"},
   },connections:{sam:["work"]}}
-  const fleet={get:k=>structuredClone(state[k]),put:(k,v)=>state[k]=structuredClone(v),
+  const fleet={get:k=>structuredClone(state[k]),put:(k,v)=>state[k]=structuredClone(v),guardAuthFlow:()=>{},
     ssoTenants:()=>({users:{},shares:{},provision:data=>state.provision=data})}
   const access=new runtime.Access(fleet)
   const request=(path,init,caller=null,effects)=>runtime.route(fleet,access,new Request("https://app.example.com"+runtime.prefix+path,init),caller,"error",effects)
@@ -131,7 +131,9 @@ test("native handoffs require the verifier, expire and cannot be repeated",async
     state:"mobile", challenge:await api.digest(verifier), expires:Date.now()/1000+60, sid:"session" } }
   const redeem=v=>request("handoff",{method:"POST",body:JSON.stringify({code,verifier:v,state:"mobile"})})
   assert.equal((await redeem(api.random())).status,400)
-  const session=await (await redeem(verifier)).json()
+  const response=await redeem(verifier)
+  assert.equal(response.status,200)
+  const session=await response.json()
   assert.equal((await api.identify(fleet,access,session.token)).user.id,"sam")
   assert.equal((await redeem(verifier)).status,400)
 })
