@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, checkpointLookup, checkpointEligible, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, storeGitHubCacheChange, storeAuthRuntime, dashboardTiming, dashboardPage, dashboardCursor, dashboardPageTail, dashboardNext, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
+import { cloudMode, cloudSetup, cloudSeats, cloudCheck, cloudStorage, storageTarget, storagePolicy, storageConfig, objectKey, plainScope, checkpointLookup, checkpointEligible, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, storeGitHubCacheChange, storeAuthRuntime, dashboardTiming, dashboardPage, dashboardCursor, dashboardPageTail, dashboardNext, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileAttempt, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, githubBrowser, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -24,11 +24,11 @@ import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordE
 import { stackRoute, stackAllowed, stackVersion, stackReport, stackConnected, stackAction, stackPending, stackAutomatic, releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
 import { workerNeeds, workerReport, syncJobStatus, syncReview, syncStorageJobs, syncSnapshotUnchanged, syncEventLimit, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
-import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubRepoPaging, githubMatch, githubCacheWindow, githubCacheState, githubRoute, githubAppId, githubCreate, githubCreateStatus, githubRepoPageLink } from "./vcs.blasto";
+import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubRepoPaging, githubMatch, githubCacheWindow, githubCacheState, githubCacheFailure, githubRoute, githubAppId, githubCreate, githubCreateStatus, githubRepoPageLink } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspaceCommandUpdate, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFrameLifetime, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute, mailStep } from "./mail.blasto";
-import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, connectionCallback, callbackCompany, connectionProjects, connectionLabel, connectionName, clientField, databasePlan, databaseSignIn, databaseStep, databaseOutcome } from "./connectors.blasto";
+import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorProviderWrite, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, connectionCallback, callbackCompany, connectionProjects, connectionLabel, connectionName, clientField, databasePlan, databaseSignIn, databaseStep, databaseOutcome } from "./connectors.blasto";
 import { idpRoute, idpManages, indexedIntrospectionUser, indexedIntrospectionService, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
 import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, syncStopPlan, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
@@ -235,6 +235,8 @@ test(switcherOrigin("{\"value\":\"https://example.com\",\"given\":true,\"local\"
 test(switcherSibling("{\"host\":\"core.blasto.dev\",\"id\":\"command-center\"}") === "https://command.blasto.dev");
 test(switcherSibling("{\"host\":\"core.dev.blasto.dev\",\"id\":\"core\"}") === "https://core.dev.blasto.dev");
 test(switcherSibling("{\"host\":\"localhost\",\"id\":\"core\"}") === "");
+test(switcherSibling("{\"host\":\"acme.core.blasto.dev\",\"id\":\"command-center\"}") === "https://acme.command.blasto.dev");
+test(switcherSibling("{\"host\":\"acme.core.blasto.dev\",\"id\":\"admin\"}") === "");
 test(switcherMenu("{\"ids\":[]}") === "{\"jump\":true,\"rows\":[{\"id\":\"command-center\",\"current\":false},{\"id\":\"core\",\"current\":true},{\"id\":\"vibe\",\"current\":false},{\"id\":\"pulse\",\"current\":false},{\"id\":\"bots\",\"current\":false},{\"id\":\"admin\",\"current\":false}]}");
 test(switcherMenu("{\"ids\":[\"vibe\",\"core\"]}") === "{\"jump\":true,\"rows\":[{\"id\":\"vibe\",\"current\":false},{\"id\":\"core\",\"current\":true}]}");
 test(switcherMenu("{\"ids\":[\"core\"]}") === "{\"jump\":false,\"rows\":[{\"id\":\"core\",\"current\":true}]}");
@@ -891,6 +893,39 @@ test(storeOutside("schedule") === "false");
 test(storeOutside("") === "false");
 test(storeOutside("vcs github") === "false");
 test(storeOutside("VCS") === "false");
+test(cloudSetup("{\"\":\"o5\",\"/managed\":\"f\",\"/token\":\"t\",\"/valid\":\"t\",\"/email\":\"t\",\"/origin\":\"t\"}") === "invite");
+test(cloudSetup("{\"\":\"o5\",\"/managed\":\"t\",\"/token\":\"f\",\"/valid\":\"t\",\"/email\":\"t\",\"/origin\":\"t\"}") === "deny");
+test(cloudSetup("{\"\":\"o5\",\"/managed\":\"t\",\"/token\":\"t\",\"/valid\":\"f\",\"/email\":\"t\",\"/origin\":\"t\"}") === "deny");
+test(cloudSetup("{\"\":\"o5\",\"/managed\":\"t\",\"/token\":\"t\",\"/valid\":\"t\",\"/email\":\"f\",\"/origin\":\"t\"}") === "deny");
+test(cloudSetup("{\"\":\"o5\",\"/managed\":\"t\",\"/token\":\"t\",\"/valid\":\"t\",\"/email\":\"t\",\"/origin\":\"f\"}") === "deny");
+test(cloudSetup("{\"\":\"o5\",\"/managed\":\"t\",\"/token\":\"t\",\"/valid\":\"t\",\"/email\":\"t\",\"/origin\":\"t\"}") === "claim");
+test(cloudSeats("{\"\":\"o4\",\"/before\":\"i0\",\"/next\":\"i1\",\"/limit\":\"i2\",\"/valid\":\"t\"}") === true);
+test(cloudSeats("{\"\":\"o4\",\"/before\":\"i0\",\"/next\":\"i1\",\"/limit\":\"i1\",\"/valid\":\"t\"}") === false);
+test(cloudSeats("{\"\":\"o4\",\"/before\":\"i1\",\"/next\":\"i2\",\"/limit\":\"i2\",\"/valid\":\"t\"}") === false);
+test(cloudSeats("{\"\":\"o4\",\"/before\":\"i3\",\"/next\":\"i2\",\"/limit\":\"i1\",\"/valid\":\"t\"}") === true);
+test(cloudSeats("{\"\":\"o3\",\"/before\":\"i0\",\"/next\":\"i1\",\"/limit\":\"i2\"}") === false);
+test(cloudSeats("{\"\":\"o3\",\"/before\":\"i0\",\"/next\":\"i1\",\"/valid\":\"t\"}") === false);
+test(cloudSeats("{\"\":\"o5\",\"/before\":\"i0\",\"/next\":\"i1\",\"/limit\":\"i5\",\"/valid\":\"t\",\"/ceiling\":\"i1\"}") === false);
+test(cloudSeats("{\"\":\"o5\",\"/before\":\"i0\",\"/next\":\"i1\",\"/limit\":\"i5\",\"/valid\":\"t\",\"/ceiling\":\"i2\"}") === true);
+test(cloudSeats("{\"\":\"o5\",\"/before\":\"i2\",\"/next\":\"i1\",\"/limit\":\"i5\",\"/valid\":\"t\",\"/ceiling\":\"i1\"}") === true);
+test(cloudSeats("{\"\":\"o1\",\"/before\":\"i0\"}") === false);
+test(cloudCheck("{\"\":\"o2\",\"/serve\":\"s0:\",\"/method\":\"s4:POST\"}") === false);
+test(cloudCheck("{\"\":\"o3\",\"/serve\":\"s7:managed\",\"/method\":\"s3:GET\",\"/path\":\"s1:/\"}") === false);
+test(cloudCheck("{\"\":\"o3\",\"/serve\":\"s7:managed\",\"/method\":\"s4:POST\",\"/path\":\"s11:/auth/login\"}") === true);
+test(cloudCheck("{\"\":\"o3\",\"/serve\":\"s7:managed\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/users\"}") === true);
+test(cloudCheck("{\"\":\"o3\",\"/serve\":\"s7:managed\",\"/method\":\"s4:POST\",\"/path\":\"s12:/auth/logout\"}") === false);
+test(cloudCheck("{\"\":\"o3\",\"/serve\":\"s7:managed\",\"/method\":\"s4:POST\",\"/path\":\"s32:/api/auth/sso/backchannel-logout\"}") === false);
+test(cloudMode("{\"\":\"o1\",\"/serve\":\"s0:\"}") === "existing");
+test(cloudMode("{\"\":\"o2\",\"/serve\":\"s8:database\",\"/workspace\":\"s36:a2143219-41ca-44b4-be68-f68440040535\"}") === "unavailable");
+test(cloudMode("{\"\":\"o10\",\"/serve\":\"s7:managed\",\"/workspace\":\"s36:a2143219-41ca-44b4-be68-f68440040535\",\"/tenant\":\"s36:a2143219-41ca-44b4-be68-f68440040535\",\"/origin\":\"s28:https://acme.core.blasto.dev\",\"/cluster\":\"s1:a\",\"/database\":\"s16:hyperdrive_mysql\",\"/bucket\":\"t\",\"/mysql\":\"t\",\"/object\":\"t\",\"/gateway\":\"t\"}") === "managed");
+test(cloudMode("{\"\":\"o10\",\"/serve\":\"s7:managed\",\"/workspace\":\"s36:a2143219-41ca-44b4-be68-f68440040535\",\"/tenant\":\"s5:wrong\",\"/origin\":\"s28:https://acme.core.blasto.dev\",\"/cluster\":\"s1:a\",\"/database\":\"s16:hyperdrive_mysql\",\"/bucket\":\"t\",\"/mysql\":\"t\",\"/object\":\"t\",\"/gateway\":\"t\"}") === "unavailable");
+test(cloudMode("{\"\":\"o10\",\"/serve\":\"s7:managed\",\"/workspace\":\"s36:a2143219-41ca-44b4-be68-f68440040535\",\"/tenant\":\"s36:a2143219-41ca-44b4-be68-f68440040535\",\"/origin\":\"s28:https://acme.core.blasto.dev\",\"/cluster\":\"s1:a\",\"/database\":\"s16:hyperdrive_mysql\",\"/bucket\":\"f\",\"/mysql\":\"t\",\"/object\":\"t\",\"/gateway\":\"t\"}") === "unavailable");
+test(cloudMode("{\"\":\"o10\",\"/serve\":\"s7:managed\",\"/workspace\":\"s36:a2143219-41ca-44b4-be68-f68440040535\",\"/tenant\":\"s36:a2143219-41ca-44b4-be68-f68440040535\",\"/origin\":\"s16:https://acme.org\",\"/cluster\":\"s1:a\",\"/database\":\"s16:hyperdrive_mysql\",\"/bucket\":\"t\",\"/mysql\":\"t\",\"/object\":\"t\",\"/gateway\":\"t\"}") === "unavailable");
+test(cloudMode("{\"\":\"o12\",\"/serve\":\"s7:managed\",\"/workspace\":\"s36:a2143219-41ca-44b4-be68-f68440040535\",\"/tenant\":\"s36:a2143219-41ca-44b4-be68-f68440040535\",\"/origin\":\"s28:https://acme.core.blasto.dev\",\"/cluster\":\"s1:a\",\"/database\":\"s16:hyperdrive_mysql\",\"/bucket\":\"t\",\"/mysql\":\"t\",\"/object\":\"t\",\"/gateway\":\"t\",\"/request\":\"s28:https://acme.core.blasto.dev\",\"/bound\":\"f\"}") === "refuse");
+test(cloudMode("{\"\":\"o14\",\"/serve\":\"s7:managed\",\"/workspace\":\"s36:a2143219-41ca-44b4-be68-f68440040535\",\"/tenant\":\"s36:a2143219-41ca-44b4-be68-f68440040535\",\"/origin\":\"s28:https://acme.core.blasto.dev\",\"/cluster\":\"s1:a\",\"/database\":\"s16:hyperdrive_mysql\",\"/bucket\":\"t\",\"/mysql\":\"t\",\"/object\":\"t\",\"/gateway\":\"t\",\"/request\":\"s28:https://acme.core.blasto.dev\",\"/bound\":\"t\",\"/path\":\"s19:/api/storage/config\",\"/method\":\"s3:PUT\"}") === "refuse");
+test(cloudStorage("{\"\":\"o1\",\"/database\":\"s16:hyperdrive_mysql\"}") === "{\"database\":\"hyperdrive\",\"dialect\":\"mysql\",\"objects\":\"r2\",\"prefix\":\"core\"}");
+test(cloudStorage("{\"\":\"o1\",\"/database\":\"s2:d1\"}") === "");
+
 test(storeServes("{\"\":\"o2\",\"/serve\":\"s0:\",\"/checked\":\"f\"}") === "object");
 test(storeServes("{\"\":\"o2\",\"/serve\":\"s14:durable_object\",\"/checked\":\"f\"}") === "object");
 test(storeServes("{\"\":\"o2\",\"/serve\":\"s8:database\",\"/checked\":\"f\"}") === "check");
@@ -1783,6 +1818,11 @@ test(githubCacheState("{\"\":\"o2\",\"/fetched_at\":\"z\",\"/now\":\"i500000\"}"
 test(githubCacheState("{\"\":\"o2\",\"/fetched_at\":\"i200001\",\"/now\":\"i500000\"}") === "fresh");
 test(githubCacheState("{\"\":\"o2\",\"/fetched_at\":\"i200000\",\"/now\":\"i500000\"}") === "stale");
 test(githubCacheState("{\"\":\"o2\",\"/fetched_at\":\"i200000\",\"/now\":\"i500001\"}") === "stale");
+test(githubCacheFailure("{\"\":\"o1\",\"/status\":\"i100\"}") === "100");
+test(githubCacheFailure("{\"\":\"o1\",\"/status\":\"i599\"}") === "599");
+test(githubCacheFailure("{\"\":\"o1\",\"/status\":\"i600\"}") === "refresh_failed");
+test(githubCacheFailure("{\"\":\"o1\",\"/status\":\"n502.5\"}") === "refresh_failed");
+test(githubCacheFailure("{\"\":\"o0\"}") === "refresh_failed");
 test(githubRoute("{\"\":\"o2\",\"/method\":\"s3:GET\",\"/action\":\"s5:repos\"}") === "list");
 test(githubRoute("{\"\":\"o2\",\"/method\":\"s4:POST\",\"/action\":\"s5:repos\"}") === "create");
 test(githubRoute("{\"\":\"o2\",\"/method\":\"s3:GET\",\"/action\":\"s6:status\"}") === "status");
@@ -2337,6 +2377,14 @@ test(connectorRenewed("{\"\":\"o2\",\"/saved\":\"t\",\"/same\":\"t\"}") === "rep
 test(connectorRenewed("{\"\":\"o2\",\"/saved\":\"t\",\"/same\":\"f\"}") === "keep");
 test(connectorRenewed("{\"\":\"o2\",\"/saved\":\"f\",\"/same\":\"t\"}") === "keep");
 test(connectorRenewed("{\"\":\"o0\"}") === "keep");
+test(connectorProviderWrite("{\"\":\"o4\",\"/kind\":\"s8:accounts\",\"/present\":\"t\",\"/same_generation\":\"t\",\"/replacement\":\"t\"}") === "replace");
+test(connectorProviderWrite("{\"\":\"o4\",\"/kind\":\"s6:custom\",\"/present\":\"t\",\"/same_generation\":\"t\",\"/replacement\":\"t\"}") === "replace");
+test(connectorProviderWrite("{\"\":\"o4\",\"/kind\":\"s8:accounts\",\"/present\":\"t\",\"/same_generation\":\"t\",\"/replacement\":\"f\"}") === "remove");
+test(connectorProviderWrite("{\"\":\"o4\",\"/kind\":\"s5:saved\",\"/present\":\"t\",\"/same_generation\":\"t\",\"/replacement\":\"t\"}") === "");
+test(connectorProviderWrite("{\"\":\"o4\",\"/kind\":\"s5:other\",\"/present\":\"t\",\"/same_generation\":\"t\",\"/replacement\":\"f\"}") === "");
+test(connectorProviderWrite("{\"\":\"o4\",\"/kind\":\"s8:accounts\",\"/present\":\"f\",\"/same_generation\":\"t\",\"/replacement\":\"t\"}") === "");
+test(connectorProviderWrite("{\"\":\"o4\",\"/kind\":\"s6:custom\",\"/present\":\"t\",\"/same_generation\":\"f\",\"/replacement\":\"f\"}") === "");
+test(connectorProviderWrite("{\"\":\"o3\",\"/kind\":\"s8:accounts\",\"/present\":\"t\",\"/same_generation\":\"t\"}") === "");
 test(connectorRefresh("{\"\":\"o9\",\"/auth_mode\":\"s5:oauth\",\"/refresh_token\":\"t\",\"/client\":\"t\",\"/expires_at\":\"i1000\",\"/now\":\"i900\",\"/stage\":\"s6:before\",\"/status\":\"i0\",\"/retried\":\"f\",\"/failed\":\"f\"}") === "none");
 test(connectorRefresh("{\"\":\"o9\",\"/auth_mode\":\"s5:oauth\",\"/refresh_token\":\"t\",\"/client\":\"t\",\"/expires_at\":\"i1000\",\"/now\":\"i940\",\"/stage\":\"s6:before\",\"/status\":\"i0\",\"/retried\":\"f\",\"/failed\":\"f\"}") === "refresh");
 test(connectorRefresh("{\"\":\"o9\",\"/auth_mode\":\"s5:oauth\",\"/refresh_token\":\"t\",\"/client\":\"t\",\"/expires_at\":\"i1000\",\"/now\":\"n939.5\",\"/stage\":\"s6:before\",\"/status\":\"i0\",\"/retried\":\"f\",\"/failed\":\"f\"}") === "none");
@@ -3064,6 +3112,11 @@ function main(op: string, value: string): void {
     if (op === "storeValues") { console.log(storeValues(value)); }
     if (op === "storeWiden") { console.log(storeWiden(value)); }
     if (op === "storeOutside") { console.log(storeOutside(value)); }
+    if (op === "cloudSetup") { console.log(cloudSetup(value)); }
+    if (op === "cloudSeats") { console.log(cloudSeats(value)); }
+    if (op === "cloudCheck") { console.log(cloudCheck(value)); }
+    if (op === "cloudMode") { console.log(cloudMode(value)); }
+    if (op === "cloudStorage") { console.log(cloudStorage(value)); }
     if (op === "storeServes") { console.log(storeServes(value)); }
     if (op === "storeRoute") { console.log(storeRoute(value)); }
     if (op === "dashboardTiming") { console.log(dashboardTiming(value)); }
@@ -3198,6 +3251,7 @@ function main(op: string, value: string): void {
     if (op === "githubMatch") { console.log(githubMatch(value)); }
     if (op === "githubCacheWindow") { console.log(githubCacheWindow(value)); }
     if (op === "githubCacheState") { console.log(githubCacheState(value)); }
+    if (op === "githubCacheFailure") { console.log(githubCacheFailure(value)); }
     if (op === "githubRoute") { console.log(githubRoute(value)); }
     if (op === "githubAppId") { console.log(githubAppId(value)); }
     if (op === "githubCreate") { console.log(githubCreate(value)); }
@@ -3247,6 +3301,7 @@ function main(op: string, value: string): void {
     if (op === "connectorPlan") { console.log(connectorPlan(value)); }
     if (op === "connectorOutcome") { console.log(connectorOutcome(value)); }
     if (op === "connectorRenewed") { console.log(connectorRenewed(value)); }
+    if (op === "connectorProviderWrite") { console.log(connectorProviderWrite(value)); }
     if (op === "connectorRefresh") { console.log(connectorRefresh(value)); }
     if (op === "connectorExpiry") { console.log(connectorExpiry(value)); }
     if (op === "connectorProbe") { console.log(connectorProbe(value)); }

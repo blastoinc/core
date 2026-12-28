@@ -708,15 +708,16 @@ export class Hub {
   }
 
   async keepProviderAccount(target: HubProviderTarget, credentials?: Data) {
-    if (target.kind === "saved") throw new RequestEffectChanged()
     await this.load()
-    const records = this.db[target.kind]
-    const account = records[target.id]
-    if (!account || await this.credentialVersion(account) !== target.credentialVersion) throw new RequestEffectChanged()
-    if (credentials) account.credentials = credentials
-    else delete records[target.id]
+    const records: Record<string, Account> | undefined = this.db[target.kind]
+    const account = records && Object.hasOwn(records, target.id) ? records[target.id] : undefined
+    const change = decide("connectorProviderWrite", { kind: target.kind, present: !!account, replacement: !!credentials,
+      same_generation: !!account && await this.credentialVersion(account) === target.credentialVersion })
+    if (change === "replace" && account && credentials) account.credentials = credentials
+    else if (change === "remove" && records) delete records[target.id]
+    else throw new RequestEffectChanged()
     await this.save()
-    return credentials ? this.providerTarget(account, target.kind) : undefined
+    return change === "replace" && account ? this.providerTarget(account, target.kind) : undefined
   }
 
   private credentialVersion({ account_label, updated_at, ...credential }: Account) {

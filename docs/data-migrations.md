@@ -67,7 +67,7 @@ In database mode, Core records a component update lease or Core deployment befor
 **The move, in two releases.**
 
 1. Freeze the Durable Object, copy its data to the selected database, check it and serve from the database. The frozen Durable Object stays as the way back.
-2. In a later release, after the retention period and a new backup, delete the Durable Object class. Cloudflare removes its data for good at that point, so this step is never in the release that copies the data.
+2. After the retention period, a verified new backup and operator approval, a later release can remove the `CORE_STATE` binding from standard database deployments. Keep `ForemanState` available to managed Cloud workspaces, which still use it as their coordinator. Deleting the class permanently removes its Cloudflare data and requires those workspaces to migrate first.
 
 **Running the first step.** The copy and the check are ready. Serving from the database covers only the first routes (see below), so for now run this only to rehearse the move, and thaw Core afterwards.
 

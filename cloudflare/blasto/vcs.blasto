@@ -196,6 +196,12 @@ export function githubCacheState(value: string): string {
     return "stale";
 }
 
+/// Record only an HTTP status from a failed refresh.
+export function githubCacheFailure(value: string): string {
+    const status = whole(parsed(value), "/status", 0);
+    return status >= 100 && status <= 599 ? status.toString() : "refresh_failed";
+}
+
 /// The GitHub account action for a method and path suffix, or nothing.
 export function githubRoute(value: string): string {
     const m = parsed(value);

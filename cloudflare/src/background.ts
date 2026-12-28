@@ -8,11 +8,13 @@ import { expireRemoteFrameObjects } from "./db/remote_frame_objects"
 import { expireRemoteFrames, frameClock } from "./db/remote_frames"
 import { withFleet } from "./db/request"
 import { serves } from "./db/serve"
+import { cloudMode } from "./db/managed"
 import { openStore, StorageUnavailable } from "./db/store"
 
 /** Every minute: give back the jobs of workers that stopped reporting, drop memory import previews that expired and live text nobody writes any more, and do the outbox work that waits. */
 export async function scheduled(_: ScheduledController, env: Env) {
   // A database that may not be served yet is left alone, as for a request. The requests say so with 503.
+  if (cloudMode(env) !== "existing") return // Managed workspaces use their own object alarm.
   const mode = await serves(env).catch(error => {
     if (!(error instanceof StorageUnavailable)) throw error
   })

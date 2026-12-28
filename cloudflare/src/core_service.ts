@@ -25,6 +25,7 @@ import type { ModelEffects } from "./ai_provider"
 import type { ConnectionOAuthEffects } from "./oauth"
 import { Access, CHAT_PATH, chatSetting, isTheme, MFA_COOKIE, savePreference, THEME_PATH, themeCookie, userChatSendMode, userPreferences, userTheme, type Caller } from "./access"
 import { account, cookie, cookieSession, endSessions, equal, hash, legacyGithub, liveSession, sessionCookie, signedIn, type accessLogin, type Owner, type Session } from "./auth"
+import { allows } from "./blasto-policy"
 import { Refused, hasPermission } from "./rbac"
 import { html, loginPage } from "./ui"
 import { association } from "./well_known"
@@ -266,6 +267,12 @@ export class CoreService {
       const saved = userPreferences(this.host.fleet, preferenceUser).preferred_language ??
         (preferenceUser === "owner" ? this.host.fleet.get("preferred_language") : undefined)
       lang = resolveLanguage(saved ?? browser, request.headers.get("Accept-Language"))
+      const managed = allows("cloudCheck", { serve: this.host.env.BLASTO_SERVE_FROM, method: request.method, path })
+      if (managed) {
+        const blocked = await this.host.licensing.gate(lang)
+        if (blocked) return blocked
+        this.host.fleet.license = await this.host.licensing.periodicStatus(lang)
+      }
       // authorize() below limits what each caller may do.
       const admin = !!caller
       const notify = this.host.notify ?? notifier(this.host.env, promise => this.host.ctx.waitUntil(promise), this.host.fleet)
@@ -331,7 +338,7 @@ export class CoreService {
         const wait = "admitTelemetry" in this.host ? await this.host.admitTelemetry!(current) : this.host.telemetry.admit(current)
         if (wait) return telemetryBusy(wait, lang)
       }
-      if ((intake || !get || /^\/api\/nodes\/.*(claim|heartbeat|complete|register)$/.test(path)) &&
+      if (!managed && (intake || !get || /^\/api\/nodes\/.*(claim|heartbeat|complete|register)$/.test(path)) &&
           !["/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
             "/api/auth/sso/backchannel-logout", "/api/auth/qr/create", "/api/auth/qr/redeem",
             "/api/auth/qr/approve"].includes(path)) {
@@ -435,9 +442,11 @@ export class CoreService {
           if (get && path === "/api/help/docs") return Response.json(docs(language, identity), { headers })
           if (post && path === "/api/help/ask") {
             const suffix = Array.from(new TextEncoder().encode(identity), b => b.toString(16).padStart(2, "0")).join("")
-            if (this.host.env[`BLASTO_AI_${suffix}`])
+            if (this.host.env[`BLASTO_AI_${suffix}`]) {
               this.host.fleet.trust(caller.user.id, source, policy =>
                 policy.reserveRun({}, "model.infer", { product: body.product ?? "core" }, this.host.env))
+              await this.host.fleet.commitUsage?.()
+            }
             try {
               return Response.json(await ask(this.host.env, identity, language, body), { headers })
             } catch (e) {
@@ -777,6 +786,7 @@ export class CoreService {
           error: t("trust_forbidden", lang) }, { status: e.status })
         return new Reject().response(lang)
       }
+      if (e instanceof Refused && e.body.code === "cloud_seat_limit") e.body.error = t("cloud_seat_limit", lang)
       if (e instanceof Refused) return Response.json(e.body, { status: e.status, headers: { "Cache-Control": "no-store" } })
       if (context && e instanceof ImportError) return contextFailure(e, lang)
       if (context) return contextError(400, "invalid_request", t("invalid_context", lang))
