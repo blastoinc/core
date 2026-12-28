@@ -1,9 +1,10 @@
-import { ask, verdict } from "../blasto-policy"
+import { ask, decide, verdict } from "../blasto-policy"
 import type { SqlValue, Statement, Store } from "./store"
 
 // The move of the Durable Object's state into the core_ tables. blasto/storage.blasto decides where
-// each piece goes (storeHome) and how large one write may be (storeParts). This file only shapes
-// the rows. Every record keeps its original JSON in `data`, `value` or `v`.
+// each piece goes (storeHome), which names and records can be read (storeNames, storeSound), what
+// fits a column (storeFits) and how large one write may be (storeParts). This file gathers what
+// those rules judge and shapes the rows. Every record keeps its original JSON in `data`, `value` or `v`.
 
 /** Everything the Durable Object stored, as read from it while it is frozen. */
 export type Legacy = {
@@ -23,12 +24,19 @@ export type Legacy = {
   kv?: Record<string, any>
 }
 
-/** One row to write. `sealed` marks a value encrypted with a fresh nonce, which never compares equal. */
-export type Row = { table: string, row: Record<string, SqlValue>, sealed?: boolean }
+/**
+ * One row to write. `section` names the piece of state it came from, such as "doc:nodes" or
+ * "cred:owner". `sealed` marks a value encrypted with a fresh nonce, which never compares equal.
+ * `parent` on a part of a split value is the position of the row that points to it.
+ */
+export type Row = { table: string, row: Record<string, SqlValue>, section: string, sealed?: boolean, parent?: Row }
 
-/** A piece of state with no known home, or two records that claim one key. The move stops. */
+/**
+ * A piece of state with no known home, one that cannot be read, two records that claim one key, or
+ * text too long for its column. The move stops.
+ */
 export class LegacyUnknown extends Error {
-  constructor(readonly source: string, readonly key: string, readonly reason: "unknown" | "duplicate" | "malformed" = "unknown") {
+  constructor(readonly source: string, readonly key: string, readonly reason: "unknown" | "duplicate" | "malformed" | "long" = "unknown") {
     super(reason + " legacy state: " + source + " " + key)
   }
 }
@@ -53,6 +61,23 @@ export const KEYS: Record<string, string[]> = {
 /** A value too large for one row is stored as parts in core_object_chunks, with this pointer in its place. */
 export const CHUNKS = "chunks:"
 
+/** The columns that hold a record's JSON, which may be split into parts. */
+const SPLIT = ["data", "value", "v"]
+/** The kinds of record storeSound counts. */
+const UNREAD = ["trust", "job", "part", "sync", "encoded", "duplicate"]
+/** How many names or columns one rule call judges. */
+const MOST = 200
+// A name always has the same home, so each is asked once.
+const homes = new Map<string, string>()
+function homeOf(name: string) {
+  let home = homes.get(name)
+  if (home === undefined) {
+    home = ask("storeHome", name)
+    if (homes.size < 4096) homes.set(name, home)
+  }
+  return home
+}
+
 type Sizes = { part: number, rows: number, chars: number }
 let sizes: Sizes | undefined
 const limits = () => sizes ??= verdict<Sizes>("storeParts", {})
@@ -70,8 +95,13 @@ const entries = (value: unknown): [string, any][] => record(value) ? Object.entr
 const list = (value: unknown): any[] => Array.isArray(value) ? value : []
 const owner = (value: any) => text(value?.owner_user_id) || "owner"
 
-export async function sha256(value: string) {
-  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)))
+/** The SHA-256 of text, or with `bytes` of a stored object, whose every character is one byte. */
+export async function sha256(value: string, bytes = false) {
+  return hex(await crypto.subtle.digest("SHA-256", bytes ? Uint8Array.from(value, char => char.charCodeAt(0)) : new TextEncoder().encode(value)))
+}
+
+function hex(digest: ArrayBuffer) {
+  const bytes = new Uint8Array(digest)
   return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("")
 }
 
@@ -83,14 +113,25 @@ export async function sha256(value: string) {
  */
 export async function legacyRows(source: Legacy, seal: (value: unknown) => Promise<unknown>, tables: string[] = []) {
   const rows: Row[] = [], skipped: string[] = [], doc = source.doc ?? {}, tenant = source.tenant || "owner"
-  const add = (table: string, row: Record<string, SqlValue>) => { rows.push({ table, row }) }
+  let section = "base"
+  const add = (table: string, row: Record<string, SqlValue>) => { rows.push({ table, row, section }) }
   const route = (kind: string, key: string) => {
-    const home = ask("storeHome", kind + " " + key)
+    const home = homeOf(kind + " " + key)
     if (!home) throw new LegacyUnknown(kind, key)
     return home.split(" ")
   }
+  // Names of one kind, judged together. The first one the rule cannot read stops the move.
+  const named = (kind: string, source: string, prefix: string, names: string[]) => {
+    for (let from = 0; from < names.length; from += MOST) {
+      const bad = decide("storeNames", { kind, names: names.slice(from, from + MOST) })
+      if (bad) throw new LegacyUnknown(source, prefix + (names[from + Number(bad)] ?? ""), "malformed")
+    }
+  }
+  // Records that could not be read are counted and left out. storeSound refuses the move if there are any.
+  const unread: { kind: string, source: string, key: string }[] = []
+  const unsound = (kind: string, source: string, key: string) => { unread.push({ kind, source, key }) }
   const decode = (kind: string, key: string, part: string) => {
-    try { return decodeURIComponent(part) } catch { throw new LegacyUnknown(kind, key, "malformed") }
+    try { return decodeURIComponent(part) } catch { unsound("encoded", kind, key); return "" }
   }
   const meta = (k: string, value: unknown) => add("core_meta", { k, v: J(value) })
   const setting = (scope: string, owner_id: string, k: string, value: unknown) =>
@@ -107,6 +148,7 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
   for (const [key, value] of Object.entries(doc)) {
     const [home, ...args] = route("doc", key)
     if (value === undefined || value === null) continue
+    section = "doc:" + key
     switch (home) {
       case "meta": meta(args[0], value); break
       case "setting": setting("global", "", args[1], value); break
@@ -142,9 +184,9 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
         }))
         break
       case "tombstones":
+        named("tombstone", "doc", "tombstones/", entries(value).map(([id]) => id))
         for (const [id, stone] of entries(value)) {
           const cut = id.indexOf("/")
-          if (cut < 0) throw new LegacyUnknown("doc", "tombstones/" + id, "malformed")
           add("core_job_tombstones", {
             project_id: id.slice(0, cut), task_id: id.slice(cut + 1), owner_user_id: owner(stone), expires_at: whole(stone?.expires) ?? 0, data: J(stone),
           })
@@ -153,7 +195,7 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
       case "file_secrets":
         for (const [node, token] of entries(value)) {
           const original_key = "file_secret:" + node
-          rows.push({ sealed: true, table: "core_secrets", row: {
+          rows.push({ sealed: true, section, table: "core_secrets", row: {
             key_hash: await sha256(original_key), original_key, kind: "file_secret", owner_user_id: null, value: J(await seal(token)), expires_at: null,
           } })
         }
@@ -161,12 +203,14 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
       case "free_premium_usage":
         for (const [tenant_id, usage] of entries(value)) add("core_usage", { tenant_id, data: J(usage) })
         break
+      // People, jobs and workspaces each come from two places, handled together below.
       case "tenant_users":
         for (const [id, member] of entries(value)) person(id).tenant = member
         break
       case "trust":
+        named("trust", "doc", "trust/", entries(value).map(([id]) => id))
         for (const [id, saved] of entries(value)) {
-          if (!id.startsWith("u:") || !record(saved)) throw new LegacyUnknown("doc", "trust/" + id, "malformed")
+          if (!record(saved)) { unsound("trust", "doc", "trust/" + id); continue }
           const user_id = id.slice(2), { leases, audit: events, ...rest } = saved
           add("core_trust", { user_id, data: J(rest) })
           for (const lease of list(leases)) add("core_trust_leases", {
@@ -187,8 +231,8 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
         }))
         break
       case "intake":
+        named("intake", "doc", "intake/", entries(value).map(([id]) => id))
         for (const [id, saved] of entries(value)) {
-          if (id !== "intake" && !id.startsWith("intake:")) throw new LegacyUnknown("doc", "intake/" + id, "malformed")
           const owner_user_id = id === "intake" ? "owner" : decode("doc", "intake/" + id, id.slice(7))
           const { settings, store, ...rest } = record(saved) ? saved : {} as Record<string, any>
           const { rows: seen, ...counters } = record(store) ? store : {} as Record<string, any>
@@ -201,7 +245,6 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
           for (const [kind, data] of Object.entries(rest)) keep("entry", kind, 0, data)
         }
         break
-      // Jobs and workspaces each come from two fields, handled together below.
       case "queues": case "jobs": case "workspaces": case "workspaceHomes": break
       default: throw new LegacyUnknown("doc", key)
     }
@@ -212,8 +255,9 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
   const old = entries(doc.jobs).filter(([task]) => !queues.get("default")?.some(([id]) => id === task))
   if (old.length) queues.set("default", [...queues.get("default") ?? [], ...old])
   let position = 0
+  section = "doc:queues"
   for (const [project_id, jobs] of queues) for (const [task_id, job] of jobs) {
-    if (!record(job)) throw new LegacyUnknown("doc", "queues/" + project_id + "/" + task_id, "malformed")
+    if (!record(job)) { unsound("job", "doc", "queues/" + project_id + "/" + task_id); continue }
     const events = Array.isArray(job.events) ? job.events : undefined
     const body = events ? { ...job, events: undefined } : job
     add("core_jobs", {
@@ -232,6 +276,7 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
 
   // Workspaces and where each one lives. A home can outlast its workspace, and an old document
   // kept the home in place of the workspace.
+  section = "doc:workspaces"
   const homes = new Map<string, any>(entries(doc.workspaceHomes))
   for (const [id, space] of entries(doc.workspaces)) if (typeof space === "string" && !homes.has(id)) homes.set(id, space)
   for (const [id, space] of entries(doc.workspaces)) if (record(space)) {
@@ -244,6 +289,7 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
   for (const [key, value] of Object.entries(source.credentials ?? {})) {
     if (value === undefined || value === null) { skipped.push(key); continue }
     const [home, ...args] = route("cred", key)
+    section = "cred:" + key
     switch (home) {
       case "meta": meta(args[0], value); break
       case "setting": args[0] === "owner" ? setting("user", "owner", args[1], value) : setting("global", "", args[1], value); break
@@ -321,8 +367,8 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
         break
       }
       case "checkpoint": {
+        named("checkpoint", "cred", "", [key])
         const rest = key.slice(args[0].length), mine = args[0] === "checkpoint:", cut = mine ? -1 : rest.indexOf(":")
-        if (!mine && cut < 0) throw new LegacyUnknown("cred", key, "malformed")
         const owner_user_id = mine ? "owner" : decode("cred", key, rest.slice(0, cut)), scope_id = rest.slice(cut + 1)
         const id = text(value.id) || "legacy:" + await sha256(key)
         add("core_checkpoints", {
@@ -335,16 +381,18 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
     }
   }
 
+  section = "cred:users"
   for (const [id, { user, tenant: member }] of users) add("core_users", {
     id, tenant_id: tenant, username: opt(user?.username), email: opt(user?.email) ?? opt(member?.email),
     active: user?.active === false ? 0 : 1, data: J({ user, tenant: member }),
   })
 
   // The tables workers sync into, as they are.
+  section = "table:sync"
   for (const worker of source.workers ?? []) add("core_sync_workers", { id: worker.id, seen: text(worker.seen), data: worker.data })
   for (const job of source.jobs ?? []) {
     let data: any
-    try { data = JSON.parse(job.data) } catch { throw new LegacyUnknown("table", "jobs/" + job.id, "malformed") }
+    try { data = JSON.parse(job.data) } catch { unsound("sync", "table", "jobs/" + job.id); continue }
     const cut = job.id.indexOf("/")
     add("core_sync_jobs", {
       id: job.id, project_id: cut < 0 ? "default" : job.id.slice(0, cut), worker_id: text(job.worker), owner_user_id: owner(data), data: job.data,
@@ -356,38 +404,62 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
 
   // Direct storage: the license and the parts of locally stored objects.
   const kv = source.kv ?? {}, objects = new Map<string, [number, string][]>()
-  for (const [key, value] of Object.entries(kv)) {
-    if (route("kv", key)[0] !== "object") continue
-    const cut = key.lastIndexOf(":"), part = Number(key.slice(cut + 1))
-    if (cut < 7 || !Number.isInteger(part) || typeof value !== "string") throw new LegacyUnknown("kv", key, "malformed")
+  const stored = Object.keys(kv).filter(key => route("kv", key)[0] === "object")
+  named("object", "kv", "", stored)
+  for (const key of stored) {
+    const value = kv[key], cut = key.lastIndexOf(":")
+    if (typeof value !== "string") { unsound("part", "kv", key); continue }
     const name = key.slice(7, cut)
-    objects.set(name, [...objects.get(name) ?? [], [part, value]])
+    objects.set(name, [...objects.get(name) ?? [], [Number(key.slice(cut + 1)), value]])
   }
+  section = "kv:license"
   if (kv["blasto-license"] != null || kv["machine-hash"] != null)
     add("core_licenses", { tenant_id: tenant, machine_hash: opt(kv["machine-hash"]), data: J(kv["blasto-license"] ?? null) })
+  section = "kv:objects"
   for (const [object_key, parts] of objects) {
     parts.sort((a, b) => a[0] - b[0])
     const body = parts.map(part => part[1]).join(""), object_hash = await sha256("object:" + object_key)
     // Each character of a stored object is one byte.
-    add("core_objects", { object_key, backend: "local", size_bytes: body.length, sha256: await sha256(body), created_at: 0 })
+    add("core_objects", { object_key, backend: "local", size_bytes: body.length, sha256: await sha256(body, true), created_at: 0 })
     parts.forEach(([, data], part) => add("core_object_chunks", { object_hash, part, data }))
   }
 
-  // Split what is too large for one value, then refuse two records with one key.
-  const { part } = limits(), seen = new Set<string>(), fitted: Row[] = []
+  // Split what is too large for one value, and measure the longest text headed for each column.
+  const { part } = limits(), seen = new Set<string>(), fitted: Row[] = [], longest = new Map<string, { chars: number, item: Row }>()
   for (const item of rows) {
     const keys = KEYS[item.table], id = keys.map(key => item.row[key]).join("\0")
-    if (seen.has(item.table + "\0" + id)) throw new LegacyUnknown(item.table, id.replaceAll("\0", " "), "duplicate")
+    if (seen.has(item.table + "\0" + id)) { unsound("duplicate", item.table, id.replaceAll("\0", " ")); continue }
     seen.add(item.table + "\0" + id)
     fitted.push(item)
-    for (const column of ["data", "value", "v"]) {
-      const value = item.row[column]
-      if (item.table === "core_object_chunks" || typeof value !== "string" || value.length <= part) continue
-      const object_hash = await sha256("row:" + item.table + ":" + column + ":" + id), count = Math.ceil(value.length / part)
-      for (let index = 0; index < count; index++)
-        fitted.push({ table: "core_object_chunks", row: { object_hash, part: index, data: value.slice(index * part, (index + 1) * part) } })
+    for (const [column, value] of Object.entries(item.row)) {
+      if (typeof value !== "string") continue
+      const name = item.table + " " + column
+      if (value.length > (longest.get(name)?.chars ?? -1)) longest.set(name, { chars: value.length, item })
+      if (!SPLIT.includes(column) || item.table === "core_object_chunks" || value.length <= part) continue
+      const object_hash = await sha256("row:" + item.table + ":" + column + ":" + id)
+      let count = 0
+      for (let start = 0; start < value.length; count++) {
+        let end = Math.min(value.length, start + part)
+        // A character outside the basic plane is two code units. Both stay in one part.
+        if (end < value.length && (value.charCodeAt(end - 1) & 0xFC00) === 0xD800) end--
+        fitted.push({ table: "core_object_chunks", section: item.section, parent: item, row: { object_hash, part: count, data: value.slice(start, end) } })
+        start = end
+      }
       item.row[column] = CHUNKS + object_hash + ":" + count
     }
+  }
+
+  const broken = decide("storeSound", Object.fromEntries(UNREAD.map(kind => [kind, unread.filter(item => item.kind === kind).length])))
+  if (broken) {
+    const first = unread.find(item => item.kind === broken)
+    throw new LegacyUnknown(first?.source ?? "", first?.key ?? "", broken === "duplicate" ? "duplicate" : "malformed")
+  }
+  const columns = [...longest.keys()]
+  for (let from = 0; from < columns.length; from += MOST) {
+    const names = columns.slice(from, from + MOST), narrow = decide("storeFits", { columns: names, chars: names.map(name => longest.get(name)!.chars) })
+    if (!narrow) continue
+    const item = longest.get(narrow)?.item
+    throw new LegacyUnknown(narrow, item ? KEYS[item.table].map(key => item.row[key]).join(" ").slice(0, 200) : "", "long")
   }
   return { rows: fitted, skipped }
 }

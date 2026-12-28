@@ -2,6 +2,8 @@
 // the move, and that writing and checking the rows works the same on D1 and MySQL 8.
 import assert from "node:assert/strict"
 import test from "node:test"
+import { createHash } from "node:crypto"
+import { readFileSync } from "node:fs"
 import { backends, start } from "./fixtures/direct.mjs"
 
 const big = "x".repeat(1_200_000)
@@ -270,6 +272,15 @@ test("the move stops at anything it does not know", async t => {
   assert.deepEqual(await refused(s => s.credentials["user_checkpoint:u1"] = {}), ["malformed", "cred", "user_checkpoint:u1"])
   assert.deepEqual(await refused(s => s.kv["object:000000"] = "x"), ["malformed", "kv", "object:000000"])
   assert.deepEqual(await refused(s => s.jobs.push({ id: "bad", worker: null, data: "{" })), ["malformed", "table", "jobs/bad"])
+  assert.deepEqual(await refused(s => s.doc.trust["u:u9"] = "text"), ["malformed", "doc", "trust/u:u9"])
+  assert.deepEqual(await refused(s => s.doc.intake.intakes = {}), ["malformed", "doc", "intake/intakes"])
+  assert.deepEqual(await refused(s => s.kv["object:files/b.txt:000000"] = 5), ["malformed", "kv", "object:files/b.txt:000000"])
+  assert.deepEqual(await refused(s => s.kv["object:files/b.txt:part"] = "x"), ["malformed", "kv", "object:files/b.txt:part"])
+  // Text that MySQL has no room for is refused on both databases, before anything is written.
+  const id = "t".repeat(192)
+  assert.deepEqual(await refused(s => s.doc.queues.web[id] = { status: "waiting" }), ["long", "core_jobs task_id", "web " + id])
+  assert.deepEqual(await refused(s => s.doc.queues.web[id.slice(1)] = { status: "waiting" }), [undefined, undefined, undefined])
+  assert.deepEqual(await refused(s => s.doc.queues.web.t1.status = "s".repeat(33)), ["long", "core_jobs status", "web t1"])
   // Two records that would share one row.
   assert.deepEqual(await refused(s => s.doc.trust["u:u2"] = { leases: [{ id: "lease1", digest: "d2" }] }), ["duplicate", "core_trust_leases", "lease1"])
   assert.deepEqual(await refused(s => s.credentials.users.u3.token = "u1tokenhash"), ["duplicate", "core_api_tokens", "u1tokenhash"])
@@ -285,6 +296,36 @@ test("a value too large for one row is split into parts", async t => {
   assert.deepEqual(parts.map(part => part.part), [0, 1, 2])
   assert.ok(parts.every(part => part.data.length <= 500_000))
   assert.deepEqual(JSON.parse(parts.map(part => part.data).join("")), input.doc.queues.web.t1)
+
+  // A character of two code units that falls on the boundary stays whole, so each part is valid text.
+  const emoji = source()
+  emoji.doc.queues.web.t1 = { p: "x".repeat(500_000 - '{"p":"'.length - 1) + "\u{1F600}".repeat(3) + "y".repeat(600_000) }
+  const split = (await ok("legacyRows", { source: emoji })).rows
+  const pointer = one(split, "core_jobs", { project_id: "web", task_id: "t1" }).data
+  const pieces = pick(split, "core_object_chunks", { object_hash: pointer.split(":")[1] }).map(part => part.data)
+  assert.deepEqual(pieces.map(piece => [piece.length, piece.isWellFormed()]), [[499_999, true], [500_000, true], [100_008, true]])
+  assert.equal(pointer.split(":")[2], "3")
+  assert.deepEqual(JSON.parse(pieces.join("")), emoji.doc.queues.web.t1)
+})
+
+test("a stored object is described by its bytes", async t => {
+  const { ok } = await start(t, "d1"), input = source()
+  // Each character of a stored part is one byte of the file.
+  input.kv = { "object:bin:000000": "\u00ff\u0000", "object:bin:000001": "\u0080A" }
+  const { rows } = await ok("legacyRows", { source: input })
+  const object = one(rows, "core_objects", { object_key: "bin" })
+  assert.equal(object.size_bytes, 4)
+  assert.equal(object.sha256, createHash("sha256").update(Buffer.from([0xff, 0, 0x80, 0x41])).digest("hex"))
+})
+
+test("the width rule matches the MySQL schema", async t => {
+  const { ok } = await start(t, "d1"), columns = []
+  const text = readFileSync(new URL("../../migrations/mysql/001_direct.sql", import.meta.url), "utf8")
+  for (const [, table, body] of text.matchAll(/CREATE TABLE IF NOT EXISTS (\w+) \(([^;]*)\) ENGINE/g))
+    for (const [, column, kind, width] of body.matchAll(/^\s+(\w+) (VARCHAR|LONGTEXT|TEXT)(?:\((\d+)\))?/gm))
+      columns.push([table + " " + column, kind === "VARCHAR" ? Number(width) : 0])
+  assert.ok(columns.length > 150 && columns.some(([, width]) => !width) && columns.some(([, width]) => width === 512))
+  assert.deepEqual(await ok("widths", columns), [])
 })
 
 for (const [backend, skip] of backends) test("the move writes and checks every row on " + backend, { skip }, async t => {

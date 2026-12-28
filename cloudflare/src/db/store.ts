@@ -1,4 +1,4 @@
-import { decide, verdict } from "../blasto-policy"
+import { ask, decide, verdict } from "../blasto-policy"
 
 // One storage interface for Cloudflare D1 and for MySQL 8 through Hyperdrive. A deployment uses
 // exactly one of them. The rules (which database, what a fault means, when to retry) live in
@@ -110,14 +110,15 @@ export async function openStore(env: StoreEnv): Promise<Store> {
 /** Portable `?` placeholders for a list of values. */
 export const marks = (count: number) => Array(count).fill("?").join(",")
 
-// These tables have a second unique key beside their primary key. MySQL's ON DUPLICATE KEY UPDATE
-// answers a clash on either key, while D1's ON CONFLICT names one, so the two statements below
-// would behave differently there. Write these tables with a plain INSERT and UPDATE instead.
-// test/direct_store.test.mjs derives this list from the schema.
-export const TWO_UNIQUE_KEYS: readonly string[] = ["core_trust_leases", "core_outbox"]
+// MySQL's ON DUPLICATE KEY UPDATE answers a clash on any unique key, while D1's ON CONFLICT names
+// one, so the two statements below would behave differently on a table with a second unique key.
+// The storeUpsert rule refuses those tables, which are written with a plain INSERT and UPDATE.
+// test/direct_store.test.mjs checks the rule against the schema.
+const refused = new Map<string, string>()
 
 function oneKey(table: string) {
-  if (TWO_UNIQUE_KEYS.includes(table)) throw new RangeError(table + " has two unique keys: use INSERT and UPDATE")
+  if (!refused.has(table)) refused.set(table, ask("storeUpsert", table))
+  if (refused.get(table)) throw new RangeError(table + " has two unique keys: use INSERT and UPDATE")
 }
 
 /**

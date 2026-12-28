@@ -175,7 +175,7 @@ for (const [backend, skip] of backends) test(backend, { skip }, async t => {
     const tables = shape(backend)
     const two = Object.keys(tables).filter(name => tables[name].unique.length && !/counter/.test(tables[name].columns[tables[name].key] ?? ""))
     assert.deepEqual(two, ["core_trust_leases", "core_outbox"])
-    assert.deepEqual(await ok("twoUniqueKeys"), two)
+    assert.deepEqual(await ok("twoUniqueKeys", Object.keys(tables)), two)
     for (const table of two) for (const builder of ["upsert", "insertIfAbsent"])
       assert.equal((await call("atomic", [{ [builder]: [table, ["id"], { id: k }] }])).error, "range", builder + " " + table)
 
@@ -213,6 +213,13 @@ for (const [backend, skip] of backends) test(backend, { skip }, async t => {
     assert.equal(await ok("locked", { name }), 1)
     assert.equal((await call("abandoned", { name })).fault, "revision")
     assert.equal(await meta(name), undefined)
+    // Catching the failed write does not save the half that was applied.
+    assert.equal((await call("caught", { name })).fault, "revision")
+    assert.equal(await meta(name), undefined)
+    // A second write started before the first has finished is refused whole.
+    const both = await ok("overlap", { name })
+    assert.deepEqual(both, ["saved", "a MySQL transaction is already open on this connection"])
+    assert.deepEqual([(await meta(name + ":a"))?.v, await meta(name + ":b")], ["1", undefined])
     // The connection is usable again after the rollback.
     assert.equal(await ok("locked", { name }), 2)
   })

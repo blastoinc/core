@@ -1,9 +1,10 @@
 // A Worker that exposes the direct store to the contract tests in test/direct_*.test.mjs. It opens
 // one store per request and closes it afterwards, the way the service does. Nothing imports it, so it
 // is never part of a deployed bundle.
+import { ask, decide } from "../blasto-policy"
 import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown } from "./legacy"
 import {
-  insertIfAbsent, lockGuard, openStore, retrying, revise, storageFailure, upsert, TWO_UNIQUE_KEYS,
+  insertIfAbsent, lockGuard, openStore, retrying, revise, storageFailure, upsert,
   Conflict, StorageUnavailable, type SqlValue, type Statement, type Store, type StoreEnv,
 } from "./store"
 
@@ -34,7 +35,8 @@ const operations: Record<string, (store: Store, input: any) => Promise<unknown>>
     const { rows } = await legacyRows(source, seal)
     return { ...await legacyCheck(store, rows, from, count), counts: (await legacyCounts(store, rows)).filter(row => row.expected !== row.stored) }
   },
-  twoUniqueKeys: async () => TWO_UNIQUE_KEYS,
+  // The tables the insert-or-update rule refuses.
+  twoUniqueKeys: async (_store, tables: string[]) => tables.filter(table => ask("storeUpsert", table)),
   query: (store, [sql, params]) => store.query(sql, params),
   run: (store, [sql, params]) => store.run(sql, params),
   atomic: (store, specs: Spec[]) => store.atomic(specs.map(spec => statement(store, spec))),
@@ -87,6 +89,27 @@ const operations: Record<string, (store: Store, input: any) => Promise<unknown>>
       await tx.atomic([lockGuard(name, 999)])
     })
   },
+
+  // A caller that catches a failed write inside a transaction still gets nothing saved.
+  async caught(store, { name }) {
+    if (!store.transaction) throw new RangeError("this database has no interactive transactions")
+    return store.transaction(async tx => {
+      await tx.atomic([{ sql: "INSERT INTO core_meta (k, v) VALUES (?, ?)", params: [name, "half"] }, lockGuard(name, 999)]).catch(() => {})
+      return "carried on"
+    })
+  },
+
+  // Two writes started together on one connection: the second is refused, not mixed into the first.
+  async overlap(store, { name }) {
+    const write = (k: string) => store.atomic([{ sql: "INSERT INTO core_meta (k, v) VALUES (?, ?)", params: [k, "1"] }])
+    const answers = await Promise.allSettled([write(name + ":a"), write(name + ":b")])
+    return answers.map(answer => answer.status === "fulfilled" ? "saved" : String(answer.reason?.message))
+  },
+
+  // Whether each column takes the width the MySQL schema gives it. Answers the columns that do not.
+  widths: async (_store, columns: [string, number][]) => columns.filter(([name, width]) =>
+    decide("storeFits", { columns: [name], chars: [width || 10_000_000] }) !== "" ||
+    (width ? decide("storeFits", { columns: [name], chars: [width + 1] }) !== name : false)).map(([name]) => name),
 
   // Lock two rows in the given order. Two callers with opposite orders deadlock, and MySQL stops one of them.
   async cross(store, { first, second, pause }) {

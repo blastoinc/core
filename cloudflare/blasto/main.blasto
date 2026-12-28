@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome } from "./storage.blasto";
+import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -669,6 +669,56 @@ test(storeRetry("{\"\":\"o1\",\"/fault\":\"s4:busy\"}") === "{\"again\":false,\"
 test(storeRetry("{\"\":\"o2\",\"/fault\":\"s9:duplicate\",\"/attempt\":\"i1\"}") === "{\"again\":false,\"status\":409}");
 test(storeRetry("{\"\":\"o2\",\"/fault\":\"s11:unavailable\",\"/attempt\":\"i1\"}") === "{\"again\":false,\"status\":503,\"retry_after\":5}");
 test(storeParts() === "{\"part\":500000,\"rows\":40,\"chars\":1000000}");
+test(storeUpsert("core_trust_leases") === "two");
+test(storeUpsert("core_outbox") === "two");
+test(storeUpsert("core_jobs") === "");
+test(storeUpsert("core_job_events") === "");
+test(storeUpsert("") === "");
+test(storeFits("{\"\":\"o2\",\"/columns\":\"a2\",\"/columns/0\":\"s17:core_jobs task_id\",\"/columns/1\":\"s14:core_jobs data\",\"/chars\":\"a2\",\"/chars/0\":\"i191\",\"/chars/1\":\"i5000000\"}") === "");
+test(storeFits("{\"\":\"o2\",\"/columns\":\"a1\",\"/columns/0\":\"s17:core_jobs task_id\",\"/chars\":\"a1\",\"/chars/0\":\"i192\"}") === "core_jobs task_id");
+test(storeFits("{\"\":\"o2\",\"/columns\":\"a2\",\"/columns/0\":\"s20:core_jobs project_id\",\"/columns/1\":\"s16:core_jobs status\",\"/chars\":\"a2\",\"/chars/0\":\"i191\",\"/chars/1\":\"i33\"}") === "core_jobs status");
+test(storeFits("{\"\":\"o2\",\"/columns\":\"a1\",\"/columns/0\":\"s16:core_jobs status\",\"/chars\":\"a1\",\"/chars/0\":\"i32\"}") === "");
+test(storeFits("{\"\":\"o2\",\"/columns\":\"a1\",\"/columns/0\":\"s21:core_oidc_grants kind\",\"/chars\":\"a1\",\"/chars/0\":\"i17\"}") === "core_oidc_grants kind");
+test(storeFits("{\"\":\"o2\",\"/columns\":\"a1\",\"/columns/0\":\"s17:core_secrets kind\",\"/chars\":\"a1\",\"/chars/0\":\"i65\"}") === "core_secrets kind");
+test(storeFits("{\"\":\"o2\",\"/columns\":\"a1\",\"/columns/0\":\"s26:core_api_tokens token_hash\",\"/chars\":\"a1\",\"/chars/0\":\"i129\"}") === "core_api_tokens token_hash");
+test(storeFits("{\"\":\"o2\",\"/columns\":\"a1\",\"/columns/0\":\"s17:core_tenants name\",\"/chars\":\"a1\",\"/chars/0\":\"i256\"}") === "core_tenants name");
+test(storeFits("{\"\":\"o2\",\"/columns\":\"a1\",\"/columns/0\":\"s25:core_checkpoints scope_id\",\"/chars\":\"a1\",\"/chars/0\":\"i257\"}") === "core_checkpoints scope_id");
+test(storeFits("{\"\":\"o2\",\"/columns\":\"a1\",\"/columns/0\":\"s27:core_project_shares subject\",\"/chars\":\"a1\",\"/chars/0\":\"i321\"}") === "core_project_shares subject");
+test(storeFits("{\"\":\"o2\",\"/columns\":\"a1\",\"/columns/0\":\"s17:core_sync_jobs id\",\"/chars\":\"a1\",\"/chars/0\":\"i384\"}") === "core_sync_jobs id");
+test(storeFits("{\"\":\"o2\",\"/columns\":\"a1\",\"/columns/0\":\"s23:core_objects object_key\",\"/chars\":\"a1\",\"/chars/0\":\"i513\"}") === "core_objects object_key");
+test(storeFits("{\"\":\"o2\",\"/columns\":\"a2\",\"/columns/0\":\"s23:core_objects object_key\",\"/columns/1\":\"s25:core_secrets original_key\",\"/chars\":\"a2\",\"/chars/0\":\"i512\",\"/chars/1\":\"i100000\"}") === "");
+test(storeFits("{\"\":\"o2\",\"/columns\":\"a1\",\"/columns/0\":\"s17:core_jobs task_id\",\"/chars\":\"a0\"}") === "core_jobs task_id");
+test(storeFits("{\"\":\"o2\",\"/columns\":\"a1\",\"/columns/0\":\"s7:nospace\",\"/chars\":\"a1\",\"/chars/0\":\"i1\"}") === "nospace");
+test(storeFits("{\"\":\"o2\",\"/columns\":\"a1\",\"/columns/0\":\"s0:\",\"/chars\":\"a1\",\"/chars/0\":\"i1\"}") === "?");
+test(storeFits("{\"\":\"o2\",\"/columns\":\"a0\",\"/chars\":\"a0\"}") === "");
+test(storeNames("{\"\":\"o2\",\"/kind\":\"s9:tombstone\",\"/names\":\"a2\",\"/names/0\":\"s10:default/t1\",\"/names/1\":\"s5:p/a/b\"}") === "");
+test(storeNames("{\"\":\"o2\",\"/kind\":\"s9:tombstone\",\"/names\":\"a2\",\"/names/0\":\"s10:default/t1\",\"/names/1\":\"s6:lonely\"}") === "1");
+test(storeNames("{\"\":\"o2\",\"/kind\":\"s5:trust\",\"/names\":\"a2\",\"/names/0\":\"s7:u:owner\",\"/names/1\":\"s2:u:\"}") === "");
+test(storeNames("{\"\":\"o2\",\"/kind\":\"s5:trust\",\"/names\":\"a1\",\"/names/0\":\"s5:owner\"}") === "0");
+test(storeNames("{\"\":\"o2\",\"/kind\":\"s6:intake\",\"/names\":\"a2\",\"/names/0\":\"s6:intake\",\"/names/1\":\"s12:intake:u%401\"}") === "");
+test(storeNames("{\"\":\"o2\",\"/kind\":\"s6:intake\",\"/names\":\"a2\",\"/names/0\":\"s6:intake\",\"/names/1\":\"s7:intakes\"}") === "1");
+test(storeNames("{\"\":\"o2\",\"/kind\":\"s10:checkpoint\",\"/names\":\"a2\",\"/names/0\":\"s13:checkpoint:p1\",\"/names/1\":\"s21:user_checkpoint:u1:p1\"}") === "");
+test(storeNames("{\"\":\"o2\",\"/kind\":\"s10:checkpoint\",\"/names\":\"a1\",\"/names/0\":\"s18:user_checkpoint:u1\"}") === "0");
+test(storeNames("{\"\":\"o2\",\"/kind\":\"s10:checkpoint\",\"/names\":\"a1\",\"/names/0\":\"s11:checkpoints\"}") === "0");
+test(storeNames("{\"\":\"o2\",\"/kind\":\"s6:object\",\"/names\":\"a2\",\"/names/0\":\"s21:object:a/b.txt:000000\",\"/names/1\":\"s17:object:a:b:000012\"}") === "");
+test(storeNames("{\"\":\"o2\",\"/kind\":\"s6:object\",\"/names\":\"a1\",\"/names/0\":\"s14:object:a/b.txt\"}") === "0");
+test(storeNames("{\"\":\"o2\",\"/kind\":\"s6:object\",\"/names\":\"a1\",\"/names/0\":\"s9:object:a:\"}") === "0");
+test(storeNames("{\"\":\"o2\",\"/kind\":\"s6:object\",\"/names\":\"a1\",\"/names/0\":\"s11:object:a:x1\"}") === "0");
+test(storeNames("{\"\":\"o2\",\"/kind\":\"s6:object\",\"/names\":\"a1\",\"/names/0\":\"s14:thing:a:000000\"}") === "0");
+test(storeNames("{\"\":\"o2\",\"/kind\":\"s8:surprise\",\"/names\":\"a1\",\"/names/0\":\"s8:anything\"}") === "0");
+test(storeNames("{\"\":\"o2\",\"/kind\":\"s9:tombstone\",\"/names\":\"a0\"}") === "");
+test(storeNames("{\"\":\"o2\",\"/kind\":\"s9:tombstone\",\"/names\":\"a1\",\"/names/0\":\"i7\"}") === "0");
+test(storeNames("{\"\":\"o1\",\"/names\":\"a1\",\"/names/0\":\"s3:a/b\"}") === "0");
+test(storeSound("{\"\":\"o6\",\"/trust\":\"i0\",\"/job\":\"i0\",\"/part\":\"i0\",\"/sync\":\"i0\",\"/encoded\":\"i0\",\"/duplicate\":\"i0\"}") === "");
+test(storeSound("{\"\":\"o6\",\"/trust\":\"i1\",\"/job\":\"i0\",\"/part\":\"i0\",\"/sync\":\"i0\",\"/encoded\":\"i0\",\"/duplicate\":\"i0\"}") === "trust");
+test(storeSound("{\"\":\"o6\",\"/trust\":\"i0\",\"/job\":\"i1\",\"/part\":\"i0\",\"/sync\":\"i0\",\"/encoded\":\"i0\",\"/duplicate\":\"i0\"}") === "job");
+test(storeSound("{\"\":\"o6\",\"/trust\":\"i0\",\"/job\":\"i0\",\"/part\":\"i1\",\"/sync\":\"i0\",\"/encoded\":\"i0\",\"/duplicate\":\"i0\"}") === "part");
+test(storeSound("{\"\":\"o6\",\"/trust\":\"i0\",\"/job\":\"i0\",\"/part\":\"i0\",\"/sync\":\"i1\",\"/encoded\":\"i0\",\"/duplicate\":\"i0\"}") === "sync");
+test(storeSound("{\"\":\"o6\",\"/trust\":\"i0\",\"/job\":\"i0\",\"/part\":\"i0\",\"/sync\":\"i0\",\"/encoded\":\"i1\",\"/duplicate\":\"i0\"}") === "encoded");
+test(storeSound("{\"\":\"o6\",\"/trust\":\"i0\",\"/job\":\"i0\",\"/part\":\"i0\",\"/sync\":\"i0\",\"/encoded\":\"i0\",\"/duplicate\":\"i1\"}") === "duplicate");
+test(storeSound("{\"\":\"o5\",\"/trust\":\"i0\",\"/job\":\"i0\",\"/part\":\"i0\",\"/encoded\":\"i0\",\"/duplicate\":\"i0\"}") === "sync");
+test(storeSound("{\"\":\"o6\",\"/trust\":\"i0\",\"/job\":\"i2\",\"/part\":\"i0\",\"/sync\":\"i0\",\"/encoded\":\"i0\",\"/duplicate\":\"i3\"}") === "job");
+test(storeSound("{\"\":\"o0\"}") === "trust");
 test(storeHome("doc nodes") === "nodes");
 test(storeHome("doc intake") === "intake");
 test(storeHome("doc paused") === "meta paused");
@@ -2199,6 +2249,10 @@ function main(op: string, value: string): void {
     if (op === "storeAdmit") { console.log(storeAdmit(value)); }
     if (op === "storeParts") { console.log(storeParts()); }
     if (op === "storeHome") { console.log(storeHome(value)); }
+    if (op === "storeUpsert") { console.log(storeUpsert(value)); }
+    if (op === "storeFits") { console.log(storeFits(value)); }
+    if (op === "storeNames") { console.log(storeNames(value)); }
+    if (op === "storeSound") { console.log(storeSound(value)); }
     if (op === "turnstileMode") { console.log(turnstileMode(value)); }
     if (op === "turnstilePath") { console.log(turnstilePath(value)); }
     if (op === "turnstileVerdict") { console.log(turnstileVerdict(value)); }

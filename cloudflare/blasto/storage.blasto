@@ -162,6 +162,87 @@ export function storeAdmit(value: string): string {
     return "";
 }
 
+/// Whether the insert-or-update helpers may write a table. They name one unique key, but MySQL
+/// reacts to a clash on any unique key. A table with a second one is written with INSERT and
+/// UPDATE instead, so both databases report the clash the same way. Answers "" or "two".
+export function storeUpsert(table: string): string {
+    return table === "core_trust_leases" || table === "core_outbox" ? "two" : "";
+}
+
+/// The longest text a column takes on MySQL, or 0 for a column with no limit. `name` is the table,
+/// a space and the column. Keep in step with migrations/mysql/001_direct.sql.
+export function columnWidth(name: string): i64 {
+    const space = i64(name.indexOf(" ") ?? u32(name.chars()));
+    if (space >= i64(name.chars())) { return 0 - 1; }
+    if ("data value v original_key partial payload".split(" ").includes(name.slice(space + 1, name.chars()))) { return 0; }
+    if ("core_oidc_grants kind,core_objects backend,core_telemetry status,core_outbox status".split(",").includes(name)) { return 16; }
+    if ("core_project_shares role,core_nodes role,core_nodes health,core_jobs status,core_job_archive status,core_worker_commands kind,core_auth_flows kind,core_settings scope,core_audit kind,core_schedules status,core_intake kind,core_containers status,core_outbox topic".split(",").includes(name)) { return 32; }
+    if (name === "core_sync_workers seen" || name === "core_secrets kind") { return 64; }
+    if ("core_node_tokens token_hash,core_job_events event_key,core_api_tokens token_hash,core_oidc_grants token_hash,core_trust_leases digest,core_telemetry id,core_github_repos connection_key,core_github_cache connection_key".split(",").includes(name)) { return 128; }
+    if ("core_tenants name,core_github_repos full_name,core_github_cache last_error,core_containers last_error".split(",").includes(name)) { return 255; }
+    if (name === "core_checkpoints scope_id" || name === "core_checkpoint_heads scope_id") { return 256; }
+    if (name === "core_project_shares subject") { return 320; }
+    if (name === "core_sync_jobs id" || name === "core_sync_events job_id") { return 383; }
+    if (name === "core_checkpoints object_key" || name === "core_objects object_key") { return 512; }
+    return 191;
+}
+
+/// Whether text fits its columns. D1 takes any length and MySQL does not, so a longer value is
+/// refused on both before anything is written. `/columns` names each column as columnWidth does
+/// and `/chars` gives the longest text headed for it. Answers "" or the first column that is too
+/// narrow. A column with no count is refused.
+export function storeFits(value: string): string {
+    const m = parsed(value);
+    for (let i: i64 = 0; i < units(m, "/columns"); i++) {
+        const name = text(m, "/columns/" + i.toString());
+        const width = columnWidth(name);
+        if (width < 0 || (width > 0 && whole(m, "/chars/" + i.toString(), width + 1) > width)) { return name === "" ? "?" : name; }
+    }
+    return "";
+}
+
+/// Whether the name of one legacy record can be read: a tombstone is project/task, a trust record
+/// is u: and a user, an intake record is "intake" or intake: and a user, a user's checkpoint is
+/// user_checkpoint:, a user, a colon and a scope, and a stored part is object:, a name, a colon
+/// and its number.
+export function legacyName(kind: string, name: string): boolean {
+    if (kind === "tombstone") { return name.includes("/"); }
+    if (kind === "trust") { return name.startsWith("u:"); }
+    if (kind === "intake") { return name === "intake" || name.startsWith("intake:"); }
+    if (kind === "checkpoint") {
+        return name.startsWith("checkpoint:") || (name.startsWith("user_checkpoint:") && name.slice(16, name.chars()).includes(":"));
+    }
+    if (kind === "object") {
+        const parts: string[] = name.split(":");
+        return name.startsWith("object:") && i64(parts.length) >= 3 && numeric(parts.at(i64(parts.length) - 1) ?? "");
+    }
+    return false;
+}
+
+/// Whether the names of legacy records of one `/kind` can all be read. Answers "" or the position
+/// in `/names` of the first one that cannot, which stops the move.
+export function storeNames(value: string): string {
+    const m = parsed(value);
+    const kind = text(m, "/kind");
+    for (let i: i64 = 0; i < units(m, "/names"); i++) {
+        const key = "/names/" + i.toString();
+        if (!isText(m, key) || !legacyName(kind, text(m, key))) { return i.toString(); }
+    }
+    return "";
+}
+
+/// Whether every legacy record could be read. Each count is how many of one kind could not: a
+/// trust record or a job that is not an object, a stored part that is not text, a synced job that
+/// is not JSON, a user ID that is not encoded properly, and two records with one key. Answers ""
+/// or the first kind with any, which stops the move. A missing count is refused.
+export function storeSound(value: string): string {
+    const m = parsed(value);
+    for (const kind of "trust job part sync encoded duplicate".split(" ")) {
+        if (whole(m, "/" + kind, 1) !== 0) { return kind; }
+    }
+    return "";
+}
+
 /// The sizes of one move into the direct store, well under D1's 2 MB limit on a value: the characters
 /// kept in one value before it is split into parts, and the rows and characters sent in one write.
 export function storeParts(): string { return "{\"part\":500000,\"rows\":40,\"chars\":1000000}"; }

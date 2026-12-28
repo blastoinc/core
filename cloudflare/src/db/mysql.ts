@@ -58,11 +58,23 @@ export function mysqlStore(binding: MySQLBinding): Store {
   let open = false
   async function transaction<T>(fn: (tx: Store) => Promise<T>): Promise<T> {
     if (open) throw Error("a MySQL transaction is already open on this connection")
-    await send("START TRANSACTION")
+    // Taken before the first wait, so a second call that starts meanwhile is refused.
     open = true
     try {
-      // Inside a transaction a required statement that misses throws, and the caller's rollback undoes the rest.
-      const value = await fn({ ...store, atomic: each, transaction: undefined })
+      await send("START TRANSACTION")
+      // A failed write may have applied its earlier statements. The transaction can then only be
+      // rolled back, even if the caller catches the error and carries on.
+      let failed: { error: unknown } | undefined
+      const atomic = async (statements: Statement[]) => {
+        try {
+          return await each(statements)
+        } catch (error) {
+          failed ??= { error }
+          throw error
+        }
+      }
+      const value = await fn({ ...store, atomic, transaction: undefined })
+      if (failed) throw failed.error
       await send("COMMIT")
       return value
     } catch (error) {
