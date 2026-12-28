@@ -31,7 +31,7 @@ const renamed = `
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-async function pair(t, backend, { ttl = "1", admin, mail, extraBindings = {} } = {}) {
+async function pair(t, backend, { ttl = "1", admin, mail, extraBindings = {}, loadRouter = false } = {}) {
   const mysql = backend === "mysql"
   const shared = name => ({
     name, modules: [...(mysql ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
@@ -51,7 +51,14 @@ async function pair(t, backend, { ttl = "1", admin, mail, extraBindings = {} } =
   const bindings = { ...licenseEnv, ...extraBindings, CORE_API_TOKEN: "admin-token", BLASTO_DATABASE: mysql ? "hyperdrive_mysql" : "d1",
     CORE_MIGRATION_SECRET: secret, LEASE_TTL: ttl, ...(mail ? { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
       CLOUDFLARE_EMAIL_API_TOKEN: "mail-token", EMAIL_FROM: "core@example.test" } : {}) }
+  const router = { name: "load-router", modules: true, serviceBindings: { OBJECT: "object", DATABASE: "database" }, script: `
+    export default { fetch(request, env) {
+      const url = new URL(request.url), end = url.pathname.indexOf("/", 1)
+      const binding = url.pathname.slice(1, end) === "database" ? env.DATABASE : env.OBJECT
+      return binding.fetch(new Request("https://core.test" + url.pathname.slice(end) + url.search, request))
+    } }` }
   const mf = new Miniflare({ workers: [
+    ...(loadRouter ? [router] : []),
     { ...shared("object"), bindings, durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } },
     { ...shared("database"), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
       durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
@@ -77,6 +84,10 @@ async function pair(t, backend, { ttl = "1", admin, mail, extraBindings = {} } =
   }
   const origin = "https://core.test"
   const send = async name => {
+    if (loadRouter && ["object", "database"].includes(name)) {
+      const endpoint = await mf.ready
+      return (path, request) => fetch(new URL("/" + name + path, endpoint), { redirect: "manual", ...request })
+    }
     const worker = await mf.getWorker(name)
     return (path, request) => worker.fetch(origin + path, request)
   }
@@ -105,7 +116,7 @@ for (const [backend, skip] of backends) test("direct migration load on " + backe
   skip: skip || (process.env.CORE_DIRECT_LOAD !== "1" && "Set CORE_DIRECT_LOAD=1 to run the five-minute workload"), timeout: 15 * 60_000,
 }, async t => {
   if (backend === "mysql") assert.match(new URL(url).hostname, /^(localhost|127\.0\.0\.1|\[::1\])$/)
-  const fixture = await pair(t, backend, { ttl: "120", extraBindings: { BLASTO_INVITE_CODES: "LOAD" } })
+  const fixture = await pair(t, backend, { ttl: "120", loadRouter: true, extraBindings: { BLASTO_INVITE_CODES: "LOAD" } })
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox", "core_job_archive"])
     await fixture.sql("DELETE FROM " + table)
   const result = await exerciseDirectLoad(fixture)
@@ -117,7 +128,7 @@ for (const [backend, skip] of backends) test("direct migration load with concurr
   skip: skip || (process.env.CORE_DIRECT_LOAD !== "1" && "Set CORE_DIRECT_LOAD=1 to run concurrent claims"), timeout: 15 * 60_000,
 }, async t => {
   if (backend === "mysql") assert.match(new URL(url).hostname, /^(localhost|127\.0\.0\.1|\[::1\])$/)
-  const fixture = await pair(t, backend, { ttl: "120" })
+  const fixture = await pair(t, backend, { ttl: "120", loadRouter: true })
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox", "core_job_archive"])
     await fixture.sql("DELETE FROM " + table)
   await exerciseConcurrentClaims(fixture)
