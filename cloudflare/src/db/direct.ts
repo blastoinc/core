@@ -8,6 +8,7 @@ import { notifier } from "../email"
 import type { Fleet } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
+import { changeMarkers } from "./dashboard_events"
 import { drain, queued, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
@@ -107,7 +108,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     // One for the whole request, and one verdict: a second run does not ask Blasto Admin again.
     const licensing = new Licensing(env, storage, true)
     const heard = kind === "job" ? await liveText(store, path) : undefined
-    let changed = new Set<string>(), last: Fleet | undefined, queue: string[] = []
+    let last: Fleet | undefined, queue: string[] = []
     const ticket = crypto.randomUUID()
     const response = await workOn(store, env, "route:" + kind, async (fleet, unit) => {
       refusal.error = undefined
@@ -145,7 +146,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       const answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }))
       // The handler turned the refusal into an answer. What it changed before that is not kept.
       if (refusal.error) throw refusal.error
-      changed = projects
+      unit.beside(changeMarkers(store.dialect, projects))
       queue = waiting
       last = fleet
       return answer
@@ -154,10 +155,6 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     if (queue.length) exec.waitUntil(drain(env, queue).catch(error => console.error("outbox", String(error))))
     // A heartbeat that is lost costs one update of the text, not the lease it renewed.
     if (kind === "heartbeat" && last) await keepLiveText(store, path, last).catch(error => console.error("live text", String(error)))
-    // Readers that follow a project look for this mark. A mark that is lost costs them one update, not the change.
-    for (const project_id of changed)
-      await store.atomic([insertIfAbsent(store.dialect, "core_changes", ["project_id"], { project_id, revision: 0 }),
-        { sql: "UPDATE core_changes SET revision=revision+1 WHERE project_id=?", params: [project_id] }]).catch(error => console.error("change mark", String(error)))
     return response
   } finally {
     await store.close()
