@@ -221,10 +221,10 @@ def request(method, url, headers, body=None, seen=None):
         conn.close()
 
 
-def sign_in(url, form, http):
+def sign_in(url, form, http, headers=None):
     """Ask a sign-in server for an access token."""
     try:
-        reply = http("POST", url, {"Content-Type": "application/x-www-form-urlencoded"}, urlencode(form).encode())
+        reply = http("POST", url, {"Content-Type": "application/x-www-form-urlencoded"} | (headers or {}), urlencode(form).encode())
     except HttpError as e:
         raise HttpError(e.status, step="exchange") from None
     token = reply.get("access_token") if isinstance(reply, dict) else None
@@ -584,10 +584,15 @@ def operation(a, route, method, d, http):
     if plan["strip"]:
         token = token[len(plan["strip"]):].strip()
     exchanged = False
-    if plan["exchange"] == "client_credentials":
-        token = sign_in(plan["address"], dict(
-            grant_type="client_credentials", client_id=a["settings"]["client_id"], client_secret=c["client_secret"],
-            scope=plan["scope"]), http)
+    if plan["exchange"] in ("client_credentials", "refresh_token"):
+        ident, headers = dict(client_id=a["settings"]["client_id"], client_secret=c["client_secret"]), {}
+        if plan.get("style") == "basic":
+            headers["Authorization"] = "Basic " + base64.b64encode(":".join(ident.values()).encode()).decode()
+            ident = {}
+        more = dict(scope=plan["scope"], audience=plan.get("audience"),
+                    refresh_token=c["refresh_token"] if plan["exchange"] == "refresh_token" else "")
+        token = sign_in(plan["address"], dict(grant_type=plan["exchange"], **ident) | {k: v for k, v in more.items() if v},
+                        http, headers)
         exchanged = True
     if plan["exchange"] == "service_account":
         try:
@@ -597,6 +602,8 @@ def operation(a, route, method, d, http):
         token = sign_in(plan["address"], dict(
             grant_type="urn:ietf:params:oauth:grant-type:jwt-bearer", assertion=assertion), http)
         exchanged = True
+    if plan.get("signed_in"):
+        return {"signed_in": exchanged}
     filled = {str(k): str(v) for k, v in c.items()} | dict(token=token)
     h = {
         "Content-Type": "application/json",
@@ -618,6 +625,8 @@ def operation(a, route, method, d, http):
             method, url = url.split()
         if plan["query"]:
             body = {"query": plan["query"]}
+        elif "body" in plan:
+            body = plan["body"]
         elif p == "dropbox":
             body = None
     else:
@@ -732,6 +741,8 @@ def operation(a, route, method, d, http):
     if plan["from"] and plan["to"]:
         url = url.replace(plan["from"], plan["to"])
     url = re.sub(r"{(\w+)}", sub, url)
+    if plan.get("key"):
+        url += ("&" if "?" in url else "?") + urlencode({plan["key"]: token})
     if plan["exchange"] == "aws":
         h |= signing.aws_headers(url, "sts", plan["region"], c)
     try:

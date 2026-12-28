@@ -153,6 +153,29 @@ class ConnectorServices(unittest.TestCase):
         self.failure(account, "hub_fail_server", status=503)
         self.limited(account)
 
+    def test_client_sign_in(self):
+        cases = json.loads(Path(__file__).with_name("connector_sign_ins.json").read_text(encoding="utf8"))
+        for case in cases:
+            with self.subTest(case["name"]):
+                self.calls = []
+                account, call = self.saved(**case["account"]), case.get("call")
+                self.assertNotIn("test_", json.dumps(account))
+                self.answer(dict(access_token=SECRET), {})
+                code, body = self.check(account)
+                self.assertEqual((code, SECRET in json.dumps(body)), (200, False))
+                sent = self.calls[0]
+                self.assertEqual((sent["method"], sent["url"], sent["headers"].get("Authorization", "")),
+                                 ("POST", case["address"], case["authorization"]))
+                self.assertEqual({k: v for k, [v] in parse_qs(sent["body"].decode()).items()}, case["form"])
+                self.assertEqual(len(self.calls), 2 if call else 1)
+                if call:
+                    self.assertEqual(self.calls[1]["url"], call["url"])
+                    self.assertLessEqual(call["headers"].items(), self.calls[1]["headers"].items())
+                self.answer(HttpError(401))
+                self.failure(account, "hub_fail_key")
+                self.answer({})
+                self.assertEqual(self.check(account)[0], 400)
+
     def limited(self, account):
         """Only a refusal after a successful sign-in is limited access."""
         self.answer(HttpError(403))

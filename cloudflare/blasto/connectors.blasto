@@ -342,6 +342,10 @@ export function connectorDetail(provider: string, name: string, given: string): 
     if (provider === "twilio" && name === "api_key_sid") { return value.startsWith("SK") && value.chars() === 34 && alnum(value, "") ? value : ""; }
     if (provider === "azure" && name === "tenant_id") { return plainId(value) && alnum(value, ".-") && !value.includes("..") ? value : ""; }
     if (provider === "azure" && name === "client_id") { return siteLabel(value); }
+    if (name === "client_id") { return alnum(value, "._-") ? value : ""; }
+    if (name === "environment") { return ["production", "sandbox"].includes(value.toLowerCase()) ? value.toLowerCase() : ""; }
+    if (provider === "auth0" && name === "domain") { return publicHost(hostOf(value)) ? hostOf(value) : ""; }
+    if (provider === "amazon" && name === "region") { return ["na", "eu", "fe"].includes(value.toLowerCase()) ? value.toLowerCase() : ""; }
     if (provider === "planetscale" && name === "service_token_id") { return alnum(value, "_-") ? value : ""; }
     if (provider === "bitbucket" && name === "username") { return value.includes(":") || spaced(value) ? "" : value; }
     return "";
@@ -354,6 +358,9 @@ export function detailNames(provider: string): string {
     if (provider === "freshdesk") { return "subdomain"; }
     if (provider === "cloudinary") { return "cloud_name key_id"; }
     if (provider === "mux") { return "key_id"; }
+    if (["paypal", "plaid", "ups", "fedex", "usps"].includes(provider)) { return "client_id environment"; }
+    if (provider === "amazon") { return "client_id region"; }
+    if (provider === "auth0") { return "domain client_id"; }
     if (provider === "azure") { return "tenant_id client_id"; }
     if (provider === "jira") { return "site email"; }
     if (provider === "datadog") { return "site"; }
@@ -409,6 +416,14 @@ export function header(name: string, template: string): string {
     return quoted(name) + ":" + quoted(template);
 }
 
+/// Where a service gives a token for a client ID and secret, live or for tests.
+export function signInAddress(provider: string, sandbox: boolean): string {
+    if (provider === "paypal") { return "https://api-m." + (sandbox ? "sandbox." : "") + "paypal.com/v1/oauth2/token"; }
+    if (provider === "ups") { return "https://" + (sandbox ? "wwwcie" : "onlinetools") + ".ups.com/security/v1/oauth/token"; }
+    if (provider === "fedex") { return "https://apis" + (sandbox ? "-sandbox" : "") + ".fedex.com/oauth/token"; }
+    return provider === "usps" ? "https://apis" + (sandbox ? "-tem" : "") + ".usps.com/oauth2/v3/token" : "";
+}
+
 /// How to sign one request to a provider. Evidence holds the saved details and which credentials exist, never their values.
 /// Templates name a credential in braces and the host fills it in. "profile" replaces the test request of the catalog,
 /// "from" and "to" replace part of its address, and "exchange" names a grant to obtain first. A Google Cloud key file must
@@ -431,6 +446,8 @@ export function connectorPlan(value: string): string {
     let address = "";
     let scope = "";
     let region = "";
+    // Only a few services need these, so they are left out for the others.
+    let more = "";
 
     // A line break or another character that no key has cannot enter a header.
     if (yes(m, "/broken")) { return refusal("", "hub_fail_key"); }
@@ -472,6 +489,29 @@ export function connectorPlan(value: string): string {
         to = account;
         // Standard API keys cannot read the account itself.
         if (key !== "" && test) { profile = "GET https://api.twilio.com/2010-04-01/Accounts/" + account + "/IncomingPhoneNumbers.json?PageSize=1"; }
+    } else if (["paypal", "ups", "fedex", "usps", "amazon", "auth0"].includes(provider)) {
+        const seller = provider === "amazon";
+        const missing = absent(m, (provider === "auth0" ? "domain " : "") + "client_id client_secret" + (seller ? " refresh_token" : ""));
+        if (missing !== "") { return refusal(missing, ""); }
+        const sandbox = text(m, "/settings/environment") === "sandbox";
+        exchange = seller ? "refresh_token" : "client_credentials";
+        address = signInAddress(provider, sandbox);
+        if (seller) {
+            address = "https://api.amazon.com/auth/o2/token";
+            headers = header("x-amz-access-token", "{token}");
+            const place = text(m, "/settings/region");
+            if (place !== "") { from = "https://sellingpartnerapi-na"; to = "https://sellingpartnerapi-" + place; }
+        }
+        if (provider === "auth0") {
+            from = "{domain}";
+            to = text(m, "/settings/domain");
+            address = "https://" + to + "/oauth/token";
+            more = ",\"audience\":" + quoted("https://" + to + "/api/v2/");
+        }
+        if (provider === "paypal" || provider === "ups") { more = ",\"style\":\"basic\""; }
+        if (provider === "paypal" && sandbox) { from = "https://api-m.paypal.com"; to = "https://api-m.sandbox.paypal.com"; }
+        // These have no small request to read. The sign-in itself proves the details.
+        if (test && !seller && provider !== "paypal") { more = more + ",\"signed_in\":true"; }
     } else if (provider === "trello") {
         const missing = absent(m, "api_key");
         if (missing !== "") { return refusal(missing, ""); }
@@ -529,6 +569,21 @@ export function connectorPlan(value: string): string {
             basic = "{token}:X";
             secret = "";
         }
+    }
+    // Blasto counts each "else if" as one level deeper, up to 32, so the rest of the services start a new chain.
+    if (provider === "plaid") {
+        const missing = absent(m, "client_id");
+        if (missing !== "") { return refusal(missing, ""); }
+        headers = header("PLAID-CLIENT-ID", text(m, "/settings/client_id")) + "," + header("PLAID-SECRET", "{token}");
+        more = ",\"body\":{\"count\":1,\"offset\":0,\"country_codes\":[\"US\"]}";
+        if (text(m, "/settings/environment") === "sandbox") { from = "https://production.plaid.com"; to = "https://sandbox.plaid.com"; }
+    } else if (provider === "openweather" || provider === "mapbox") {
+        // These services read the key only from the address.
+        headers = "";
+        more = ",\"key\":" + quoted(provider === "mapbox" ? "access_token" : "appid");
+    } else if (provider === "gmaps") {
+        headers = header("X-Goog-Api-Key", "{token}") + "," + header("X-Goog-FieldMask", "places.id");
+        more = ",\"body\":{\"textQuery\":\"London\",\"pageSize\":1}";
     } else if (provider === "sendgrid") {
         if (text(m, "/settings/region") === "eu") { from = "https://api.sendgrid.com"; to = "https://api.eu.sendgrid.com"; }
     } else if (provider === "easypost") {
@@ -585,7 +640,7 @@ export function connectorPlan(value: string): string {
     return "{\"missing\":\"\",\"advice\":\"\",\"headers\":{" + (basic === "" ? headers : "") + "},\"basic\":" + quoted(basic) +
         ",\"secret\":" + quoted(secret) + ",\"strip\":" + quoted(strip) + ",\"profile\":" + quoted(profile) + ",\"query\":" + quoted(query) +
         ",\"from\":" + quoted(from) + ",\"to\":" + quoted(to) + ",\"exchange\":" + quoted(exchange) + ",\"address\":" + quoted(address) +
-        ",\"scope\":" + quoted(scope) + ",\"region\":" + quoted(region) + "}";
+        ",\"scope\":" + quoted(scope) + ",\"region\":" + quoted(region) + more + "}";
 }
 
 /// What a refused request means: {"ok":...,"key":"..."} with a catalog message. The cause is "" for a plain request,
@@ -620,7 +675,7 @@ export function connectorOutcome(value: string): string {
     else if (code === "missing_permissions") { key = "hub_fail_permission"; }
     // These services answer a wrong key with 400 or 403 instead of 401.
     else if ((status === 403 && ["aws", "datadog", "easypost"].includes(provider)) ||
-        (status === 400 && test && ["xai", "gemini", "resend"].includes(provider))) { key = "hub_fail_key"; }
+        (status === 400 && test && ["xai", "gemini", "resend", "plaid", "gmaps"].includes(provider))) { key = "hub_fail_key"; }
     else if (status === 401) { key = wrong; }
     else if (status === 403) { key = "hub_fail_permission"; }
     else if (status === 404 || status === 410 || status < 400) { key = "hub_fail_address"; }

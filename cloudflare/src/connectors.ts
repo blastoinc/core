@@ -183,8 +183,8 @@ async function http(url: string, method: string, headers: Record<string, string>
   return r.headers.get("content-type")?.includes("event-stream") ? streamed(s) : object(s)
 }
 /** Ask a sign-in server for an access token. */
-async function signIn(url: string, form: Record<string, string>): Promise<string> {
-  const reply: Data = await http(url, "POST", { "Content-Type": "application/x-www-form-urlencoded" },
+async function signIn(url: string, form: Record<string, string>, headers: Record<string, string> = {}): Promise<string> {
+  const reply: Data = await http(url, "POST", { "Content-Type": "application/x-www-form-urlencoded", ...headers },
     new URLSearchParams(form).toString()).catch((e) => {
       throw e instanceof HttpError ? new HttpError(e.status, {}, "exchange") : e
     })
@@ -375,9 +375,14 @@ async function operation(a: Account, route: string, method: string, d: Data, bas
   if (allows("cloudflareVerifies", { provider: p, route, auth_mode: a.auth_mode })) return verifyCloudflare(a, token)
   if (plan.strip) token = token.slice(plan.strip.length).trim()
   let exchanged = false
-  if (plan.exchange === "client_credentials") {
-    token = await signIn(plan.address, { grant_type: "client_credentials", client_id: settings.client_id,
-      client_secret: c.client_secret, scope: plan.scope })
+  if (["client_credentials", "refresh_token"].includes(plan.exchange)) {
+    const form: Record<string, string> = { grant_type: plan.exchange }, signed: Record<string, string> = {}
+    if (plan.style === "basic") signed.Authorization = "Basic " + b64(encode(settings.client_id + ":" + c.client_secret))
+    else Object.assign(form, { client_id: settings.client_id, client_secret: c.client_secret })
+    if (plan.scope) form.scope = plan.scope
+    if (plan.audience) form.audience = plan.audience
+    if (plan.exchange === "refresh_token") form.refresh_token = c.refresh_token
+    token = await signIn(plan.address, form, signed)
     exchanged = true
   }
   if (plan.exchange === "service_account") {
@@ -387,6 +392,7 @@ async function operation(a: Account, route: string, method: string, d: Data, bas
     token = await signIn(plan.address, { grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion })
     exchanged = true
   }
+  if (plan.signed_in) return { signed_in: exchanged }
   const ops: Data = entryOf(p)?.operations || {}
   let url: string,
     body = d.input || {}
@@ -396,6 +402,7 @@ async function operation(a: Account, route: string, method: string, d: Data, bas
     method = "GET"
     if (url.includes(" ")) [method, url] = url.split(" ")
     if (plan.query) body = { query: plan.query }
+    else if (plan.body) body = plan.body
     if (p === "dropbox") body = null
   } else {
     let key = route
@@ -491,6 +498,7 @@ async function operation(a: Account, route: string, method: string, d: Data, bas
     check(v && v !== "." && v !== "..")
     return encodeURIComponent(v).replaceAll("'", "%27")
   })
+  if (plan.key) url += (url.includes("?") ? "&" : "?") + new URLSearchParams({ [plan.key]: token })
   // Saved details can choose the host.
   if (plan.to) validateUrl(url)
   const values: Data = { ...c, token }

@@ -59,7 +59,7 @@
   },
   "dispatch": {
     "rule": "cloudflare/blasto/connectors.blasto decides the headers, address, query, token exchange and region of every provider request, the refresh of a sign-in, the outcome of a failure and the steps of custom tests. It also decides which GitHub account serves a request, from account IDs, sources, defaults and project scopes. blasto_node/connector_rules.py mirrors it, and tests replay the same cases in both runtimes. Policies receive the presence of a secret, never its value.",
-    "headers": "Each provider and auth mode has its own headers. Notion-Version goes only to notion. A pasted Bearer or Bot prefix is removed. easypost and freshdesk send the key as the user name of Basic authentication. woocommerce, cloudinary and mux send the consumer key or key ID with the secret.",
+    "headers": "Each provider and auth mode has its own headers. Notion-Version goes only to notion. A pasted Bearer or Bot prefix is removed. easypost and freshdesk send the key as the user name of Basic authentication. woocommerce, cloudinary and mux send the consumer key or key ID with the secret. paypal, ups, fedex, usps, amazon and auth0 trade client_id and client_secret for a token on each request, and amazon also sends its refresh_token. ups, fedex, usps and auth0 have no small request to test. Their plan says signed_in, so the test stops after that sign-in. SIGNIN in the catalog names that address. environment chooses production, the default, or sandbox. openweather and mapbox send the key in the address because they accept it nowhere else.",
     "exchanges": {
       "aws": "Signature Version 4 for STS GetCallerIdentity",
       "azure": "client_credentials at login.microsoftonline.com for the saved tenant",
