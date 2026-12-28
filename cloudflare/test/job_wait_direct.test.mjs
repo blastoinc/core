@@ -38,7 +38,7 @@ function setup(t, during = () => {}) {
     assert.equal(held, 0, "the authorized read gets its own Store")
     return { response: read(), user: "u1" }
   })
-  return { db, answer, pauses, polls: () => polls }
+  return { db, answer, pauses, polls: () => polls, now: () => time }
 }
 
 const addJob = (db, project) => db.prepare(`INSERT INTO core_jobs
@@ -85,6 +85,19 @@ test("a lease renewal keeps the public revision and new live text ends the wait"
   assert.deepEqual(await response.json(), { ...job, revision: revision(job) })
   assert.deepEqual(pauses, [500, 1000])
   assert.equal(reads, 3)
+})
+
+test("an expired lease wakes its reader before the recovery clock writes", async t => {
+  const job = { status: "running", partial: "work in progress", lease_expires_at: 11 }
+  const { db, answer, pauses, now } = setup(t)
+  addJob(db, "default")
+  db.exec("UPDATE core_jobs SET lease_expires_at=11000 WHERE project_id='default'")
+  const waiting = { status: "waiting" }
+  const response = await answer({ after: revision(job), wait: "25" },
+    () => Response.json(now() >= 11_000 ? waiting : job))
+  assert.deepEqual(await response.json(), { ...waiting, revision: revision(waiting) })
+  assert.deepEqual(pauses, [500, 1000])
+  assert.equal(db.prepare("SELECT status FROM core_jobs WHERE project_id='default'").get().status, "running")
 })
 
 test("a non-default synced job wakes when its history changes", async t => {
