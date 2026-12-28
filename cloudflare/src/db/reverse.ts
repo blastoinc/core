@@ -9,6 +9,11 @@ export const REVERSE_FREEZE = "reverse_frozen"
 export type ReverseFreeze = { id: string; object_id: string; frozen_at: number }
 type Data = Record<string, any>
 type TableCheck = { table: string; count: number; sha256: string }
+type StoredRow = Record<string, SqlValue>
+export type ReverseSidecar = {
+  legacyCheckpoints: StoredRow[]; unownedCheckpoints: StoredRow[]; unownedCheckpointParts: StoredRow[]
+}
+export type ReverseSnapshot = { source: Legacy; checks: TableCheck[]; sidecar: ReverseSidecar }
 
 const fields = ["nodes", "tokens", "projects", "reservations", "schedules", "schedule_runs", "free_premium_usage",
   "config", "worker_updates", "user_configs", "config_version", "paused", "trust_global", "trust_stopped_at", "sso",
@@ -46,12 +51,15 @@ async function checkFrozen(store: Store, expected: ReverseFreeze) {
       freeze?.state !== "frozen" || freeze.id !== expected.id || freeze.object_id !== expected.object_id ||
       freeze.frozen_at !== expected.frozen_at || freeze.in_flight !== 0 || freeze.dialect !== store.dialect ||
       moved?.state !== "verified" || moved.object_id !== expected.object_id || !Number.isSafeInteger(moved.frozen_at) ||
-      !(moved.frozen_at > 0 && moved.frozen_at <= expected.frozen_at) || markers.get("legacy_object_id") !== expected.object_id)
+      freeze.forward_frozen_at !== moved.frozen_at || !(moved.frozen_at > 0 && moved.frozen_at <= expected.frozen_at) ||
+      markers.get("legacy_object_id") !== expected.object_id)
     throw refuse("requires a drained direct freeze for the verified destination")
+  if ((await store.query("SELECT 1 FROM core_auth_flows WHERE kind='reverse_activity' LIMIT 1")).length)
+    throw refuse("still has active database operations")
   return JSON.stringify(rows)
 }
 
-async function inspectSchema(store: Store) {
+async function inspectSchema(store: Store, preserveHistory: boolean) {
   const rows = await store.query(store.dialect === "d1"
     ? "SELECT name FROM sqlite_schema WHERE type='table' AND (lower(substr(name,1,5))='core_' OR lower(name)='foreman_checkpoints')"
     : "SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE' " +
@@ -65,9 +73,9 @@ async function inspectSchema(store: Store) {
     if (!unsupported.has(table)) throw refuse("uses an unknown table")
     if ((await store.query("SELECT 1 FROM " + table + " LIMIT 1")).length) throw refuse("has records in " + table)
   }
-  if (legacyHistory && (await store.query("SELECT 1 FROM foreman_checkpoints LIMIT 1")).length)
+  if (legacyHistory && !preserveHistory && (await store.query("SELECT 1 FROM foreman_checkpoints LIMIT 1")).length)
     throw refuse("has legacy checkpoint history without a restore mapping")
-  return (await store.query("SELECT 1 FROM core_job_archive LIMIT 1")).length > 0
+  return { archive: (await store.query("SELECT 1 FROM core_job_archive LIMIT 1")).length > 0, legacyHistory }
 }
 
 /** Read one page by a table's stable ordering. Only internal calls supply table and column names. */
@@ -137,20 +145,24 @@ async function* jobsInOrder(store: Store, archive: boolean) {
   }
 }
 
-async function archiveValue(store: Store, encoded: string) {
-  if (!encoded.startsWith(CHUNKS)) return json(encoded)
+async function splitParts(store: Store, encoded: string, kind: "archive" | "checkpoint") {
   const [, hash, count] = encoded.split(":")
   const total = number(count)
   if (!/^[a-f0-9]{64}$/.test(hash) || total < 1 || encoded !== CHUNKS + hash + ":" + total)
-    throw refuse("contains an invalid archive pointer")
-  const parts: string[] = []
+    throw refuse(`contains an invalid ${kind} pointer`)
+  const parts: StoredRow[] = []
   for await (const part of ordered(store, "core_object_chunks", ["part"], "object_hash=?", [hash])) {
     if (number(part.part) !== parts.length || typeof part.data !== "string" || parts.length >= total)
-      throw refuse("contains incomplete archive parts")
-    parts.push(part.data)
+      throw refuse(`contains incomplete ${kind} parts`)
+    parts.push(part)
   }
-  if (parts.length !== total) throw refuse("contains incomplete archive parts")
-  return json(parts.join(""))
+  if (parts.length !== total) throw refuse(`contains incomplete ${kind} parts`)
+  return parts
+}
+
+async function archiveValue(store: Store, encoded: string) {
+  if (!encoded.startsWith(CHUNKS)) return json(encoded)
+  return json((await splitParts(store, encoded, "archive")).map(part => part.data).join(""))
 }
 
 async function mergeArchives(store: Store, doc: Data) {
@@ -214,6 +226,28 @@ async function legacyExtras(store: Store, source: Legacy, frozenAt: number) {
   return { workers, jobs, events, pending, kv, live: { at: frozenAt, synced, partials } }
 }
 
+async function checkpointSidecar(store: Store, preserveHistory: boolean, legacyHistory: boolean): Promise<ReverseSidecar> {
+  const sidecar: ReverseSidecar = { legacyCheckpoints: [], unownedCheckpoints: [], unownedCheckpointParts: [] }
+  if (!preserveHistory) return sidecar
+  if (legacyHistory) for await (const row of ordered(store, "foreman_checkpoints", ["id"])) {
+    if (!text(row.id) || typeof row.data !== "string") throw refuse("contains an unreadable legacy checkpoint")
+    sidecar.legacyCheckpoints.push(row)
+  }
+  const unowned = "owner_user_id='' AND NOT EXISTS (SELECT 1 FROM core_checkpoint_heads h WHERE h.checkpoint_id=core_checkpoints.id)"
+  const partsSeen = new Set<string>()
+  for await (const row of ordered(store, "core_checkpoints", ["id"], unowned)) {
+    if (!text(row.id) || typeof row.data !== "string") throw refuse("contains an unreadable unowned checkpoint")
+    sidecar.unownedCheckpoints.push(row)
+    if (row.data.startsWith(CHUNKS)) for (const part of await splitParts(store, row.data, "checkpoint")) {
+      const key = JSON.stringify([part.object_hash, part.part])
+      if (partsSeen.has(key)) throw refuse("has shared unowned checkpoint parts")
+      partsSeen.add(key)
+      sidecar.unownedCheckpointParts.push(part)
+    }
+  }
+  return sidecar
+}
+
 // The Durable Object uses the order and content of these rows. The database also stores its own
 // page cursors and timestamps, which are not inputs to the legacy state or its round-trip proof.
 const directColumns: Record<string, string[]> = {
@@ -227,7 +261,10 @@ async function* tableRows(store: Store, table: string, order: string[], archive:
   else for await (const record of ordered(store, table, order)) yield { record, archived: false }
 }
 
-async function compareProjection(store: Store, projection: Row[], tools: Tools, archive: boolean): Promise<TableCheck[]> {
+const rowEvidence = (row: Data) => JSON.stringify(Object.keys(row).sort().map(name => [name, row[name]]))
+
+async function compareProjection(store: Store, projection: Row[], tools: Tools, archive: boolean,
+    sidecar: ReverseSidecar): Promise<TableCheck[]> {
   const groups = new Map<string, Row[]>()
   for (const row of projection) {
     const group = groups.get(row.table) ?? []
@@ -239,6 +276,9 @@ async function compareProjection(store: Store, projection: Row[], tools: Tools, 
     const expected = groups.get(table) ?? [], lists = LISTS[table]
     const groupKeys = table === "core_jobs" ? ["project_id"] : table === "core_worker_commands" ? [] : lists?.group ?? keys
     const key = (row: Data) => JSON.stringify(groupKeys.map(name => String(row[name])))
+    const preserved = table === "core_checkpoints" ? sidecar.unownedCheckpoints
+      : table === "core_object_chunks" ? sidecar.unownedCheckpointParts : []
+    const preservedByKey = new Map(preserved.map(row => [key(row), rowEvidence(row)]))
     const order = table === "core_worker_commands" ? ["seq"]
       : lists ? [...lists.group, lists.order] : keys
     const expectedGroups = new Map<string, { seen: number; rows: Row[] }>()
@@ -250,7 +290,13 @@ async function compareProjection(store: Store, projection: Row[], tools: Tools, 
     const fingerprints: [string, number, string][] = []
     for await (const { record: saved, archived } of tableRows(store, table, order, archive)) {
       if (table === "core_meta" && moveKeys.has(saved.k)) continue
-      const id = key(saved), matched = expectedGroups.get(id), index = matched?.seen ?? 0
+      const id = key(saved), retained = preservedByKey.get(id)
+      if (retained !== undefined) {
+        if (retained !== rowEvidence(saved)) throw refuse("changed a sidecar record during the read")
+        preservedByKey.delete(id)
+        continue
+      }
+      const matched = expectedGroups.get(id), index = matched?.seen ?? 0
       const row = matched?.rows[index]
       if (!matched || !row) throw refuse("has an unmapped record in " + table)
       if (Object.keys(saved).some(name => !Object.hasOwn(row.row, name) && name !== "revision" &&
@@ -269,25 +315,36 @@ async function compareProjection(store: Store, projection: Row[], tools: Tools, 
       }
       fingerprints.push([id, index, await sha256(JSON.stringify(values))])
     }
-    if (fingerprints.length !== expected.length) throw refuse("has a different count for " + table)
+    if (fingerprints.length !== expected.length || preservedByKey.size) throw refuse("has a different count for " + table)
     fingerprints.sort(([a, i], [b, j]) => a < b ? -1 : a > b ? 1 : i - j)
     checks.push({ table, count: fingerprints.length, sha256: await sha256(JSON.stringify(fingerprints)) })
   }
   return checks
 }
 
+async function verifyLegacyHistory(store: Store, rows: StoredRow[]) {
+  let index = 0
+  for await (const row of ordered(store, "foreman_checkpoints", ["id"])) {
+    if (!rows[index] || rowEvidence(rows[index++]) !== rowEvidence(row)) throw refuse("changed legacy checkpoint history during the read")
+  }
+  if (index !== rows.length) throw refuse("changed legacy checkpoint history during the read")
+}
+
 /** Offline, read-only preparation. The caller must keep the source frozen until the future target verification. */
-export async function readFrozenLegacySnapshot(store: Store, freeze: ReverseFreeze, tools: Tools) {
+export async function readFrozenLegacySnapshot(store: Store, freeze: ReverseFreeze, tools: Tools,
+    preserveHistory = false): Promise<ReverseSnapshot> {
   try {
     const before = await checkFrozen(store, freeze)
-    const archive = await inspectSchema(store)
+    const { archive, legacyHistory } = await inspectSchema(store, preserveHistory)
     const source: Legacy = { tenant: tools.tenant, object_id: freeze.object_id, ...await credentialsAndFleet(store, tools) }
     if (archive) await mergeArchives(store, source.doc)
     Object.assign(source, await legacyExtras(store, source, freeze.frozen_at))
+    const sidecar = await checkpointSidecar(store, preserveHistory, legacyHistory)
     const { rows } = await legacyRows(source, value => tools.seal(value))
-    const checks = await compareProjection(store, rows, tools, archive)
+    const checks = await compareProjection(store, rows, tools, archive, sidecar)
+    if (preserveHistory && legacyHistory) await verifyLegacyHistory(store, sidecar.legacyCheckpoints)
     if (await checkFrozen(store, freeze) !== before) throw refuse("changed freeze generation during the read")
-    return { source, checks }
+    return { source, checks, sidecar }
   } catch (error) {
     if (error instanceof ReverseSnapshotRefusal) throw error
     // Drivers and parsers can include a stored value in their error text.

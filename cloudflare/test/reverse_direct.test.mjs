@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import test from "node:test"
 import { backends, start, unique } from "./fixtures/direct.mjs"
 import { source, TABLES } from "./fixtures/legacy_source.mjs"
@@ -19,9 +20,10 @@ for (const [backend, skip] of backends) test("verified frozen reverse projection
   saved.live = { at: 1_700_000_000_000, synced: { "w-a": { last_heartbeat: 1_700_000_000 } }, partials: { n1: { l1: "working" } } }
   await ok("legacyWrite", { source: saved })
   const freeze = { id: unique("test-freeze"), object_id: saved.object_id, frozen_at: saved.live.at + 1 }
-  const mark = { ...freeze, state: "frozen", in_flight: 0, dialect: backend }
+  const movedAt = saved.live.at - 1
+  const mark = { ...freeze, state: "frozen", in_flight: 0, dialect: backend, forward_frozen_at: movedAt }
   await run("INSERT INTO core_meta (k,v) VALUES (?,?)", ["moved",
-    JSON.stringify({ state: "verified", object_id: saved.object_id, frozen_at: saved.live.at - 1 })])
+    JSON.stringify({ state: "verified", object_id: saved.object_id, frozen_at: movedAt })])
 
   const refusal = async (input, reason) => {
     const result = await call("reverseSnapshot", input)
@@ -32,8 +34,13 @@ for (const [backend, skip] of backends) test("verified frozen reverse projection
   await refusal({ freeze }, unfrozen)
   await run("INSERT INTO core_meta (k,v) VALUES (?,?)", ["reverse_frozen", JSON.stringify({ ...mark, in_flight: 1 })])
   await refusal({ freeze }, unfrozen)
+  await run("UPDATE core_meta SET v=?,revision=revision+1 WHERE k='reverse_frozen'", [JSON.stringify({ ...mark, forward_frozen_at: movedAt + 1 })])
+  await refusal({ freeze }, unfrozen)
   await run("UPDATE core_meta SET v=?,revision=revision+1 WHERE k='reverse_frozen'", [JSON.stringify(mark)])
   await refusal({ freeze: { ...freeze, object_id: "different-object" } }, unfrozen)
+  await run("INSERT INTO core_auth_flows (kind,id,data) VALUES ('reverse_activity','in-progress','{}')")
+  await refusal({ freeze }, "still has active database operations")
+  await run("DELETE FROM core_auth_flows WHERE kind='reverse_activity'")
   await refusal({ freeze, changeMarker: true }, "changed freeze generation during the read")
 
   const result = await ok("reverseSnapshot", { freeze })
@@ -77,12 +84,31 @@ for (const [backend, skip] of backends) test("verified frozen reverse projection
   await run("DELETE FROM core_job_dependencies WHERE project_id='default' AND task_id='archive-large'")
   await refusal({ freeze }, "has a different count for core_job_dependencies")
   await run("INSERT INTO core_job_dependencies (project_id,task_id,depends_on) VALUES ('default','archive-large','t1')")
+  const objectHash = createHash("sha256").update("unowned checkpoint fixture").digest("hex")
+  const unowned = `chunks:${objectHash}:2`
+  const rawParts = ['{\n  "record": ', '{ "old": true }\n}\n']
+  await run("INSERT INTO core_object_chunks (object_hash,part,data) VALUES (?,0,?),(?,1,?)",
+    [objectHash, rawParts[0], objectHash, rawParts[1]])
   await run("INSERT INTO core_checkpoints (id,owner_user_id,scope_id,created_at,data) VALUES (?,?,?,?,?)",
-    ["history-only", "", "legacy", 1, "{}"])
+    ["history-only", "", "legacy", 1, unowned])
   await refusal({ freeze }, "has an unmapped record in core_checkpoints")
-  await run("DELETE FROM core_checkpoints WHERE id='history-only'")
   await run("CREATE TABLE foreman_checkpoints (id VARCHAR(128) PRIMARY KEY, data TEXT NOT NULL)")
-  await run("INSERT INTO foreman_checkpoints (id,data) VALUES (?,?)", ["checkpoint-history", "{}"])
+  const legacy = { id: "checkpoint-history", data: ' { "historic":  true } \n' }
+  await run("INSERT INTO foreman_checkpoints (id,data) VALUES (?,?)", [legacy.id, legacy.data])
   await refusal({ freeze }, "has legacy checkpoint history without a restore mapping")
+
+  const plan = await ok("reversePlan", { freeze })
+  assert.deepEqual(plan.sidecar.foreman_checkpoints, [legacy])
+  assert.deepEqual(plan.sidecar.core_checkpoints.map(({ id, owner_user_id, data }) => ({ id, owner_user_id, data })),
+    [{ id: "history-only", owner_user_id: "", data: unowned }])
+  assert.deepEqual(plan.sidecar.core_object_chunks.map(row => row.data), rawParts)
+  assert.deepEqual([plan.stable, plan.newSalt, plan.wrongTarget, plan.wrongSecret, plan.outOfOrder, plan.tampered, plan.wrongReceipt],
+    [true, true, true, true, true, true, true])
+  assert.equal(plan.replay, "duplicate")
+  assert.equal(plan.receipt.next_page, plan.count)
+  assert.match(plan.receipt.last_sha256, /^[a-f0-9]{64}$/)
+
   await run("DELETE FROM foreman_checkpoints WHERE id='checkpoint-history'")
+  await run("DELETE FROM core_checkpoints WHERE id='history-only'")
+  await run("DELETE FROM core_object_chunks WHERE object_hash=?", [objectHash])
 })

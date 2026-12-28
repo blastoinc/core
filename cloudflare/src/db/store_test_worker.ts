@@ -5,6 +5,7 @@ import { drain, queued, renewFirst } from "./outbox"
 import { ask, decide } from "../blasto-policy"
 import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown } from "./legacy"
 import { readFrozenLegacySnapshot } from "./reverse"
+import { openReverseImport, planFrozenReverse, type ReverseReceipt } from "./reverse_plan"
 import {
   insertIfAbsent, lockGuard, openStore, retrying, revise, storageFailure, upsert,
   Conflict, StorageUnavailable, type SqlValue, type Statement, type Store, type StoreEnv,
@@ -255,6 +256,38 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
       eventIds: source.events?.map(row => row.id), objectParts: Object.keys(source.kv ?? {}).filter(key => key.startsWith("object:")),
       liveWorkers: Object.keys(source.live?.synced ?? {}), liveJobs: Object.keys(source.live?.partials ?? {}),
       credentialKeys: Object.keys(source.credentials).sort(), target: source.object_id }
+  },
+  async reversePlan(store, { freeze }) {
+    const secret = "local reverse encryption fixture only"
+    const open = (envelope: Awaited<ReturnType<typeof planFrozenReverse>>["envelope"]) => openReverseImport(envelope, secret, freeze)
+    const plan = await planFrozenReverse(store, freeze, tools(), secret)
+    const attempt = await open(plan.envelope), sidecar: Record<string, unknown[]> = {}
+    let receipt: ReverseReceipt | undefined, first: Uint8Array<ArrayBuffer> | undefined, index = 0
+    for await (const ciphertext of plan.pages) {
+      first ??= ciphertext
+      const page = await attempt.page(index++, ciphertext, receipt)
+      if (page.action !== "apply") throw new Error("expected a fresh page")
+      if (page.target.kind === "sidecar") (sidecar[page.target.table] ??= []).push(...page.rows)
+      receipt = page.receipt
+    }
+    const blocked = async (work: () => Promise<unknown>) => {
+      try { await work(); return false } catch (error) { return error instanceof StorageUnavailable }
+    }
+    const corrupted = first!.slice()
+    corrupted[corrupted.length - 1] ^= 1
+    const fresh = await planFrozenReverse(store, freeze, tools(), secret)
+    const repeated = await open(fresh.envelope)
+    const { value: newFirst } = await fresh.pages.next()
+    const replay = await repeated.page(0, newFirst!, receipt)
+    await fresh.pages.return()
+    return {
+      sidecar, count: attempt.manifest.pages.length, receipt, replay: replay.action,
+      stable: plan.envelope.id === fresh.envelope.id, newSalt: plan.envelope.salt.some((value, offset) => value !== fresh.envelope.salt[offset]),
+      wrongTarget: await blocked(() => openReverseImport(plan.envelope, secret, { ...freeze, object_id: "wrong-target" })),
+      wrongSecret: await blocked(() => openReverseImport(plan.envelope, "different local reverse fixture secret", freeze)),
+      outOfOrder: await blocked(() => attempt.page(1, first!)), tampered: await blocked(() => attempt.page(0, corrupted)),
+      wrongReceipt: await blocked(() => attempt.page(0, first!, { ...receipt!, plan_id: "wrong-plan" })),
+    }
   },
   // The tables the insert-or-update rule refuses.
   twoUniqueKeys: async (_store, tables: string[]) => tables.filter(table => ask("storeUpsert", table)),
