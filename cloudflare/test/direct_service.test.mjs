@@ -78,7 +78,7 @@ async function fixtureSql(t, backend, mf, name) {
   return async (text, params = []) => (await db.prepare(text).bind(...params).all()).results
 }
 
-async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings, outbound, authHttp = false } = {}) {
+async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings, outbound, httpDispatch = false } = {}) {
   const shared = name => ({
     ...directWorker(name, backend),
     ...(name === "object" ? { routes: ["core.test/*"] } : {}),
@@ -96,8 +96,8 @@ async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings,
   const bindings = { ...licenseEnv, ...extraBindings, CORE_API_TOKEN: "admin-token", BLASTO_DATABASE: backend === "mysql" ? "hyperdrive_mysql" : "d1",
     CORE_MIGRATION_SECRET: secret, LEASE_TTL: ttl, ...(mail ? { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
       CLOUDFLARE_EMAIL_API_TOKEN: "mail-token", EMAIL_FROM: "core@example.test" } : {}) }
-  // Use HTTP for sign-in fixtures while keeping all Workers on the same origin for cookies and OIDC.
-  const authRouter = { name: "auth-fixture-router", routes: ["auth-fixture.test/*"], modules: true,
+  // Dispatch through HTTP without changing the origin shared by the Workers.
+  const router = { name: "fixture-router", routes: ["http-fixture.test/*"], modules: true,
     serviceBindings: { object: "object", database: "database", late: "late" }, script: `
       export default { fetch(request, env) {
         const url = new URL(request.url), end = url.pathname.indexOf("/", 1)
@@ -106,7 +106,7 @@ async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings,
       } }
     ` }
   const mf = new Miniflare({ workers: [
-    ...(authHttp ? [authRouter] : []),
+    ...(httpDispatch ? [router] : []),
     { ...shared("object"), bindings, durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } },
     { ...shared("database"), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
       durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
@@ -120,8 +120,8 @@ async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings,
   t.after(() => mf.dispose())
   const sql = await fixtureSql(t, backend, mf, "object")
   const request = async name => {
-    if (authHttp && ["object", "database", "late"].includes(name))
-      return (path, init) => mf.dispatchFetch("https://auth-fixture.test/" + name + path, init)
+    if (httpDispatch && ["object", "database", "late"].includes(name))
+      return (path, init) => mf.dispatchFetch("https://http-fixture.test/" + name + path, init)
     const worker = await mf.getWorker(name)
     return (path, init) => worker.fetch(origin + path, init)
   }
@@ -129,6 +129,7 @@ async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings,
     const send = await request(name)
     return async (path, { method = "GET", body, token = "admin-token", headers = {} } = {}) => {
       const response = await send(path, { method, body: body && JSON.stringify(body),
+        signal: httpDispatch ? AbortSignal.timeout(30_000) : undefined,
         headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", ...headers } })
       return { status: response.status, retry: response.headers.get("Retry-After"), body: await response.json().catch(() => null) }
     }
@@ -147,7 +148,7 @@ async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings,
   return { object, database, unknown, late, stale, call, run, sql, tick, mark, browser, request }
 }
 
-for (const [backend, skip] of backends) test("GitHub repository responses reuse and invalidate the direct cache, on " + backend, { skip }, async t => {
+for (const [backend, skip] of backends) test("GitHub repository responses reuse and invalidate the direct cache, on " + backend, { skip, timeout: 120_000 }, async t => {
   let listed = 0, created = 0
   const project = name => ({ full_name: "example/" + name, name, private: true,
     html_url: "https://github.com/example/" + name, owner: { login: "example" }, default_branch: "main" })
@@ -163,7 +164,7 @@ for (const [backend, skip] of backends) test("GitHub repository responses reuse 
     listed++
     return Response.json([project("core"), project("vibe"), ...(created ? [project("new-repo")] : [])])
   }
-  const { object, database, late, run, sql } = await pair(t, backend, { github })
+  const { object, database, late, run, sql } = await pair(t, backend, { github, httpDispatch: true })
   for (const table of [...TABLES, "core_github_repos", "core_github_cache", "core_node_live", "core_job_live", "core_changes", "core_outbox"])
     await sql("DELETE FROM " + table)
   const connection = await object("/api/connections", { method: "POST",
@@ -185,11 +186,11 @@ for (const [backend, skip] of backends) test("GitHub repository responses reuse 
   assert.equal(listed, 3)
 })
 
-for (const [backend, skip] of backends) test("GitHub pulls preserve job metadata and commit provider admission on " + backend, { skip }, async t => {
+for (const [backend, skip] of backends) test("GitHub pulls preserve job metadata and commit provider admission on " + backend, { skip, timeout: 120_000 }, async t => {
   const repo = "octo/source", pr = `https://github.com/${repo}/pull/42`, path = `/repos/${repo}/pulls`
   const requests = []
   let inFlight, merged = false, audit
-  const { object, database, late, run, sql } = await pair(t, backend, { ttl: "120", github: async request => {
+  const { object, database, late, run, sql } = await pair(t, backend, { ttl: "120", httpDispatch: true, github: async request => {
     const endpoint = new URL(request.url)
     requests.push([request.method, endpoint.pathname])
     const during = inFlight
@@ -1445,7 +1446,7 @@ for (const [backend, skip] of backends) test("sign-in and account state stay con
       return Response.json({ login: "sam" })
     }
   }
-  const { request, run, sql } = await pair(t, backend, { extraBindings: { BLASTO_INVITE_CODES: "TEST" }, outbound, authHttp: true })
+  const { request, run, sql } = await pair(t, backend, { extraBindings: { BLASTO_INVITE_CODES: "TEST" }, outbound, httpDispatch: true })
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
   const legacy = authRequests(await request("object"))
   const first = authRequests(await request("database"))
