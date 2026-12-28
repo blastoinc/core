@@ -267,6 +267,14 @@ const resolved = (c: Data, j: Data) => {
     return null
   }
 }
+/** The parts of a long text for one row each. Both halves of a character stay together. */
+function* chunks(text: string) {
+  for (let at = 0, end; at < text.length; at = end) {
+    end = at + 200000
+    if (text.codePointAt(end - 1)! > 0xffff) end++
+    yield text.slice(at, end)
+  }
+}
 function release(j: Data) {
   delete j.lease_id
   delete j.lease_expires_at
@@ -320,8 +328,9 @@ const mayClaim = (s: Data, n: Data) => flag("mayClaimNode", JSON.stringify({
 const claimableIds = (nodes: Data) => new Set(JSON.parse(ask("claimableIds", JSON.stringify({
   fleet_paused: false, nodes: Object.values<Data>(nodes).map(nodeView),
 }))) as string[])
+// Every request asks this for every job. Most are finished and hold no lease, so there is nothing to ask.
 const leaseExpired = (expires: unknown, now: number) =>
-  allows("leaseExpiredFlag", { expires, now })
+  expires != null && allows("leaseExpiredFlag", { expires, now })
 
 function status(n: Data, now: number, ttl: number) {
   if (n.revoked || n.retry_at > now || (n.role === "model_server" && !n.models.length)) return "offline"
@@ -509,8 +518,6 @@ export class Fleet {
       this.sql.exec("CREATE TABLE IF NOT EXISTS credentials (id TEXT PRIMARY KEY, data TEXT)")
       this.ready = true
     }
-    const { s } = this.read()
-    if (cleanState(s)) this.write(JSON.stringify(s))
     for (const row of this.sql.exec("SELECT id FROM credentials WHERE id GLOB 'ai_key:intake:*'").toArray())
       this.clearKey(String(row.id))
   }
@@ -1245,8 +1252,15 @@ export class Fleet {
     return result
   }
 
-  schedules() {
-    return Object.values<Data>(this.read().s.schedules ?? {})
+  /** The stored state with the live values of workers, to read several things from one load. */
+  current() {
+    const { s } = this.read()
+    this.restore(s)
+    return s
+  }
+
+  schedules(s = this.read().s) {
+    return Object.values<Data>(s.schedules ?? {})
   }
 
   async schedule(url: URL, method: string, data: Data, current: string, user?: User, blocked = false) {
@@ -1375,11 +1389,9 @@ export class Fleet {
     return Number(this.env.LEASE_TTL) || 120
   }
 
-  nextLeaseExpiry() {
-    this.initialize()
-    const { s } = this.read()
-    this.restore(s)
+  nextLeaseExpiry(s = this.current()) {
     const jobs = Object.values<Data>(s.queues ?? {}).flatMap(queue => Object.values<Data>(queue))
+      .filter(j => j.lease_expires_at != null) // a rule sees at most 256 entries, and finished jobs would fill them
       .map(j => ({ status: j.status, expires: j.lease_expires_at }))
     const raw = decide("leaseAlarmDeadline", { jobs })
     const deadline = raw === "" ? Infinity : Number(raw)
@@ -1501,7 +1513,7 @@ export class Fleet {
   private write(after: string) {
     this.sql.exec("DELETE FROM fleet")
     let part = 0
-    for (const chunk of after.match(/[\s\S]{1,200000}/gu) ?? [])
+    for (const chunk of chunks(after))
       this.sql.exec("INSERT INTO fleet VALUES (?,?)", part++, chunk)
     this.onJobs()
   }

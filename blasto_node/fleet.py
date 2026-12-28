@@ -56,7 +56,7 @@ from .models import (
 )
 from .toolchains import advertisement, discover_toolchains, matches, registry
 from .providers import OpenAICompatibleProvider
-from .pulls import PublishError, check_pr_url, github_repo, open_pr, sync_clone
+from .pulls import PublishError, check_pr_url, github_repo, open_pr, pr_body, sync_clone
 from .rbac import Refused, has_permission
 from .router import TaskRouter
 from .runner import GitError, QueueRunner, StateStore, _git
@@ -3231,8 +3231,10 @@ class Worker(NodeClient):
                 token = github_token or os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
                 if not token:
                     raise PublishError("No GitHub credential available for this project")
-                patch = (directory / "change.patch").read_bytes()
-                result.update(open_pr(runner, task, sha, patch, token, request_json))
+                path = directory / "change.patch"
+                numstat = _git(runner.repo, "apply", "--numstat", "-z", str(path))
+                body = pr_body(job, record, result["events"], numstat, credentials)
+                result.update(open_pr(runner, task, sha, path.read_bytes(), token, request_json, body))
             except HTTPError as exc:
                 exc.close()
                 result["pr_error"] = f"GitHub credential or PR request failed (HTTP {exc.code})"

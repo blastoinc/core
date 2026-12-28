@@ -8,12 +8,18 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from . import host
+from .i18n import t
 from .models import check_repo
 from .providers.base import execution_env
 from .runner import GitError, _git
 
 API = "https://api.github.com"
 ORIGIN = "https://github.com"
+# Blasto Vibe adds file contents, other repositories and earlier messages to a request for the agent only. See
+# ai/attachments.mjs and blasto/chat.blasto there. Everything from the first of them on stays out of GitHub.
+AGENT_ONLY = re.compile(r"\n\n(?:\[(?:Attached files|More repositories of this session): "
+                        r"|\[Contents of the attached files\]\n|This continues an earlier session\. )")
+MAX_SUMMARY, MAX_REQUEST, MAX_FILES = 6000, 3000, 50
 
 
 class PublishError(Exception):
@@ -126,7 +132,42 @@ def publish(checkout, repo, sha, patch, task_id, title, token, root):
     raise PublishError("No available Blasto branch")
 
 
-def open_pr(runner, task, sha, patch, token, request_json):
+def clip(text, limit):
+    """Shorten text for GitHub. Keep its code blocks closed and do not notify the people it names."""
+    text = text.strip()
+    if len(text) > limit:
+        text = text[:limit].rstrip() + "…"
+    text = re.sub(r"(?<![\w`])@(?=\w)", "@\u200b", text)
+    return text + "\n```" if text.count("```") % 2 else text
+
+
+def pr_body(job, record, events, numstat, credentials):
+    """Describe a task's PR: the agent's own summary, the request, the changed files and the task."""
+    lang = credentials.language
+    # Only agents with structured output report a final message. The runner's own events carry no data.
+    said = [e["summary"] for e in events
+            if e["type"] in ("message", "result") and e["provider"] == record.provider and e["data"]]
+    # The request of an intake job is a customer's report.
+    request = "" if job.get("intake_id") else AGENT_ONLY.split(job["prompt"], maxsplit=1)[0]
+    parts = []
+    if said and (summary := clip(credentials.clean(said[-1]), MAX_SUMMARY)):
+        parts += ["## " + t("pr_summary", lang), summary]
+    if request := clip(credentials.clean(request), MAX_REQUEST):
+        parts += ["## " + t("pr_request", lang), "\n".join("> " + line for line in request.splitlines())]
+    rows = [row.split("\t", 2) for row in numstat.decode(errors="replace").split("\0") if row]
+    files = []
+    for added, removed, name in rows[:MAX_FILES]:
+        size = t("pr_binary", lang) if added == "-" else f"+{added} -{removed}"
+        files.append("- `" + re.sub(r"[`\x00-\x1f]", " ", name) + f"` ({size})")
+    if len(rows) > MAX_FILES:
+        files.append("- " + t("pr_more_files", lang, count=len(rows) - MAX_FILES))
+    parts += ["## " + t("pr_files", lang, count=len(rows)), "\n".join(files), "---"]
+    agent = ", ".join(filter(None, (record.provider, record.model)))
+    parts.append(t("pr_task", lang, id=job["id"]) + (" · " + t("pr_agent", lang, agent=agent) if agent else ""))
+    return "\n\n".join(parts)
+
+
+def open_pr(runner, task, sha, patch, token, request_json, body):
     repo = task.repo or github_repo(runner.repo)
     check_repo(repo)
     title = task.prompt.strip().splitlines()[0].strip()[:200]
@@ -139,7 +180,7 @@ def open_pr(runner, task, sha, patch, token, request_json):
         pr = pulls[0]
     else:
         pr = request_json(url, token, {
-            "title": title, "body": f"Blasto task {task.id}", "head": branch,
+            "title": title, "body": body, "head": branch,
             "base": runner.config.coordinator.base_branch, "draft": False,
         })
     return {"branch": branch, "pr_url": check_pr_url(pr["html_url"])}
