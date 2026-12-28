@@ -74,4 +74,46 @@ for (const [backend, skip] of backends) test("sync snapshots and commands, on " 
   assert.deepEqual((await sync(split, { ack: chunks.pending.appends.map(item => item.id) })).pending.appends, [])
   for (const { data } of pointers)
     assert.deepEqual(await query("SELECT part FROM core_object_chunks WHERE object_hash=?", [data.split(":")[1]]), [])
+
+  await t.test("the service commits review, liveness, audit and change marks together", async () => {
+    const service = unique("sync-service"), worker = service + "/one", id = service + "/test-task"
+    const body = (status, fields = {}, ack = []) => ({ project: service, worker: "one", ack, events: [],
+      heartbeat: "2026-10-01T10:00:00Z", state: { ...summary, jobs: status ? [{ ...job("test-task", status), ...fields }] : [] } })
+    const send = (status, fields, ack) => ok("syncService", { body: body(status, fields, ack) })
+    const live = async () => (await query("SELECT data, revision FROM core_node_live WHERE node_id=?", ["sync:" + worker]))[0]
+    const change = async () => Number((await query("SELECT revision FROM core_changes WHERE project_id=?", [service]))[0].revision)
+    const saved = async () => JSON.parse((await query("SELECT data FROM core_sync_jobs WHERE id=?", [id]))[0].data)
+
+    assert.equal((await send("running")).status, 200)
+    assert.equal(JSON.parse((await live()).data).worker_id, worker)
+    assert.equal(await change(), 1)
+    const firstLive = Number((await live()).revision)
+    assert.deepEqual((await send("running")).mail, [])
+    assert.equal(Number((await live()).revision), firstLive + 1)
+    assert.equal(await change(), 1)
+
+    const held = { live: await live(), changed: await change() }
+    assert.equal((await call("syncService", { body: body("review"), refuseWrite: true })).status, 409)
+    assert.equal((await saved()).status, "running")
+    assert.deepEqual(await live(), held.live)
+    assert.equal(await change(), held.changed)
+
+    const review = await send("review")
+    assert.equal(review.mail[0].category, "activity")
+    const original = await saved()
+    original.review.folder = "Follow up"
+    await ok("run", ["UPDATE core_sync_jobs SET data=?, revision=revision+1 WHERE id=?", [JSON.stringify(original), id]])
+    assert.deepEqual((await send("review", { pr_url: "https://example.test/pull/1" })).mail, [])
+    assert.equal((await saved()).review.folder, "Follow up")
+
+    await ok("run", ["INSERT INTO core_worker_commands (id, worker_id, kind, data) VALUES (?,?,?,?)", [
+      service + "-delete", worker, "task", JSON.stringify({ action: "delete", task_id: "test-task" }),
+    ]])
+    assert.deepEqual((await send("review")).answer.tasks.map(command => command.action), ["delete"])
+    assert.deepEqual(await query("SELECT data FROM core_sync_jobs WHERE id=?", [id]), [])
+    assert.equal((await query("SELECT task_id FROM core_job_tombstones WHERE project_id=? AND task_id=?", [service, "test-task"])).length, 1)
+    assert.deepEqual((await send(null, {}, [service + "-delete"])).answer.tasks, [])
+    const trust = await query("SELECT data FROM core_audit WHERE kind=?", ["trust"])
+    assert.ok(trust.map(row => JSON.parse(row.data)).some(row => row.task_id === "test-task" && row.decision === "reported"))
+  })
 })

@@ -22,7 +22,7 @@ import {
 } from "./facts.blasto";
 import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordEndpoint } from "./vault.blasto";
 import { stackRoute, stackAllowed, stackVersion, stackReport, stackConnected, stackAction, stackPending, stackAutomatic, releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
-import { workerNeeds, workerReport, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
+import { workerNeeds, workerReport, syncJobStatus, syncReview, syncEventLimit, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
 import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubMatch, githubRoute, githubAppId, githubCreate, githubCreateStatus } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
@@ -1347,6 +1347,18 @@ test(deployRun("{\"\":\"o3\",\"/status\":\"z\",\"/conclusion\":\"z\",\"/age\":\"
 test(deployRun("{\"\":\"o3\",\"/status\":\"s9:completed\",\"/conclusion\":\"z\",\"/age\":\"x\"}") === "failed");
 test(deployRun("{\"\":\"o3\",\"/status\":\"s9:completed\",\"/conclusion\":\"s7:success\",\"/age\":\"x\"}") === "rollout");
 test(deployRun("{\"\":\"o3\",\"/status\":\"s9:completed\",\"/conclusion\":\"s7:success\",\"/age\":\"i120001\"}") === "stale");
+test(syncJobStatus("{\"\":\"o2\",\"/status\":\"s7:running\",\"/previous\":\"z\"}") === "{\"audit\":\"reported\",\"mail\":\"\",\"stoppable\":true}");
+test(syncJobStatus("{\"\":\"o2\",\"/status\":\"s7:running\",\"/previous\":\"s7:running\"}") === "{\"audit\":\"\",\"mail\":\"\",\"stoppable\":true}");
+test(syncJobStatus("{\"\":\"o2\",\"/status\":\"s6:review\",\"/previous\":\"s7:running\"}") === "{\"audit\":\"finish\",\"mail\":\"activity\",\"stoppable\":false}");
+test(syncJobStatus("{\"\":\"o2\",\"/status\":\"s11:needs_human\",\"/previous\":\"z\"}") === "{\"audit\":\"\",\"mail\":\"human_needed\",\"stoppable\":true}");
+test(syncJobStatus("{\"\":\"o2\",\"/status\":\"s7:blocked\",\"/previous\":\"s7:blocked\"}") === "{\"audit\":\"\",\"mail\":\"\",\"stoppable\":false}");
+test(syncJobStatus("{\"\":\"o2\",\"/status\":\"s9:completed\",\"/previous\":\"z\"}") === "{\"audit\":\"\",\"mail\":\"\",\"stoppable\":false}");
+test(syncReview("{\"\":\"o3\",\"/unchanged\":\"t\",\"/review\":\"f\",\"/same_result\":\"f\"}") === "keep");
+test(syncReview("{\"\":\"o3\",\"/unchanged\":\"f\",\"/review\":\"t\",\"/same_result\":\"t\"}") === "carry");
+test(syncReview("{\"\":\"o3\",\"/unchanged\":\"f\",\"/review\":\"t\",\"/same_result\":\"f\"}") === "reset");
+test(syncReview("{\"\":\"o3\",\"/unchanged\":\"f\",\"/review\":\"f\",\"/same_result\":\"t\"}") === "reset");
+test(syncEventLimit("") === "2000");
+test(syncEventLimit("other") === "");
 test(workerReport("{\"\":\"o2\"}") === true);
 test(workerReport("{\"\":\"o2\",\"/telemetry\":\"t\"}") === false);
 test(workerReport("{\"\":\"o2\",\"/capabilities\":\"t\"}") === false);
@@ -2661,6 +2673,9 @@ function main(op: string, value: string): void {
     if (op === "crashLoop") { console.log(crashLoop(value)); }
     if (op === "workerNeeds") { console.log(workerNeeds(value)); }
     if (op === "workerReport") { console.log(workerReport(value)); }
+    if (op === "syncJobStatus") { console.log(syncJobStatus(value)); }
+    if (op === "syncReview") { console.log(syncReview(value)); }
+    if (op === "syncEventLimit") { console.log(syncEventLimit(value)); }
     if (op === "smartRouting") { console.log(smartRouting(value)); }
     if (op === "routeCandidates") { console.log(routeCandidates(value)); }
     if (op === "rolloutRoute") { console.log(rolloutRoute(value)); }

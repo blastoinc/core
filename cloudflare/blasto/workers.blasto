@@ -58,6 +58,35 @@ export function workerReport(value: string): boolean {
     return true;
 }
 
+/// What a reported sync job asks Core to record, send to its owner or stop under a trust pause.
+export function syncJobStatus(value: string): string {
+    const m = parsed(value);
+    const status = text(m, "/status");
+    const had = isText(m, "/previous");
+    const changed = !had || status !== text(m, "/previous");
+    const audit = !changed ? "" : status === "running" ? "reported" : had ? "finish" : "";
+    let mail = "";
+    if (changed) {
+        if (status === "needs_human") { mail = "human_needed"; }
+        else if (status === "review" || status === "blocked") { mail = "activity"; }
+    }
+    const stoppable = status === "waiting" || status === "running" || status === "needs_human";
+    return "{\"audit\":" + quoted(audit) + ",\"mail\":" + quoted(mail) + ",\"stoppable\":" + stoppable.toString() + "}";
+}
+
+/// Keep the saved job when the worker reports it unchanged. Preserve edits for the same result.
+export function syncReview(value: string): string {
+    const m = parsed(value);
+    if (yes(m, "/unchanged")) { return "keep"; }
+    if (yes(m, "/review") && yes(m, "/same_result")) { return "carry"; }
+    return "reset";
+}
+
+/// How much synced event history Core keeps.
+export function syncEventLimit(value: string): string {
+    return value === "" ? "2000" : "";
+}
+
 /// "true" or "false" for a task's own setting, "null" to follow the saved router settings.
 /// Blasto Bots turns without an explicit pick turn automatic selection on.
 export function smartRouting(value: string): string {

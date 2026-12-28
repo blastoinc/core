@@ -1,6 +1,6 @@
 import { ask } from "../blasto-policy"
 import { ownsSyncWorker, type Heartbeat } from "../core_service"
-import { userKey } from "../tenants"
+import { syncJobId, syncWorkerName } from "../sync_heartbeat"
 import { CHUNKS, limits, sha256, splitStoredText } from "./legacy"
 import { Conflict, marks, revise, StorageUnavailable, type Statement, type Store } from "./store"
 
@@ -59,11 +59,10 @@ export interface SyncWorkerWrite {
   eventLimit: number
 }
 
-export const syncJobId = (project: string, task: string) => project === "default" ? task : project + "/" + task
+export { syncJobId } from "../sync_heartbeat"
 
 export function syncWorkerScope(project: string, worker: string, owner: string): SyncScope {
-  const local = syncJobId(project, worker)
-  return { project, owner, worker: owner === "owner" ? local : userKey("user_sync", owner) + "/" + local }
+  return { project, owner, worker: syncWorkerName(project, worker, owner) }
 }
 
 function groups<T>(items: readonly T[], limit: number): T[][] {
@@ -73,7 +72,7 @@ function groups<T>(items: readonly T[], limit: number): T[][] {
   return result
 }
 
-type TextTable = "core_sync_workers" | "core_sync_jobs" | "core_sync_events" | "core_worker_commands"
+type TextTable = "core_sync_workers" | "core_sync_jobs" | "core_sync_events" | "core_worker_commands" | "core_node_live"
 type TextPart = [hash: string, part: number, data: string]
 type TextSource = { table: Exclude<TextTable, "core_sync_events">, id: string, row: StoredText }
 const pointer = (value: string) => /^chunks:([0-9a-f]{64}):([1-9][0-9]*)$/.exec(value)
@@ -282,4 +281,17 @@ export async function syncHeartbeatWrites(store: Store, state: SyncWorkerState, 
   statements.push(...await commandInserts(worker, commands, values, chunks),
     ...inserts("core_object_chunks", ["object_hash", "part", "data"], chunks, values))
   return { statements, remaining }
+}
+
+/** Sync workers keep a liveness report even when their durable snapshot is unchanged. */
+export async function syncLivenessWrites(store: Store, worker: string, at: number, report: object): Promise<Statement[]> {
+  const id = "sync:" + worker
+  const [old] = await store.query("SELECT data, last_heartbeat, revision FROM core_node_live WHERE node_id=?", [id])
+  if (old && Number(old.last_heartbeat) > at) return []
+  const chunks: TextPart[] = [], values = Number(ask("storeValues", store.dialect))
+  const data = await storageText("core_node_live", id, JSON.stringify(report), chunks)
+  const update: Statement = old ? revise("core_node_live", { last_heartbeat: at, data }, { node_id: id }, Number(old.revision))
+    : { sql: "INSERT INTO core_node_live (node_id, last_heartbeat, data) VALUES (?,?,?)", params: [id, at, data], requireChanges: 1 }
+  return [update, ...removeParts(old ? [{ data: null, pointer: String(old.data) }] : [], values),
+    ...inserts("core_object_chunks", ["object_hash", "part", "data"], chunks, values)]
 }
