@@ -248,6 +248,9 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
     const { source, checks } = await readFrozenLegacySnapshot(fixture, freeze, tools())
     return { checks, taskOrder: Object.keys(source.doc.queues.default),
       promptSize: source.doc.queues.default.t1.prompt.length, eventCount: source.doc.queues.default.t1.events.length,
+      archive: { promptSize: source.doc.queues.default["archive-large"]?.prompt.length,
+        eventSize: source.doc.queues.default["archive-large"]?.events?.[0]?.text.length,
+        dependsOn: source.doc.queues.default["archive-large"]?.depends_on },
       commands: source.pending?.map(row => row.id), workerIds: source.workers?.map(row => row.id),
       eventIds: source.events?.map(row => row.id), objectParts: Object.keys(source.kv ?? {}).filter(key => key.startsWith("object:")),
       liveWorkers: Object.keys(source.live?.synced ?? {}), liveJobs: Object.keys(source.live?.partials ?? {}),

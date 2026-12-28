@@ -1,4 +1,5 @@
-import { KEYS, legacyRows, limits, LISTS, sha256, type Legacy, type Row } from "./legacy"
+import { holds } from "../blasto-policy"
+import { CHUNKS, KEYS, legacyRows, limits, LISTS, sha256, type Legacy, type Row } from "./legacy"
 import { MOVED } from "./serve"
 import { marks, StorageUnavailable, type SqlValue, type Store } from "./store"
 import { Unit, type Tools } from "./unit"
@@ -20,7 +21,7 @@ const fixedCredentials = ["owner", "users", "idp_sessions", "idp_clients", "idp_
 // Cache data and internal concurrency counters have no meaning in the Durable Object.
 const scratch = new Set(["core_github_repos", "core_github_cache", "core_changes", "core_locks"])
 // The initial mapper cannot restore these. Test for presence without reading large collections.
-const unsupported = new Set(["core_job_archive", "core_telemetry", "core_rate_limits", "core_remote_frames",
+const unsupported = new Set(["core_telemetry", "core_rate_limits", "core_remote_frames",
   "core_containers", "core_outbox", "core_tx_guard"])
 const moveKeys = new Set([MOVED, REVERSE_FREEZE])
 
@@ -52,17 +53,21 @@ async function checkFrozen(store: Store, expected: ReverseFreeze) {
 
 async function inspectSchema(store: Store) {
   const rows = await store.query(store.dialect === "d1"
-    ? "SELECT name FROM sqlite_schema WHERE type='table' AND lower(substr(name,1,5))='core_'"
-    : "SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE' AND lower(LEFT(TABLE_NAME,5))='core_'")
+    ? "SELECT name FROM sqlite_schema WHERE type='table' AND (lower(substr(name,1,5))='core_' OR lower(name)='foreman_checkpoints')"
+    : "SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE' " +
+      "AND (lower(LEFT(TABLE_NAME,5))='core_' OR lower(TABLE_NAME)='foreman_checkpoints')")
   const tables = new Set(rows.map(row => row.name))
+  const legacyHistory = tables.delete("foreman_checkpoints")
+  if (!tables.delete("core_job_archive")) throw refuse("is missing a mapped table")
   for (const table of Object.keys(KEYS)) if (!tables.has(table)) throw refuse("is missing a mapped table")
   for (const table of tables) {
     if (Object.hasOwn(KEYS, table) || scratch.has(table)) continue
     if (!unsupported.has(table)) throw refuse("uses an unknown table")
     if ((await store.query("SELECT 1 FROM " + table + " LIMIT 1")).length) throw refuse("has records in " + table)
   }
-  if ((await store.query("SELECT 1 FROM foreman_checkpoints LIMIT 1")).length)
+  if (legacyHistory && (await store.query("SELECT 1 FROM foreman_checkpoints LIMIT 1")).length)
     throw refuse("has legacy checkpoint history without a restore mapping")
+  return (await store.query("SELECT 1 FROM core_job_archive LIMIT 1")).length > 0
 }
 
 /** Read one page by a table's stable ordering. Only internal calls supply table and column names. */
@@ -99,6 +104,76 @@ async function credentialsAndFleet(store: Store, tools: Tools) {
     return saved === null ? [] : [[name, saved]]
   }))
   return { doc: json(unit.doc), credentials }
+}
+
+const jobOrder = ["project_id", "created_at", "task_id"]
+const encoder = new TextEncoder()
+function compareText(left: string, right: string) {
+  if (left === right) return 0
+  const a = encoder.encode(left), b = encoder.encode(right)
+  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i] - b[i]
+  return a.length - b.length
+}
+
+/** Both dialects order keys with binary collation. The merge needs only one page per source. */
+async function* jobsInOrder(store: Store, archive: boolean) {
+  const active = ordered(store, "core_jobs", jobOrder)
+  if (!archive) {
+    for await (const record of active) yield { record, archived: false }
+    return
+  }
+  const saved = ordered(store, "core_job_archive", jobOrder)
+  let current = await active.next(), history = await saved.next()
+  const compare = (left: Data, right: Data) => compareText(left.project_id, right.project_id) ||
+    number(left.created_at) - number(right.created_at) || compareText(left.task_id, right.task_id)
+  while (!current.done || !history.done) {
+    if (!history.done && (current.done || compare(history.value, current.value) < 0)) {
+      yield { record: history.value, archived: true }
+      history = await saved.next()
+    } else if (!current.done) {
+      yield { record: current.value, archived: false }
+      current = await active.next()
+    }
+  }
+}
+
+async function archiveValue(store: Store, encoded: string) {
+  if (!encoded.startsWith(CHUNKS)) return json(encoded)
+  const [, hash, count] = encoded.split(":")
+  const total = number(count)
+  if (!/^[a-f0-9]{64}$/.test(hash) || total < 1 || encoded !== CHUNKS + hash + ":" + total)
+    throw refuse("contains an invalid archive pointer")
+  const parts: string[] = []
+  for await (const part of ordered(store, "core_object_chunks", ["part"], "object_hash=?", [hash])) {
+    if (number(part.part) !== parts.length || typeof part.data !== "string" || parts.length >= total)
+      throw refuse("contains incomplete archive parts")
+    parts.push(part.data)
+  }
+  if (parts.length !== total) throw refuse("contains incomplete archive parts")
+  return json(parts.join(""))
+}
+
+async function mergeArchives(store: Store, doc: Data) {
+  const active = doc.queues ?? {}, queues: Record<string, Data> = Object.create(null)
+  for (const project of Object.keys(active)) queues[project] = Object.create(null)
+  for await (const { record, archived } of jobsInOrder(store, true)) {
+    const { project_id: pid, task_id: task } = record
+    const queue = queues[pid] ??= Object.create(null)
+    if (Object.hasOwn(queue, task)) throw refuse("has a job key in both active and archive storage")
+    if (archived && !holds("jobArchiveTerminal", record.status)) throw refuse("has a nonterminal archive job")
+    const job = archived ? await archiveValue(store, record.data) : active[pid]?.[task]
+    if (!job || typeof job !== "object" || Array.isArray(job)) throw refuse("contains an unreadable job")
+    queue[task] = job
+  }
+  const matched = "EXISTS (SELECT 1 FROM core_job_archive a WHERE a.project_id=core_job_events.project_id " +
+    "AND a.task_id=core_job_events.task_id)"
+  for await (const row of ordered(store, "core_job_events", KEYS.core_job_events, matched)) {
+    const job = queues[row.project_id]?.[row.task_id]
+    if (!job) throw refuse("has an unmatched archive event")
+    const events = job.events ??= []
+    events.push(await archiveValue(store, row.data))
+  }
+  doc.queues = queues
 }
 
 async function legacyExtras(store: Store, source: Legacy, frozenAt: number) {
@@ -147,7 +222,12 @@ const directColumns: Record<string, string[]> = {
   core_objects: ["created_at"], core_job_live: ["updated_at"], core_audit: ["id"], core_recoveries: ["id"],
 }
 
-async function compareProjection(store: Store, projection: Row[], tools: Tools): Promise<TableCheck[]> {
+async function* tableRows(store: Store, table: string, order: string[], archive: boolean) {
+  if (table === "core_jobs") yield* jobsInOrder(store, archive)
+  else for await (const record of ordered(store, table, order)) yield { record, archived: false }
+}
+
+async function compareProjection(store: Store, projection: Row[], tools: Tools, archive: boolean): Promise<TableCheck[]> {
   const groups = new Map<string, Row[]>()
   for (const row of projection) {
     const group = groups.get(row.table) ?? []
@@ -159,7 +239,7 @@ async function compareProjection(store: Store, projection: Row[], tools: Tools):
     const expected = groups.get(table) ?? [], lists = LISTS[table]
     const groupKeys = table === "core_jobs" ? ["project_id"] : table === "core_worker_commands" ? [] : lists?.group ?? keys
     const key = (row: Data) => JSON.stringify(groupKeys.map(name => String(row[name])))
-    const order = table === "core_jobs" ? ["project_id", "created_at", "task_id"] : table === "core_worker_commands" ? ["seq"]
+    const order = table === "core_worker_commands" ? ["seq"]
       : lists ? [...lists.group, lists.order] : keys
     const expectedGroups = new Map<string, { seen: number; rows: Row[] }>()
     for (const row of expected) {
@@ -168,13 +248,14 @@ async function compareProjection(store: Store, projection: Row[], tools: Tools):
       expectedGroups.set(id, grouped)
     }
     const fingerprints: [string, number, string][] = []
-    for await (const saved of ordered(store, table, order)) {
+    for await (const { record: saved, archived } of tableRows(store, table, order, archive)) {
       if (table === "core_meta" && moveKeys.has(saved.k)) continue
       const id = key(saved), matched = expectedGroups.get(id), index = matched?.seen ?? 0
       const row = matched?.rows[index]
       if (!matched || !row) throw refuse("has an unmapped record in " + table)
       if (Object.keys(saved).some(name => !Object.hasOwn(row.row, name) && name !== "revision" &&
-          !directColumns[table]?.includes(name))) throw refuse("has an unmapped column in " + table)
+          !directColumns[table]?.includes(name) && !(archived && name === "archived_at")))
+        throw refuse("has an unmapped column in " + (archived ? "core_job_archive" : table))
       matched.seen++
       const values: (string | null)[] = []
       for (const name of Object.keys(row.row).sort()) {
@@ -199,11 +280,12 @@ async function compareProjection(store: Store, projection: Row[], tools: Tools):
 export async function readFrozenLegacySnapshot(store: Store, freeze: ReverseFreeze, tools: Tools) {
   try {
     const before = await checkFrozen(store, freeze)
-    await inspectSchema(store)
+    const archive = await inspectSchema(store)
     const source: Legacy = { tenant: tools.tenant, object_id: freeze.object_id, ...await credentialsAndFleet(store, tools) }
+    if (archive) await mergeArchives(store, source.doc)
     Object.assign(source, await legacyExtras(store, source, freeze.frozen_at))
     const { rows } = await legacyRows(source, value => tools.seal(value))
-    const checks = await compareProjection(store, rows, tools)
+    const checks = await compareProjection(store, rows, tools, archive)
     if (await checkFrozen(store, freeze) !== before) throw refuse("changed freeze generation during the read")
     return { source, checks }
   } catch (error) {

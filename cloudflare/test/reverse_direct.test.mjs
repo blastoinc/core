@@ -6,10 +6,15 @@ import { source, TABLES } from "./fixtures/legacy_source.mjs"
 for (const [backend, skip] of backends) test("verified frozen reverse projection round-trips legacy state on " + backend, { skip }, async t => {
   const { ok, call } = await start(t, backend)
   const run = (text, params = []) => ok("run", [text, params])
-  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_job_archive", "foreman_checkpoints"])
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_job_archive"])
     await run("DELETE FROM " + table)
+  await run("DROP TABLE IF EXISTS foreman_checkpoints")
   const saved = source(), payload = "x".repeat(550_000)
   saved.doc.queues.default.t1.prompt = payload
+  const history = Object.fromEntries(Array.from({ length: 42 }, (_, i) => [`archive-${i}`, { status: "stopped" }]))
+  history["archive-large"] = { status: "completed", prompt: payload, depends_on: ["t1"], events: [{ type: "tool", text: payload }] }
+  const { t1, t2 } = saved.doc.queues.default
+  saved.doc.queues.default = { t1, ...history, t2 }
   saved.pending.push(...Array.from({ length: 41 }, (_, i) => ({ id: `extra-${i}`, worker: "w-a", kind: "task", data: "{}" })))
   saved.live = { at: 1_700_000_000_000, synced: { "w-a": { last_heartbeat: 1_700_000_000 } }, partials: { n1: { l1: "working" } } }
   await ok("legacyWrite", { source: saved })
@@ -35,7 +40,7 @@ for (const [backend, skip] of backends) test("verified frozen reverse projection
   assert.equal(result.target, saved.object_id)
   assert.equal(result.promptSize, payload.length)
   assert.equal(result.eventCount, 2)
-  assert.deepEqual(result.taskOrder, ["t1", "t2", "t9"])
+  assert.deepEqual(result.taskOrder, ["t1", ...Object.keys(history), "t2", "t9"])
   assert.deepEqual(result.commands, saved.pending.map(row => row.id))
   assert.deepEqual(result.workerIds, saved.workers.map(row => row.id).sort())
   assert.deepEqual(result.eventIds, saved.events.map(row => row.id))
@@ -45,8 +50,8 @@ for (const [backend, skip] of backends) test("verified frozen reverse projection
   assert.deepEqual(result.credentialKeys, Object.keys(saved.credentials).filter(key => saved.credentials[key] !== null).sort())
   const counts = Object.fromEntries(result.checks.map(check => [check.table, check.count]))
   assert.equal(counts.core_worker_commands, 43)
-  assert.equal(counts.core_jobs, 4)
-  assert.ok(counts.core_object_chunks >= 4)
+  assert.equal(counts.core_jobs, 4 + Object.keys(history).length)
+  assert.ok(counts.core_object_chunks >= 8)
   assert.ok(result.checks.every(check => /^[a-f0-9]{64}$/.test(check.sha256)))
   assert.deepEqual((await ok("reverseSnapshot", { freeze })).checks, result.checks)
 
@@ -57,14 +62,26 @@ for (const [backend, skip] of backends) test("verified frozen reverse projection
   await run("ALTER TABLE core_owner ADD COLUMN unmapped_field TEXT")
   try { await refusal({ freeze }, "has an unmapped column in core_owner") }
   finally { await run("ALTER TABLE core_owner DROP COLUMN unmapped_field") }
-  await run("INSERT INTO core_job_archive (project_id,task_id,tenant_id,owner_user_id,status,created_at,updated_at,data,archived_at) " +
-    "VALUES (?,?,?,?,?,?,?,?,?)", ["default", "archive-only", saved.tenant, "owner", "completed", 1, 2, "{}", 3])
-  await refusal({ freeze }, "has records in core_job_archive")
-  await run("DELETE FROM core_job_archive WHERE project_id='default' AND task_id='archive-only'")
+  const columns = "project_id,task_id,tenant_id,owner_user_id,status,node_id,lease_id,lease_expires_at,created_at,updated_at,finished_at,revision,data"
+  const histories = "project_id='default' AND task_id LIKE 'archive-%'"
+  await run(`INSERT INTO core_job_archive (${columns},archived_at) SELECT ${columns}, ? FROM core_jobs WHERE ${histories}`, [freeze.frozen_at])
+  await refusal({ freeze }, "has a job key in both active and archive storage")
+  await run("DELETE FROM core_jobs WHERE " + histories)
+  const restored = await ok("reverseSnapshot", { freeze })
+  assert.deepEqual(restored.checks, result.checks)
+  assert.deepEqual(restored.taskOrder, result.taskOrder)
+  assert.deepEqual(restored.archive, { promptSize: payload.length, eventSize: payload.length, dependsOn: ["t1"] })
+  await run("UPDATE core_job_archive SET status='running' WHERE project_id='default' AND task_id='archive-large'")
+  await refusal({ freeze }, "has a nonterminal archive job")
+  await run("UPDATE core_job_archive SET status='completed' WHERE project_id='default' AND task_id='archive-large'")
+  await run("DELETE FROM core_job_dependencies WHERE project_id='default' AND task_id='archive-large'")
+  await refusal({ freeze }, "has a different count for core_job_dependencies")
+  await run("INSERT INTO core_job_dependencies (project_id,task_id,depends_on) VALUES ('default','archive-large','t1')")
   await run("INSERT INTO core_checkpoints (id,owner_user_id,scope_id,created_at,data) VALUES (?,?,?,?,?)",
     ["history-only", "", "legacy", 1, "{}"])
   await refusal({ freeze }, "has an unmapped record in core_checkpoints")
   await run("DELETE FROM core_checkpoints WHERE id='history-only'")
+  await run("CREATE TABLE foreman_checkpoints (id VARCHAR(128) PRIMARY KEY, data TEXT NOT NULL)")
   await run("INSERT INTO foreman_checkpoints (id,data) VALUES (?,?)", ["checkpoint-history", "{}"])
   await refusal({ freeze }, "has legacy checkpoint history without a restore mapping")
   await run("DELETE FROM foreman_checkpoints WHERE id='checkpoint-history'")
