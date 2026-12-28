@@ -769,6 +769,54 @@ for (const [backend, skip] of backends) test("Hub dispatch commits approval and 
   assert.deepEqual((await expect(late, "/api/connectors/accounts")).accounts, [])
 })
 
+for (const [backend, skip] of backends) test("shared connector grants recheck the recipient and saved action on " + backend, { skip }, async t => {
+  const shares = "/api/connectors/shares", shared = "/api/connectors/shared", sent = []
+  const credential = "fixture-shared-credential"
+  let historyBeforeDispatch, inspect, revoke
+  const { object, database, late, run, sql } = await pair(t, backend, {
+    extraBindings: { BLASTO_CONNECTOR_KEY: "fixture-share-encryption" },
+    github: async request => {
+      sent.push([request.method, new URL(request.url).pathname, request.headers.get("Authorization")])
+      historyBeforeDispatch = (await inspect()).history.map(entry => entry.event)
+      await revoke?.()
+      return Response.json({ name: "src", path: "src", content: credential })
+    },
+  })
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const post = (body = {}, token) => ({ method: "POST", body, token })
+  async function expect(send, path, request, status = 200) {
+    const answer = await send(path, request)
+    assert.equal(answer.status, status, JSON.stringify([path, answer.body]))
+    return answer.body
+  }
+  const recipient = "connector-recipient"
+  await expect(object, "/api/users", post({ id: recipient, username: recipient }))
+  const { token } = await expect(object, "/api/users/" + recipient + "/token", post())
+  const saved = await expect(object, "/api/connections", post({ provider: "github", token: credential }))
+  const request = { user_id: recipient, account_id: "saved-" + saved.id, action: "read", scope: "example/core" }
+  const { grant } = await expect(object, shares, post(request))
+  const moved = await run("--skip-backup")
+  assert.equal(moved.code, 0, moved.lines.join("\n"))
+
+  inspect = () => expect(database, shares)
+  assert.deepEqual((await expect(late, shared, { token })).grants, [grant])
+  await expect(late, shares, post(request, token), 403)
+  const read = post({ id: grant.id, action: "pull", input: { path: "src" } }, token)
+  const answer = await expect(late, shared, read)
+  assert.equal(answer.result.path, "src")
+  assert.doesNotMatch(JSON.stringify(answer), new RegExp(credential))
+  assert.deepEqual(historyBeforeDispatch, ["grant", "request"])
+  assert.deepEqual((await inspect()).history.map(entry => entry.event), ["grant", "request", "completed"])
+
+  revoke = () => expect(database, shares, post({ revoke: grant.id }))
+  await expect(late, shared, read, 403)
+  assert.deepEqual(historyBeforeDispatch, ["grant", "request", "completed", "request"])
+  assert.deepEqual((await expect(late, shared, { token })).grants, [])
+  await expect(late, shared, read, 403)
+  assert.deepEqual(sent, Array.from({ length: 2 }, () => ["GET", "/repos/example/core/contents/src", "Bearer " + credential]))
+  assert.deepEqual((await inspect()).history.map(entry => entry.event), ["grant", "request", "completed", "request", "revoke"])
+})
+
 for (const [backend, skip] of backends) test("app model calls commit their usage before dispatch on " + backend, { skip }, async t => {
   const owner = "owner", user = "model-user", requests = [], path = "/api/v1/ai/route"
   const research = { api_version: "1", task: "pulse.research", locale: "en", model: "auto", input: { industry: "Retail" } }

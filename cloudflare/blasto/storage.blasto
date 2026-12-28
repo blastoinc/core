@@ -245,6 +245,10 @@ export function storeRoute(value: string): string {
     if (group === "connectors" && name === "oauth" && parts.length === 6 && alnum(parts[4] ?? "", "_-") &&
         ["GET", "POST"].includes(method) && ["start", "callback"].includes(parts[5] ?? "")) { return "hub-oauth"; }
     if (group === "connectors") {
+        if (parts.length === 4 && name === "shared" && method === "POST") { return "hub-provider"; }
+        if (parts.length === 4 && (name === "shared" && method === "GET" || name === "shares" && ["GET", "POST"].includes(method))) {
+            return "connector-local";
+        }
         const action = parts[5] ?? "";
         const target = parts[4] ?? "";
         if (method === "POST" && parts.length === 6 && alnum(target, "_-")) {

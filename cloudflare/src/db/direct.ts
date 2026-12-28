@@ -215,7 +215,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       const connectionOAuth = oauth(() => deferred?.connection, receipt => { deferred!.connection = receipt })
       const hubOAuth = kind === "hub-oauth" ? oauth(() => deferred?.hubOAuth, receipt => { deferred!.hubOAuth = receipt }) : undefined
       const hubProvider: HubProviderEffects | undefined = kind === "hub-provider" ? {
-        async run(target, evidence, work) {
+        async run(target, evidence, work, check) {
           const { user, kind, id, version } = target, receipt = deferred!.hubProvider
           // A refresh during this request changed the expected credential generation. Other edits are conflicts.
           const original = receipt?.user === user && receipt.kind === kind && receipt.id === id && receipt.current === version ? receipt.version : version
@@ -223,8 +223,13 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
           return runProvider("hub-provider", fingerprint, () => {
             const admitted = { ...target, current: version as string | undefined }
             deferred!.hubProvider = admitted
-            return withHubProvider(env, target, work, updated => { admitted.current = updated })
+            return withHubProvider(env, target, work, updated => { admitted.current = updated }, check)
           })
+        },
+        async admit(record) {
+          if (deferred!.admitted) return
+          await record()
+          admission = true
         },
         removed(user, id) {
           const receipt = deferred!.hubProvider

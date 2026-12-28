@@ -104,6 +104,8 @@ Connector Hub OAuth keeps its own in-flight consent in the encrypted connector r
 
 Hub provider reads and actions use their saved account and Trust approval when the database serves Core. The approval commits before the call. A per-account lease serializes refresh and revoke with provider operations and the GitHub renewal outbox.
 
+Shared connector actions commit the request to the connector owner's history, then recheck the live recipient, grant and saved account before the provider call. If the grant is revoked during the call, Core refuses the result.
+
 Blasto Pulse and Blasto Command Center can use `POST /api/v1/ai/route` in database mode. Each provider attempt has its own committed Trust usage reservation. Core saves observed usage after the call and rechecks the caller before returning the result.
 
 Worker model requests through `POST /api/nodes/ai-chat` and `POST /api/nodes/workers-ai` also reserve usage in the database before contacting a provider. The reservation checks the current worker token, node and any active job lease. If that lease ends during the call, the completed usage belongs to the job owner and the reply is refused.

@@ -909,6 +909,9 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s34:/api/connec
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s37:/api/connectors/oauth/github/callback\",\"/waits\":\"f\"}") === "hub-oauth");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s36:/api/connectors/oauth/github/refresh\",\"/waits\":\"f\"}") === "hub-provider");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s35:/api/connectors/oauth/github/revoke\",\"/waits\":\"f\"}") === "hub-provider");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/connectors/shared\",\"/waits\":\"f\"}") === "hub-provider");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s22:/api/connectors/shared\",\"/waits\":\"f\"}") === "connector-local");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/connectors/shares\",\"/waits\":\"f\"}") === "connector-local");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s37:/api/connectors/accounts/example/test\",\"/waits\":\"f\"}") === "hub-provider");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s25:/api/connectors/mail/send\",\"/waits\":\"f\"}") === "hub-provider");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s29:/api/connectors/mail/messages\",\"/waits\":\"f\"}") === "hub-provider");

@@ -1,6 +1,6 @@
 import { hash } from "../auth"
 import { ask, decide } from "../blasto-policy"
-import { Hub, type HubProviderTarget, type HubProviderWrites } from "../connectors"
+import { Hub, type HubProviderCheck, type HubProviderTarget, type HubProviderWrites } from "../connectors"
 import type { Env } from "../index"
 import { githubRepoOwnerInvalidation } from "./github_cache"
 import { RequestEffectChanged } from "./request_effects"
@@ -9,7 +9,7 @@ import { Conflict, insertIfAbsent, openStore, StorageUnavailable } from "./store
 
 /** Serialize provider work for one saved account, including a single-use refresh token. */
 export async function withHubProvider<T>(env: Env, target: HubProviderTarget, work: (writes: HubProviderWrites) => Promise<T>,
-    remember: (version: string | undefined) => void): Promise<T> {
+    remember: (version: string | undefined) => void, check?: HubProviderCheck): Promise<T> {
   const kind = "hub-provider", id = await hash(JSON.stringify([target.user, target.kind, target.id]))
   const owner = JSON.stringify(crypto.randomUUID())
   const ttl = Number(ask("outboxLease", "oauth")) * 1000
@@ -40,7 +40,7 @@ export async function withHubProvider<T>(env: Env, target: HubProviderTarget, wo
       pulse = pulse.then(extend).catch(() => { lost = true })
     }, ttl / 3)
     try {
-      const current = await withFleet(env, [], fleet => new Hub(fleet, env, target.user).providerVersion(target), "hub:provider-read")
+      const current = await withFleet(env, [], fleet => new Hub(fleet, env, target.user).providerVersion(target, check), "hub:provider-read")
       if (current !== target.version) throw new RequestEffectChanged()
       pulse = pulse.then(extend).catch(() => { lost = true })
       await pulse

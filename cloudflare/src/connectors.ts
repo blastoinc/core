@@ -39,7 +39,7 @@ export interface HubOAuthPending {
 
 export interface HubProviderTarget {
   user: string
-  kind: "accounts" | "custom"
+  kind: "accounts" | "custom" | "saved"
   id: string
   version: string
 }
@@ -49,11 +49,17 @@ export interface HubProviderWrites {
   remove(): Promise<void>
 }
 
+export type HubProviderCheck = (hub: Hub, account: Account) => boolean
+type HubProviderScope = { kind: HubProviderTarget["kind"], valid: HubProviderCheck }
+
 export interface HubProviderEffects {
-  run<T>(target: HubProviderTarget, evidence: string, work: (writes: HubProviderWrites) => Promise<T>): Promise<T>
+  run<T>(target: HubProviderTarget, evidence: string, work: (writes: HubProviderWrites) => Promise<T>, check?: HubProviderCheck): Promise<T>
+  admit(record: () => Promise<void>): Promise<void>
   removed(user: string, id: string): boolean
   changed(user: string): void
 }
+
+const sharePermits = (op: string, facts: Data) => decide("sharePolicy", { op, ...facts }) === "ok"
 
 export const meta = {
   api_version: "2026-12-22",
@@ -686,13 +692,14 @@ export class Hub {
   }
 
   /** Recheck the actual saved account after obtaining its database lease. */
-  async providerVersion({ kind, id }: Pick<HubProviderTarget, "kind" | "id">) {
+  async providerVersion({ kind, id }: Pick<HubProviderTarget, "kind" | "id">, valid?: HubProviderCheck) {
     await this.load()
-    const account = this.db[kind][id]
-    return account ? hash(JSON.stringify(account)) : undefined
+    const account = kind === "saved" ? this.savedShareAccounts().get(id) : this.db[kind][id]
+    return account && (!valid || valid(this, account)) ? hash(JSON.stringify(account)) : undefined
   }
 
   async keepProviderAccount(target: HubProviderTarget, credentials?: Data) {
+    if (target.kind === "saved") throw new RequestEffectChanged()
     if (await this.providerVersion(target) !== target.version) throw new RequestEffectChanged()
     const records = this.db[target.kind]
     if (credentials) records[target.id].credentials = credentials
@@ -701,29 +708,22 @@ export class Hub {
     return credentials ? hash(JSON.stringify(records[target.id])) : undefined
   }
 
-  private async providerTarget(a: Account): Promise<HubProviderTarget> {
-    return { user: this.current, kind: a.type ? "custom" : "accounts", id: a.id,
+  private async providerTarget(a: Account, kind: HubProviderTarget["kind"] = a.type ? "custom" : "accounts"): Promise<HubProviderTarget> {
+    return { user: this.current, kind, id: a.id,
       version: await hash(JSON.stringify(a)) }
   }
 
-  private async dispatchProvider<T>(a: Account, evidence: unknown, work: (writes: HubProviderWrites) => Promise<T>) {
-    return this.providerEffects!.run(await this.providerTarget(a), await hash(JSON.stringify(evidence)), work)
+  private async dispatchProvider<T>(a: Account, evidence: unknown, work: (writes: HubProviderWrites) => Promise<T>,
+      scope?: HubProviderScope) {
+    return this.providerEffects!.run(await this.providerTarget(a, scope?.kind), await hash(JSON.stringify(evidence)), work, scope?.valid)
   }
-  private async sharing(url: URL, method: Method, d: Data, lang: Language, manage: boolean, delegated: boolean, scoped: boolean) {
-    const actor = this.current, owner = manage ? actor : d.owner ?? "owner"
-    const users = usersOf(this.fleet)
-    const denied = () => json({ error: t("share_denied", lang) }, 403)
-    const permit = (op: string, facts: Data) => decide("sharePolicy", { op, ...facts }) === "ok"
-    if (typeof owner !== "string" || !permit("open", { manage, delegated, scoped, method,
-      active: users[actor]?.active, ownerActive: users[owner]?.active, role: users[owner]?.core_role })) return denied()
-    const hub = new Hub(this.fleet, this.env, owner)
-    await hub.load()
+
+  private savedShareAccounts() {
     const rows = new Map<string, Account>()
-    for (const a of [...Object.values<Account>(hub.db.accounts), ...Object.values<Account>(hub.db.custom)]) rows.set(a.id, a)
-    for (const a of this.fleet.connections("", owner).accounts) {
+    for (const a of this.fleet.connections("", this.current).accounts) {
       const fields = Object.values(a.env)
       const mapping = (shareFields as Record<string, Record<string, string>>)[a.provider]
-      if (!permit("saved", { global: a.projects.includes("*"), single: fields.length === 1,
+      if (!sharePermits("saved", { global: a.projects.includes("*"), single: fields.length === 1,
         mapped: !!mapping, provider: a.provider })) continue
       const id = "saved-" + a.id
       const credentials = mapping ? Object.fromEntries(Object.entries(mapping)
@@ -732,25 +732,40 @@ export class Hub {
       const account = { id, provider: a.provider, account_label: a.account_label, updated_at: a.updated_at,
         credentials, email: a.env.EMAIL ?? "", auth_mode: "api_key" }
       try {
-        hub.details(account, { credentials })
+        this.details(account, { credentials })
         rows.set(id, account)
       } catch (error) {
         if (!(error instanceof ConnectorError)) throw error
       }
     }
+    return rows
+  }
+
+  private async sharing(url: URL, method: Method, d: Data, lang: Language, manage: boolean, delegated: boolean, scoped: boolean) {
+    const actor = this.current, owner = manage ? actor : d.owner ?? "owner"
+    const users = usersOf(this.fleet)
+    const denied = () => json({ error: t("share_denied", lang) }, 403)
+    const open = (people: ReturnType<typeof usersOf>) => typeof owner === "string" && sharePermits("open", { manage, delegated,
+      scoped, method, active: people[actor]?.active, ownerActive: people[owner]?.active, role: people[owner]?.core_role })
+    if (!open(users)) return denied()
+    const hub = new Hub(this.fleet, this.env, owner, undefined, this.providerEffects)
+    await hub.load()
+    const saved = hub.savedShareAccounts(), rows = new Map<string, Account>()
+    for (const a of [...Object.values<Account>(hub.db.accounts), ...Object.values<Account>(hub.db.custom)]) rows.set(a.id, a)
+    for (const [id, account] of saved) rows.set(id, account)
     const grants: Data = hub.db.shares ??= {}, history: Data[] = hub.db.share_history ??= []
     const audit = async (event: string, g: Data) => {
       history.push({ time: new Date().toISOString(), actor, event, ...g })
       hub.db.share_history = history.slice(-200)
       await hub.save()
     }
-    const live = (g: Data) => {
-      const a = rows.get(g.account_id), u = users[g.user_id]
-      return permit("live", { same: g.user_id === actor, active: u?.active, joined: u?.created_at === g.joined,
+    const live = (g: Data, people: ReturnType<typeof usersOf>, a?: Account) => {
+      const u = people[g.user_id]
+      return sharePermits("live", { same: g.user_id === actor, active: u?.active, joined: u?.created_at === g.joined,
         version: a?.updated_at === g.version, provider: a?.provider === g.provider })
     }
     if (method === "GET") {
-      const list = Object.values<Data>(grants).filter(g => manage || live(g))
+      const list = Object.values<Data>(grants).filter(g => manage || live(g, users, rows.get(g.account_id)))
       return json({ grants: list, ...(manage && { history, accounts: [...rows.values()]
         .filter(a => Object.hasOwn(shareActions, a.provider)).map(a => ({ id: a.id, label: a.account_label,
           provider: a.provider, actions: Object.keys((shareActions as Data)[a.provider]) })) }) })
@@ -764,7 +779,7 @@ export class Hub {
         return json({ ok: true })
       }
       const a = rows.get(d.account_id), user = users[d.user_id], scope = d.scope ?? ""
-      if (!a || typeof d.action !== "string" || !permit("grant", { scope, provider: a.provider,
+      if (!a || typeof d.action !== "string" || !sharePermits("grant", { scope, provider: a.provider,
         active: user?.active, self: user?.id === actor, space: Object.keys(grants).length < 256,
         supported: Object.hasOwn((shareActions as Data)[a.provider] ?? {}, d.action) })) return denied()
       const id = crypto.randomUUID()
@@ -773,14 +788,15 @@ export class Hub {
       await audit("grant", grant)
       return json({ grant })
     }
-    if (!Object.hasOwn(grants, d.id) || !live(grants[d.id])) return denied()
+    if (!Object.hasOwn(grants, d.id) || !live(grants[d.id], users, rows.get(grants[d.id].account_id))) return denied()
     const g = grants[d.id], a = rows.get(g.account_id)!, input = d.input ?? {}
     const [verb, route] = (shareActions as Data)[a.provider][g.action]
-    if (!permit("invoke", { route, input: Array.isArray(input) ? null : typeof input === "object" ? {} : null,
+    if (!sharePermits("invoke", { route, input: Array.isArray(input) ? null : typeof input === "object" ? {} : null,
       confirm: input.confirm_send })) return denied()
     const client = a.auth_mode === "oauth" ? oauthClient(this.env, url.origin, a.provider, this.fleet.githubApp())
       : a.auth_mode === "oauth2_pkce" ? hub.customClient(a, url.origin) : undefined
-    await audit("request", g)
+    if (hub.providerEffects) await hub.providerEffects.admit(() => audit("request", g))
+    else await audit("request", g)
     try {
       const result = await hub.attempt(a, client, false, async () => {
         if (route === "github") return sharedGithub(a, g, input)
@@ -791,11 +807,18 @@ export class Hub {
           if (typeof input[k] === "string") args[k] = input[k]
         if (a.auth_mode === "device_bridge") return hub.db.snapshot?.[({ tasks: "reminders", "calendar/events": "events" } as Data)[route] ?? route] ?? []
         return hub.adapter(a, a.type === "mail_dav" ? g.action : route, a.type === "mail_dav" ? "GET" : verb, args)
+      }, [actor, g, input], {
+        kind: saved.has(a.id) ? "saved" : a.type ? "custom" : "accounts",
+        valid: (fresh, account) => {
+          const people = usersOf(fresh.fleet), grant = fresh.db.shares?.[g.id]
+          return open(people) && !!grant && live(grant, people, account) && JSON.stringify(grant) === JSON.stringify(g)
+        },
       })
       await audit("completed", g)
       const safe = clean(result, a.credentials)
       return json(["github", "custom", "actions/invoke"].includes(route) ? { result: safe } : normalize(safe))
     } catch (e) {
+      if (isRequestEffectPause(e) || e instanceof RequestEffectChanged || e instanceof Conflict || e instanceof StorageUnavailable) throw e
       await audit("failed", g)
       if (isBlastoRuntimeError(e)) throw e
       return denied()
@@ -1071,12 +1094,13 @@ export class Hub {
     return ok ? new Note(key) : new ConnectorError(key, e.status)
   }
   /** Send a request with a current sign-in and explain a refusal. */
-  private async attempt<T>(a: Account, client: ReturnType<typeof oauthClient>, test: boolean, work: () => Promise<T>, evidence?: unknown) {
+  private async attempt<T>(a: Account, client: ReturnType<typeof oauthClient>, test: boolean, work: () => Promise<T>,
+      evidence?: unknown, scope?: HubProviderScope) {
     if (!this.providerEffects) return this.tryProvider(a, client, test, work)
     const answer = await this.dispatchProvider(a, [client, evidence], async ({ save }) => {
       const result = await this.tryProvider(a, client, test, work, save)
       return result instanceof Note ? { note: result.key } : { result }
-    })
+    }, scope)
     return answer.note ? new Note(answer.note) : answer.result
   }
   private async tryProvider<T>(a: Account, client: ReturnType<typeof oauthClient>, test: boolean, work: () => Promise<T>,
