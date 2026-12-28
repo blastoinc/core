@@ -540,7 +540,7 @@ for (const [backend, skip] of backends) test("connector settings use the selecte
     assert.equal((await ok(database, "/api/workers-ai/status", { headers: bob })).connected, false)
 
     for (const [path, method] of [[oauth + "start", "POST"], ["/api/connectors/accounts/" + account.id + "/test", "POST"],
-      ["/api/connectors/mail/send", "POST"], ["/api/vcs/prs", "POST"]])
+      ["/api/connectors/mail/send", "POST"], ["/api/github/pulls/merge", "GET"]])
       assert.deepEqual(await database(path, method === "GET" ? {} : writes(method)), { status: 503, retry: "5", body: unavailable })
     assert.deepEqual(upstream, [])
     assert.deepEqual(await sql("SELECT id FROM core_outbox WHERE topic='oauth'"), [])
