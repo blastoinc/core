@@ -1,22 +1,18 @@
 import { equal } from "./auth"
 import { decide } from "./blasto-policy"
 import { MOVED } from "./db/serve"
+import { importCheckpoints } from "./db/checkpoint_import"
 import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown, sha256, type Legacy, type Row, limits } from "./db/legacy"
 import { chunks } from "./fleet_state"
-import { Conflict, openStore, storageFailure, StorageUnavailable, upsert, type Store, type StoreEnv } from "./db/store"
+import { Conflict, openStore, storageFailure, StorageUnavailable, upsert, type Store } from "./db/store"
 import type { Fleet } from "./fleet"
+import type { Env } from "./index"
 
 // The move of Core's data out of the ForemanState Durable Object and into the database chosen with
 // BLASTO_DATABASE. scripts/migrate-to-mysql.mjs drives it through /api/migration/. The cutoverGate
 // rule in blasto/storage.blasto decides what each call may do. All of this is temporary: it is
 // deleted together with the Durable Object.
 
-type Env = StoreEnv & {
-  CORE_MIGRATION_SECRET?: string
-  LICENSE_TENANT_ID?: string
-  STORAGE_BUCKET?: R2Bucket
-  R2_BUCKET?: R2Bucket
-}
 type Saved = { frozen: boolean, frozen_at?: number, unfrozen_at?: number }
 type Hooks = {
   /** Create the Durable Object's tables if this is its first call. */
@@ -177,7 +173,8 @@ export class Cutover {
   private async rows() {
     if (this.mapped) return this.mapped
     const { state, seal } = this.source()
-    const mapped = await legacyRows(state(Object.fromEntries(await this.ctx.storage.list())), seal)
+    const snapshot = await importCheckpoints(this.env, this.ctx.storage, state(Object.fromEntries(await this.ctx.storage.list())))
+    const mapped = await legacyRows(snapshot, seal)
     if (this.state.frozen) this.mapped = mapped
     return mapped
   }
@@ -235,8 +232,9 @@ export class Cutover {
     const bucket = this.env.STORAGE_BUCKET ?? this.env.R2_BUCKET
     if (!bucket) throw new RangeError("no object store is bound for the backup")
     // Write down what heartbeats left in memory before the tables are read.
-    this.source()
+    const { state } = this.source()
     const kv = [...await this.ctx.storage.list()].map(([key, value]) => ({ key, value }))
+    const { checkpointHistory } = await importCheckpoints(this.env, this.ctx.storage, state(Object.fromEntries(kv.map(({ key, value }) => [key, value]))))
     const salt = crypto.getRandomValues(new Uint8Array(16)), encoder = new TextEncoder()
     const key = await crypto.subtle.deriveKey(
       { name: "HKDF", hash: "SHA-256", salt, info: encoder.encode("blasto-core-cutover-backup") },
@@ -257,7 +255,9 @@ export class Cutover {
       files.push({ key: name, lines: lines.length, sha256: await sha256(plain) })
       lines = [], size = 0
     }
-    for (const [table, rows] of [...SOURCES.map(name => [name, this.hooks.table(name)] as const), ["kv", kv] as const]) {
+    const source = [...SOURCES.map(name => [name, this.hooks.table(name)] as const), ["kv", kv] as const,
+      ...(checkpointHistory.length ? [["foreman_checkpoints", checkpointHistory] as const] : [])]
+    for (const [table, rows] of source) {
       const text = rows.map(row => JSON.stringify({ table, row }) + "\n")
       tables[table] = { rows: rows.length, sha256: await sha256(text.join("")) }
       for (const line of text) {

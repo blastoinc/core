@@ -84,7 +84,7 @@
       "module": "cloudflare/blasto/storage.blasto",
       "operations": ["storeBackend", "storeFault", "storeRetry", "storeAdmit",
         "storeParts",
-        "storeHome", "storeUpsert", "storeFits", "storeNames", "storeSound", "cutoverGate", "storeKept", "storeOnce", "storeBatch", "storeValues", "cutoverFrom", "storeWiden", "storeOutside", "storeServes", "storeRoute", "cutoverMark", "outboxTake", "outboxAgain", "outboxWait", "outboxLease"
+        "storeHome", "storeUpsert", "storeFits", "storeNames", "storeSound", "cutoverGate", "storeKept", "storeOnce", "storeBatch", "storeValues", "storeCheckpoint", "cutoverFrom", "storeWiden", "storeOutside", "storeServes", "storeRoute", "cutoverMark", "outboxTake", "outboxAgain", "outboxWait", "outboxLease"
       ]
     },
     "tests": ["cloudflare/test/direct_store.test.mjs", "cloudflare/test/direct_concurrency.test.mjs",
@@ -114,6 +114,7 @@
     },
     "move": {
       "module": "cloudflare/src/db/legacy.ts",
+      "checkpoint_history": "Read foreman_checkpoints from the saved legacy database and any database named by a current pointer. Copy each record, attach the verified content to its current pointer, and preserve any older row without assigning a user. Only existing owned pointers create heads. The encrypted backup includes the legacy checkpoint records.",
       "rule": "storeHome names the home of every field of the fleet document, every credentials key, every storage key and every SQLite table of the Durable Object. A name it does not know stops the move. storeNames judges the names of tombstones, trust and intake records, checkpoints and stored parts, and storeSound refuses the move when a record cannot be read or two records would share one row.",
       "widths": "storeFits holds the width of every column of the MySQL schema. Text longer than its column, such as a task ID over 191 characters, stops the move on both databases before anything is written.",
       "rows": [

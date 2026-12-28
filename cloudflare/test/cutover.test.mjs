@@ -57,6 +57,32 @@ test("the migration routes do not exist without a secret", async t => {
   assert.equal((await short.call("GET", "status", undefined, "short")).status, 404)
 })
 
+for (const [backend, skip] of backends) test("legacy checkpoint contents and history copy to " + backend, { skip }, async t => {
+  const { mf, send, sql, run, call } = await core(t, backend)
+  for (const table of [...TABLES, "core_node_live", "core_job_live"]) await sql("DELETE FROM " + table)
+  const config = await send("/api/storage/config", { method: "PUT", body: { database: "d1", objects: "local" } })
+  assert.equal(config.status, 200, JSON.stringify(config.body))
+  const save = text => send("/api/state/checkpoints", { method: "POST", body: { scope_id: "portable", context_summary: text } })
+  const older = await save("Older checkpoint"), newer = await save("Current checkpoint")
+  assert.deepEqual([older.status, newer.status], [200, 200])
+  const source = await mf.getD1Database("DB")
+  const held = await source.prepare("SELECT data FROM foreman_checkpoints WHERE id=?").bind(newer.body.id).first()
+  await source.prepare("DELETE FROM foreman_checkpoints WHERE id=?").bind(newer.body.id).run()
+  assert.equal((await call("POST", "plan")).status, 409)
+  await source.prepare("INSERT INTO foreman_checkpoints (id,data) VALUES (?,?)").bind(newer.body.id, held.data).run()
+  const moved = await run()
+  assert.equal(moved.code, 0, moved.lines.join("\n"))
+  const rows = await sql("SELECT id,owner_user_id,scope_id,data FROM core_checkpoints ORDER BY owner_user_id")
+  assert.deepEqual(rows.map(row => [row.id, row.owner_user_id, row.scope_id, JSON.parse(row.data).record.payload.context_summary]),
+    [[older.body.id, "", "portable", "Older checkpoint"], [newer.body.id, "owner", "portable", "Current checkpoint"]])
+  assert.deepEqual(await sql("SELECT owner_user_id,scope_id,checkpoint_id FROM core_checkpoint_heads"),
+    [{ owner_user_id: "owner", scope_id: "portable", checkpoint_id: newer.body.id }])
+  const bucket = await mf.getR2Bucket("STORAGE_BUCKET"), names = await bucket.list({ prefix: "cutover/" })
+  const prefix = names.objects.find(object => object.key.endsWith("/manifest.json")).key
+  const manifest = await (await bucket.get(prefix)).json()
+  assert.equal(manifest.tables.foreman_checkpoints.rows, 2)
+})
+
 for (const [backend, skip] of backends) test("freeze, copy, verify and thaw on " + backend, { skip }, async t => {
   const { mf, send, call, run, sql } = await core(t, backend)
   // The move fills an empty database. The MySQL test database is shared, so it is emptied first.
@@ -135,7 +161,9 @@ for (const [backend, skip] of backends) test("freeze, copy, verify and thaw on "
     const manifestKey = objects.map(object => object.key).find(key => key.endsWith("/manifest.json"))
     const manifest = await (await bucket.get(manifestKey)).json()
     assert.deepEqual([manifest.version, manifest.cipher, manifest.kdf], [1, "AES-256-GCM", "HKDF-SHA-256"])
-    assert.deepEqual(Object.keys(manifest.tables), ["fleet", "credentials", "workers", "jobs", "events", "pending", "cutover_live", "kv"])
+    const names = ["fleet", "credentials", "workers", "jobs", "events", "pending", "cutover_live", "kv"]
+    if (manifest.tables.foreman_checkpoints) names.push("foreman_checkpoints")
+    assert.deepEqual(Object.keys(manifest.tables), names)
     const read = async manifest => {
       const key = Buffer.from(hkdfSync("sha256", secret, Buffer.from(manifest.salt, "base64"), manifest.info, 32))
       let lines = []

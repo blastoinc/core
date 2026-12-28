@@ -100,6 +100,8 @@ The Worker now has a cron trigger that runs every minute. While the Durable Obje
 
 **The backup.** The files are under `cutover/<Durable Object ID>/<freeze time>/` in the object store. `manifest.json` lists them, with the rows and SHA-256 of every table. Each export writes its files into a folder of its own and replaces `manifest.json` last, so an export that fails leaves the one before it readable. Files that `manifest.json` no longer lists belong to an earlier export and can be deleted. The table `cutover_live` holds what was only in memory at the freeze: the text agents were writing and the last report of each sync worker. Each file holds lines of JSON and is encrypted with AES-256-GCM. Its first 12 bytes are the nonce. The key is derived from the migration secret with HKDF-SHA-256, the salt in the manifest and the label `blasto-core-cutover-backup`. Keep the secret for as long as you keep the backup.
 
+The forward copy includes `foreman_checkpoints` from the previous database. Current checkpoints keep their owner and payload when the backend changes. Older records are preserved without assigning an owner when the original table has none. Checkpoint history is included in the encrypted backup manifest.
+
 ## Core to Vibe coding data
 
 Projects and coding are in Blasto Vibe for users. Core still runs the jobs and stays the source for these records. Vibe keeps its own copy.

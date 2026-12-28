@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, taskIdWidth, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
+import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, storeCheckpoint, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, taskIdWidth, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -836,6 +836,10 @@ test(storeValues("d1") === "100");
 test(storeValues("mysql") === "100");
 test(storeValues("postgres") === "0");
 test(storeValues("") === "0");
+test(storeCheckpoint("{\"\":\"o5\",\"/kind\":\"s3:row\",\"/id\":\"s1:c\",\"/recordId\":\"s1:c\",\"/scope\":\"s4:work\",\"/savedAt\":\"i1\"}") === true);
+test(storeCheckpoint("{\"\":\"o5\",\"/kind\":\"s3:row\",\"/id\":\"s1:c\",\"/recordId\":\"s1:x\",\"/scope\":\"s4:work\",\"/savedAt\":\"i1\"}") === false);
+test(storeCheckpoint("{\"\":\"o2\",\"/kind\":\"s7:pointer\",\"/scope\":\"s4:work\"}") === true);
+test(storeCheckpoint("{\"\":\"o3\",\"/kind\":\"s7:pointer\",\"/scope\":\"s4:work\",\"/recordScope\":\"s5:other\"}") === false);
 test(storeWiden("{\"\":\"o2\",\"/known\":\"f\",\"/round\":\"i1\"}") === "again");
 test(storeWiden("{\"\":\"o2\",\"/known\":\"f\",\"/round\":\"i31\"}") === "again");
 test(storeWiden("{\"\":\"o2\",\"/known\":\"f\",\"/round\":\"i32\"}") === "stop");
@@ -2559,6 +2563,7 @@ function main(op: string, value: string): void {
     if (op === "storeOnce") { console.log(storeOnce(value)); }
     if (op === "storeBatch") { console.log(storeBatch(value)); }
     if (op === "storeValues") { console.log(storeValues(value)); }
+    if (op === "storeCheckpoint") { console.log(storeCheckpoint(value)); }
     if (op === "storeWiden") { console.log(storeWiden(value)); }
     if (op === "storeOutside") { console.log(storeOutside(value)); }
     if (op === "storeServes") { console.log(storeServes(value)); }
