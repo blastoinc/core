@@ -16,7 +16,7 @@ const HELP = `Usage: node scripts/migrate-to-mysql.mjs --url <core url> --target
   --dry-run           Show what would move and stop. Core is not frozen and nothing is written.
   --resume            Continue a move that stopped. Core must still be frozen.
   --verify            Only compare the database with the Durable Object. Core must be frozen.
-  --reverse           Write the database back into the Durable Object. Not available in this release.
+  --reverse           Restore the verified database into the frozen original Durable Object.
   --skip-backup       Do not write the encrypted backup to the object store first.
   --unfreeze          Let Core serve from the Durable Object again, then stop.
   --state <file>      Where progress is kept. Default: core-migration-state.json
@@ -47,11 +47,7 @@ export async function migrate(chosen, call, { log = console.log, wait = sleep, s
     if (!allowed.includes(answer.status)) throw new Error(name + " answered " + answer.status + ": " + JSON.stringify(answer.body))
     return answer.body
   }
-  if (chosen.reverse) {
-    log("--reverse is not available in this release: the Worker still serves from the Durable Object, so there is nothing to write back.")
-    log("To go back before the next release, run with --unfreeze.")
-    return 2
-  }
+  if (chosen.reverse) return reverseMigration(chosen, call, { log, wait })
   if (!DATABASES[chosen.target]) throw new Error("--target must be mysql or d1")
   let status = await step("GET", "status")
   if (status.database !== DATABASES[chosen.target])

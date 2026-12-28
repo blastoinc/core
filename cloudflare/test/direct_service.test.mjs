@@ -6,7 +6,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { Miniflare, Response } from "miniflare"
-import { migrate, options, reverseMigration } from "../../scripts/migrate-to-mysql.mjs"
+import { migrate, options } from "../../scripts/migrate-to-mysql.mjs"
 import { backends, bundle, schema, secret, url } from "./fixtures/direct.mjs"
 import { TABLES } from "./fixtures/legacy_source.mjs"
 import { checkin, licenseEnv, modules } from "./licensed.mjs"
@@ -110,7 +110,7 @@ for (const [backend, skip] of backends) test("reverse copy restores a verified d
   assert.equal((await database("/api/jobs/" + task.id)).body.prompt, task.prompt)
 
   const lines = [], send = (method, name, body) => call(method, name, body, database)
-  const reverse = flags => reverseMigration({ target: backend, ...flags }, send, { log: line => lines.push(line), wait: () => sleep(20) })
+  const reverse = flags => migrate({ target: backend, reverse: true, ...flags }, send, { log: line => lines.push(line), wait: () => sleep(20) })
   assert.equal(await reverse({ "dry-run": true }), 0)
   assert.equal((await database("/api/jobs/" + task.id)).status, 200)
   assert.equal(await reverse({}), 0, lines.join("\n"))

@@ -115,7 +115,7 @@ for (const [backend, skip] of backends) test("freeze, copy, verify and thaw on "
     const lines = []
     await assert.rejects(migrate(options(["--target", other]), call, { log: line => lines.push(line) }), /Nothing was changed/)
     assert.equal((await call("GET", "status")).body.frozen, false)
-    assert.deepEqual(await run("--reverse"), { code: 2, lines: (await run("--reverse")).lines })
+    await assert.rejects(run("--reverse"), /verified original destination is unavailable/)
     assert.throws(() => options(["--secret", "x"]), /Unknown option/)
   })
 
