@@ -137,6 +137,10 @@ jobs:
       - name: Run the direct store contract on D1 and MySQL
         working-directory: cloudflare
         run: node --test test/direct_store.test.mjs test/direct_concurrency.test.mjs test/migrate_direct.test.mjs
+      # This file reads whole tables, so it runs after the others and not beside them.
+      - name: Run request-scoped state on D1 and MySQL
+        working-directory: cloudflare
+        run: node --test test/unit_direct.test.mjs
 
   self-hosting:
     runs-on: ubuntu-latest

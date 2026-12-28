@@ -88,19 +88,36 @@
       ]
     },
     "tests": ["cloudflare/test/direct_store.test.mjs", "cloudflare/test/direct_concurrency.test.mjs",
-      "cloudflare/test/migrate_direct.test.mjs"
+      "cloudflare/test/migrate_direct.test.mjs", "cloudflare/test/unit_direct.test.mjs"
     ],
+    "unit": {
+      "module": "cloudflare/src/db/unit.ts",
+      "status": "Built and tested on both databases. Routes do not use it yet: they still run in the Durable Object.",
+      "rule": "One request loads the sections of state it needs in one read, in the shape the fleet logic has always used, and commits the rows that changed in one atomic write. The section names and the row for every record come from the same mapping as the move, so the two cannot drift apart.",
+      "rows": [
+        "A row is updated or deleted only at the revision it was read at. A new row that another request also created is a duplicate key. Either way the whole commit fails as a conflict and nothing is written.",
+        "A commit that changes nothing writes nothing.",
+        "Job events, the audit trails and recoveries are lists. A commit adds rows at the end and removes rows from the front, and leaves the rest alone.",
+        "A change inside one part of a split value moves the revision of the row that points to it.",
+        "A single-use sign-in code has no revision. Deleting it must remove exactly one row, so it is redeemed once.",
+        "A new job takes the current time and a place behind every job already queued. The times the store keeps for a job and the lease of a schedule are never overwritten by a commit.",
+        "A file server secret that did not change keeps its stored ciphertext.",
+        "A request can name rows in core_locks. Its commit moves each one on, so requests that hold the same name take turns even when they change different rows.",
+        "Using state that was not loaded is refused with the name of its section. It never reads as empty."
+      ],
+      "limits": "A section is a whole table or one key. Loading a single project, job or user comes with the routes that need it. A commit is one atomic write, so on D1 it holds at most 100 statements, and a larger one is refused before anything is sent."
+    },
     "move": {
       "module": "cloudflare/src/db/legacy.ts",
       "rule": "storeHome names the home of every field of the fleet document, every credentials key, every storage key and every SQLite table of the Durable Object. A name it does not know stops the move. storeNames judges the names of tombstones, trust and intake records, checkpoints and stored parts, and storeSound refuses the move when a record cannot be read or two records would share one row.",
       "widths": "storeFits holds the width of every column of the MySQL schema. Text longer than its column, such as a task ID over 191 characters, stops the move on both databases before anything is written.",
       "rows": [
         "Every record keeps its original JSON. Indexed times are in milliseconds, while the record keeps its own units.",
-        "Job events, trust leases and the trust audit trail move to their own tables. A job's dependencies stay in the job and are also indexed.",
+        "Job events, trust leases and the trust audit trail move to their own tables. An empty list stays in its record, so it is still a list when the record is read. Job events are kept in order by a key of 12 digits. A job's dependencies stay in the job and are also indexed.",
         "A credentials key that holds a secret is stored whole beside its SHA-256, because remote desktop state is encrypted with its key name.",
         "File server secrets were plain text in the fleet document and are encrypted on the way.",
         "A value over 500,000 characters is stored as parts in core_object_chunks, with a pointer in its place. A part never ends in the middle of a character.",
-        "A locally stored object keeps the SHA-256 of its bytes.",
+        "A locally stored object keeps its size in bytes and the SHA-256 of its bytes. An uploaded file was stored with one character for each byte. A checkpoint that a record points to was stored as text, and so was anything with a character no byte can hold: those are measured as UTF-8.",
         "A credential that Core cleared to null is left behind and reported."
       ],
       "writing": "Rows are written in a stable order, at most 40 to a write. Each row replaces the one with its key, so a stopped move continues from any earlier row.",

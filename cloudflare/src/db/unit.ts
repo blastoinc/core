@@ -1,0 +1,432 @@
+import { CHUNKS, EVENT_KEY, homeOf, KEYS, legacyRows, sha256, SPLIT, type Row } from "./legacy"
+import { lockGuard, type SqlValue, type Statement, type Store } from "./store"
+
+// One request's view of Core's state. It loads the sections a route needs from the core_ tables,
+// hands them to the fleet logic in the shape that logic has always used, and on commit writes only
+// the rows that changed, each checked against the revision it was read at.
+//
+// A section is one piece of state under the name src/db/legacy.ts gives it: "doc:nodes" for a field
+// of the fleet document, "cred:owner" for a credentials key. legacy.ts turns state into rows and
+// this file turns rows back into state, so the two always agree.
+
+/** A route used a section it did not load. The service loads it and runs the route again. */
+export class NotLoaded extends Error {
+  constructor(readonly section: string) { super("state not loaded: " + section) }
+}
+
+type Found = Record<string, any>
+/** One read. `extra` rows help rebuild the state but belong to another section, so they are never written. */
+type Read = { table: string, columns?: string, where?: string, params?: SqlValue[], order?: string, extra?: boolean }
+type Loaded = { doc: Record<string, any>, credentials: Map<string, unknown> }
+type Shape = { reads: Read[], build(found: Found[][], state: Loaded): void }
+export type Tools = {
+  /** LICENSE_TENANT_ID, or "owner". */
+  tenant: string
+  /** Encrypt and decrypt a file-server secret, the way Fleet does. */
+  seal(value: unknown): Promise<unknown>
+  open(sealed: any): Promise<unknown>
+  /** What fields of the fleet document hold before anything is saved, such as the default configuration. */
+  initial?: Record<string, unknown>
+  /** Names in core_locks. A commit moves each one on, so of two requests that hold the same name only one commits. */
+  locks?: string[]
+}
+
+/** Fields of the fleet document that are stored with another piece of state. */
+const TOGETHER: Record<string, string> = { jobs: "doc:queues", workspaceHomes: "doc:workspaces", tenant_users: "cred:users" }
+/** The section that holds a field of the fleet document. */
+export const docSection = (field: string) => TOGETHER[field] ?? "doc:" + field
+
+/**
+ * Tables that hold a list in its order. `group` names one list and `order` sorts it. Their rows are
+ * matched by content, never by key: a commit drops rows from the front and adds rows at the end.
+ */
+const LISTS: Record<string, { group: string[], order: string }> = {
+  core_audit: { group: ["user_id", "kind"], order: "id" },
+  core_recoveries: { group: [], order: "id" },
+  core_job_events: { group: ["project_id", "task_id"], order: "event_key" },
+}
+/** Columns the store keeps itself. A commit never overwrites them. */
+const KEPT: Record<string, string[]> = {
+  core_jobs: ["created_at", "updated_at", "finished_at"], core_schedules: ["lease_owner", "lease_until"],
+}
+/** Single-use grants have no revision. Redeeming one deletes its row, and only one request may do that. */
+const ONCE = ["core_oidc_grants"]
+/** D1 takes at most 100 bound values in a statement, so a longer insert is sent as several. */
+const VALUES = 100
+
+const parse = (text: unknown) => JSON.parse(String(text))
+const map = (rows: Found[], key: string, column = "data") => Object.fromEntries(rows.map(row => [row[key], parse(row[column])]))
+const some = <T extends object>(value: T) => Object.keys(value).length ? value : undefined
+const keyOf = (table: string, row: Found) => table + "\0" + KEYS[table].map(column => row[column]).join("\0")
+const same = (saved: unknown, value: unknown) => value === null || value === undefined ? saved === null || saved === undefined
+  : saved !== null && saved !== undefined && String(saved) === String(value)
+const where = (table: string, row: Found) =>
+  ({ sql: KEYS[table].map(column => column + "=?").join(" AND "), params: KEYS[table].map(column => row[column] as SqlValue) })
+
+/** How one section is read and how its rows become state again: the reverse of legacyRows. */
+async function shape(name: string): Promise<Shape> {
+  const cut = name.indexOf(":"), kind = name.slice(0, cut), id = name.slice(cut + 1)
+  const all = (table: string, order?: string): Read => ({ table, order })
+  const one = (table: string, where: string, params: SqlValue[], order?: string): Read => ({ table, where, params, order })
+  const field = (key: string) => (value: unknown, state: Loaded) => { state.doc[key] = value }
+  const saved = (value: unknown, state: Loaded) => { state.credentials.set(id, value) }
+  const single = (read: Read, column: string, put: (value: unknown, state: Loaded) => void): Shape =>
+    ({ reads: [read], build: ([rows], state) => { if (rows.length) put(parse(rows[0][column]), state) } })
+  const table = (read: Read, key: string, put: (value: unknown, state: Loaded) => void, always = false): Shape =>
+    ({ reads: [read], build: ([rows], state) => { if (always || rows.length) put(map(rows, key), state) } })
+  const setting = (scope: string, owner: string, k: string, put: (value: unknown, state: Loaded) => void) =>
+    single(one("core_settings", "scope=? AND owner_id=? AND k=?", [scope, owner, k]), "value", put)
+  const settings = (k: string, put: (value: unknown, state: Loaded) => void): Shape => ({
+    reads: [one("core_settings", "scope=? AND k=?", ["user", k])],
+    build: ([rows], state) => { if (rows.length) put(map(rows, "owner_id", "value"), state) },
+  })
+  const unknown = () => new RangeError("no such state: " + name)
+
+  if (kind === "doc") switch (id) {
+    case "nodes": return table(all("core_nodes"), "id", field(id), true)
+    case "tokens": return table(all("core_node_tokens"), "id", field(id), true)
+    case "projects": return table(all("core_projects"), "id", field(id))
+    case "reservations": return table(all("core_reservations"), "id", field(id))
+    case "schedules": return table(all("core_schedules"), "id", field(id))
+    case "free_premium_usage": return table(all("core_usage"), "tenant_id", field(id))
+    case "config": case "worker_updates": return setting("global", "", id, field(id))
+    case "user_configs": return settings("config", field(id))
+    case "config_version": case "paused": case "trust_global": case "trust_stopped_at":
+      return single(one("core_meta", "k=?", [id]), "v", field(id))
+    case "sso": return single(one("core_meta", "k=?", ["legacy:sso"]), "v", field(id))
+    case "recoveries": return { reads: [all("core_recoveries", "id")], build: ([rows], state) => {
+      if (rows.length) state.doc.recoveries = rows.map(row => parse(row.data))
+    } }
+    case "tombstones": return { reads: [all("core_job_tombstones")], build: ([rows], state) => {
+      if (rows.length) state.doc.tombstones = Object.fromEntries(rows.map(row => [row.project_id + "/" + row.task_id, parse(row.data)]))
+    } }
+    case "project_shares": return { reads: [all("core_project_shares")], build: ([rows], state) => {
+      const shares: Record<string, Record<string, unknown>> = {}
+      // A pending invitation is keyed by NUL and the email address.
+      for (const row of rows) (shares[row.project_id] ??= {})[row.subject.startsWith("e:") ? "\0" + row.subject.slice(2) : row.subject.slice(2)] = parse(row.data)
+      if (rows.length) state.doc.project_shares = shares
+    } }
+    // The newest run comes first.
+    case "schedule_runs": return { reads: [all("core_schedule_runs", "schedule_id, created_at DESC, run_key DESC")], build: ([rows], state) => {
+      const runs: Record<string, unknown[]> = {}
+      for (const row of rows) (runs[row.schedule_id] ??= []).push(parse(row.data))
+      if (rows.length) state.doc.schedule_runs = runs
+    } }
+    case "trust": return {
+      reads: [all("core_trust"), all("core_trust_leases"), one("core_audit", "kind=?", ["trust"], "id")],
+      build: ([users, leases, audit], state) => {
+        const trust: Record<string, any> = {}
+        for (const row of users) trust["u:" + row.user_id] = parse(row.data)
+        for (const row of leases) (trust["u:" + row.user_id].leases ??= []).push(parse(row.data))
+        for (const row of audit) (trust["u:" + row.user_id].audit ??= []).push(parse(row.data))
+        if (users.length) state.doc.trust = trust
+      },
+    }
+    case "intake": return { reads: [all("core_intake", "owner_user_id, created_at, id")], build: ([rows], state) => {
+      const intake: Record<string, any> = {}
+      for (const row of rows) {
+        const entry = intake[row.owner_user_id === "owner" ? "intake" : "intake:" + encodeURIComponent(row.owner_user_id)] ??= {}
+        const data = parse(row.data)
+        if (row.kind === "settings") entry.settings = data
+        else if (row.kind === "row") ((entry.store ??= {}).rows ??= []).push(data)
+        else if (row.kind === "store") (entry.store ??= {})[row.id] = data
+        else entry[row.id] = data
+      }
+      if (rows.length) state.doc.intake = intake
+    } }
+    case "queues": return {
+      // Every project has a queue, even an empty one. The dependency rows only index what each job holds.
+      reads: [all("core_jobs", "project_id, created_at, task_id"), all("core_job_events", "project_id, task_id, event_key"),
+        all("core_job_dependencies"), { table: "core_projects", columns: "id", extra: true }],
+      build: ([jobs, events, , projects], state) => {
+        const queues: Record<string, Record<string, any>> = Object.fromEntries(projects.map(row => [row.id, {}]))
+        for (const row of jobs) (queues[row.project_id] ??= {})[row.task_id] = parse(row.data)
+        for (const row of events) (queues[row.project_id][row.task_id].events ??= []).push(parse(row.data))
+        state.doc.queues = queues
+      },
+    }
+    case "workspaces": return { reads: [all("core_workspaces")], build: ([rows], state) => {
+      const spaces: Record<string, unknown> = {}, homes: Record<string, unknown> = {}
+      for (const row of rows) {
+        if (row.data !== "null") spaces[row.id] = parse(row.data)
+        if (row.home_node_id !== null) homes[row.id] = row.home_node_id
+      }
+      state.doc.workspaces = some(spaces)
+      state.doc.workspaceHomes = some(homes)
+    } }
+    // Stored encrypted. Unit.open opens them, since it holds the key.
+    case "file_secrets": return { reads: [one("core_secrets", "kind=?", ["file_secret"])], build: ([rows], state) => {
+      if (rows.length) state.doc.file_secrets = Object.fromEntries(rows.map(row => [row.original_key.slice("file_secret:".length), row.value]))
+    } }
+    default: throw unknown()
+  }
+  if (kind !== "cred") throw unknown()
+  const [home, ...args] = homeOf("cred " + id).split(" ")
+  switch (home) {
+    case "meta": return single(one("core_meta", "k=?", [args[0]]), "v", saved)
+    case "setting": return args[0] === "owner" ? setting("user", "owner", args[1], saved) : setting("global", "", args[1], saved)
+    case "settings": return settings(args[0], saved)
+    case "component": return single(one("core_components", "id=?", [args[0]]), "data", saved)
+    case "vcs": {
+      const rest = id.slice(4), at = rest.lastIndexOf(":")
+      return setting("user", at < 0 ? "owner" : decodeURIComponent(rest.slice(at + 1)), "vcs:" + (at < 0 ? rest : rest.slice(0, at)), saved)
+    }
+    case "owner": return {
+      reads: [one("core_owner", "id=?", [1]), one("core_api_tokens", "user_id=?", ["owner"])],
+      build: ([rows], state) => { if (rows.length) saved(parse(rows[0].data), state) },
+    }
+    // People are stored once, with what the credentials and the fleet document each hold about them.
+    case "users": return { reads: [all("core_users"), one("core_api_tokens", "user_id<>?", ["owner"])], build: ([rows], state) => {
+      const users: Record<string, unknown> = {}, members: Record<string, unknown> = {}
+      for (const row of rows) {
+        const { user, tenant } = parse(row.data)
+        if (user !== undefined) users[row.id] = user
+        if (tenant !== undefined) members[row.id] = tenant
+      }
+      if (some(users)) saved(users, state)
+      state.doc.tenant_users = some(members)
+    } }
+    case "idp_sessions": return table(all("core_sessions"), "sid", saved)
+    case "idp_clients": return table(all("core_oidc_clients"), "client_id", saved)
+    case "idp_refresh": case "idp_codes":
+      return table(one("core_oidc_grants", "kind=?", [home === "idp_codes" ? "code" : "refresh"]), "token_hash", saved)
+    case "flows": return table(one("core_auth_flows", "kind=?", [args[0]]), "id", saved)
+    case "flow": return single(one("core_auth_flows", "kind=? AND id=?", [args[0], ""]), "data", saved)
+    case "sso_links": return table(all("core_sso_links"), "id", saved)
+    case "sso_audit": return { reads: [one("core_audit", "kind=?", ["sso"], "id")], build: ([rows], state) => {
+      if (rows.length) saved(rows.map(row => parse(row.data)), state)
+    } }
+    case "secret": return single(one("core_secrets", "key_hash=?", [await sha256(id)]), "value", saved)
+    case "context": return single(one("core_context", "key_hash=?", [await sha256(id)]), "data", saved)
+    case "checkpoint": {
+      const rest = id.slice(args[0].length), mine = args[0] === "checkpoint:", at = mine ? -1 : rest.indexOf(":")
+      const who = mine ? "owner" : decodeURIComponent(rest.slice(0, Math.max(at, 0))), scope = rest.slice(at + 1)
+      return {
+        reads: [one("core_checkpoint_heads", "owner_user_id=? AND scope_id=?", [who, scope]), one("core_checkpoints",
+          "id IN (SELECT checkpoint_id FROM core_checkpoint_heads WHERE owner_user_id=? AND scope_id=?)", [who, scope])],
+        build: ([, rows], state) => { if (rows.length) saved(parse(rows[0].data), state) },
+      }
+    }
+    default: throw unknown()
+  }
+}
+
+export class Unit {
+  /** The rows of each loaded section as they are stored, by table and key. */
+  private stored = new Map<string, Map<string, Found>>()
+  private current = "{}"
+  private credentials = new Map<string, unknown>()
+  /** Stored file-server secrets by what they hold, so an unchanged one is not encrypted again. */
+  private sealed = new Map<string, unknown>()
+  private locks = new Map<string, number>()
+  private changed = false
+  private done = false
+
+  private constructor(private store: Store, private tools: Tools) {}
+
+  /** Load `sections` in one read. A section with nothing stored reads as empty, not as missing. */
+  static async open(store: Store, sections: Iterable<string>, tools: Tools) {
+    const unit = new Unit(store, tools), names = [...new Set(sections)], shapes = await Promise.all(names.map(shape))
+    const reads = shapes.flatMap(item => item.reads), locks = [...new Set(tools.locks ?? [])]
+    const found = reads.length + locks.length ? await store.atomic([
+      ...reads.map(read => ({
+        sql: "SELECT " + (read.columns ?? "*") + " FROM " + read.table + (read.where ? " WHERE " + read.where : "") +
+          " ORDER BY " + (read.order ?? KEYS[read.table].join(", ")),
+        params: read.params,
+      })),
+      ...locks.map(name => ({ sql: "SELECT revision FROM core_locks WHERE name=?", params: [name] })),
+    ]) : []
+    // A lock nobody has held yet reads as -1 and is created by the commit.
+    locks.forEach((name, index) => unit.locks.set(name, Number(found[reads.length + index].rows[0]?.revision ?? -1)))
+
+    // A value that was split into parts is read whole before anything is rebuilt. The stored row keeps its pointer.
+    const state: Loaded = { doc: {}, credentials: new Map() }, split: { row: Found, column: string, kept?: Map<string, Found> }[] = []
+    let next = 0
+    const rows = shapes.map((item, index) => {
+      const kept = new Map<string, Found>()
+      unit.stored.set(names[index], kept)
+      return item.reads.map(read => found[next++].rows.map(row => {
+        if (!read.extra) kept.set(keyOf(read.table, row), { ...row })
+        for (const column of SPLIT) if (typeof row[column] === "string" && row[column].startsWith(CHUNKS))
+          split.push({ row, column, kept: read.extra ? undefined : kept })
+        return row
+      }))
+    })
+    const parts = split.length ? await store.atomic(split.map(({ row, column }) =>
+      ({ sql: "SELECT * FROM core_object_chunks WHERE object_hash=? ORDER BY part", params: [row[column].split(":")[1]] }))) : []
+    split.forEach(({ row, column, kept }, index) => {
+      const pieces = parts[index].rows
+      if (pieces.length !== Number(row[column].split(":")[2])) throw new Error("a stored value is missing parts")
+      for (const piece of pieces) kept?.set(keyOf("core_object_chunks", piece), piece)
+      row[column] = pieces.map(piece => piece.data).join("")
+    })
+    shapes.forEach((item, index) => item.build(rows[index], state))
+
+    // File-server secrets are stored encrypted and used in the clear.
+    for (const [node, value] of Object.entries<string>(state.doc.file_secrets ?? {})) {
+      const token = await tools.open(parse(value))
+      unit.sealed.set(JSON.stringify(token), parse(value))
+      state.doc.file_secrets[node] = token
+    }
+    for (const [name, value] of Object.entries(tools.initial ?? {}))
+      if (unit.stored.has(docSection(name)) && state.doc[name] === undefined) state.doc[name] = structuredClone(value)
+    unit.current = JSON.stringify(state.doc)
+    unit.credentials = state.credentials
+    return unit
+  }
+
+  has(section: string) { return this.stored.has(section) }
+
+  /** The loaded fields of the fleet document, as JSON. */
+  get doc() { return this.current }
+  set doc(after: string) {
+    if (after !== this.current) this.changed = true
+    this.current = after
+  }
+
+  /** Wrap a parsed fleet document so that a field whose section was not loaded is refused, not read as empty. */
+  guarded<T extends Record<string, any>>(doc: T): T {
+    const check = (name: string | symbol) => {
+      if (typeof name === "string" && !this.stored.has(docSection(name)) && homeOf("doc " + name)) throw new NotLoaded(docSection(name))
+    }
+    return new Proxy(doc, {
+      get: (target, name, receiver) => (check(name), Reflect.get(target, name, receiver)),
+      has: (target, name) => (check(name), Reflect.has(target, name)),
+      set: (target, name, value, receiver) => (check(name), Reflect.set(target, name, value, receiver)),
+      deleteProperty: (target, name) => (check(name), Reflect.deleteProperty(target, name)),
+    })
+  }
+
+  /** A credentials value, or null when nothing is saved under the key. */
+  get(id: string): any {
+    if (!this.stored.has("cred:" + id)) throw new NotLoaded("cred:" + id)
+    const value = this.credentials.get(id)
+    return value === undefined || value === null ? null : structuredClone(value)
+  }
+  put(id: string, value: unknown) {
+    if (!this.stored.has("cred:" + id)) throw new NotLoaded("cred:" + id)
+    this.credentials.set(id, value === undefined ? null : structuredClone(value))
+    this.changed = true
+  }
+  delete(id: string) { this.put(id, null) }
+
+  /**
+   * Write what changed, as one atomic write, and answer how many statements that took. A row that
+   * another request changed since it was read fails the whole write with a Conflict, and so does a
+   * row that both requests created. A unit commits once.
+   */
+  async commit() {
+    if (this.done) throw new Error("this unit has already committed")
+    this.done = true
+    if (!this.changed) return 0
+    const { rows } = await legacyRows({
+      tenant: this.tools.tenant, doc: JSON.parse(this.current),
+      credentials: Object.fromEntries([...this.credentials].filter(([, value]) => value !== null && value !== undefined)),
+    }, async value => this.sealed.get(JSON.stringify(value)) ?? this.tools.seal(value))
+
+    const wanted = new Map<string, Map<string, Row>>([...this.stored.keys()].map(section => [section, new Map()]))
+    for (const item of rows) {
+      if (item.section === "base") continue
+      const mine = wanted.get(item.section)
+      if (!mine) throw new NotLoaded(item.section)
+      // A list row has no lasting key, so it is filed by its place.
+      mine.set(LISTS[item.table] ? item.table + "\0\0" + mine.size : keyOf(item.table, item.row), item)
+    }
+
+    const now = Date.now(), deletes: Statement[] = [], updates: Statement[] = [], inserts: { table: string, row: Found }[] = []
+    let fresh = 0
+    for (const [section, before] of this.stored) {
+      const after = wanted.get(section)!, unchanged = new Set<Row>(), touched = new Set<Row>()
+      for (const [id, item] of after) {
+        const { table, row } = item
+        if (LISTS[table]) continue
+        const saved = before.get(id), columns = Object.keys(row).filter(column => !KEYS[table].includes(column) && !KEPT[table]?.includes(column))
+        if (saved && columns.every(column => same(saved[column], row[column]))) { unchanged.add(item); continue }
+        if (item.parent) touched.add(item.parent)
+        if (!saved) {
+          // The time of a new job, and its place in the queue behind every earlier one.
+          inserts.push({ table, row: table === "core_jobs" ? { ...row, created_at: now + fresh++, updated_at: now, finished_at: null } : row })
+          continue
+        }
+        const key = where(table, row), revised = "revision" in saved
+        const extra = (KEPT[table]?.includes("updated_at") ? ",updated_at=" + now : "") + (revised ? ",revision=revision+1" : "")
+        updates.push({
+          sql: "UPDATE " + table + " SET " + columns.map(column => column + "=?").join(",") + extra + " WHERE " + key.sql + (revised ? " AND revision=?" : ""),
+          params: [...columns.map(column => row[column]), ...key.params, ...(revised ? [Number(saved.revision)] : [])],
+          requireChanges: revised ? 1 : undefined,
+        })
+      }
+      // The parts of a split value have no revision of their own. A change to one moves its row's revision on.
+      for (const parent of touched) {
+        const saved = before.get(keyOf(parent.table, parent.row))
+        if (!saved || !unchanged.has(parent) || !("revision" in saved)) continue
+        const key = where(parent.table, parent.row)
+        updates.push({
+          sql: "UPDATE " + parent.table + " SET revision=revision+1 WHERE " + key.sql + " AND revision=?",
+          params: [...key.params, Number(saved.revision)], requireChanges: 1,
+        })
+      }
+      for (const [id, saved] of before) {
+        const table = id.slice(0, id.indexOf("\0"))
+        if (LISTS[table] || after.has(id)) continue
+        const key = where(table, saved), revised = "revision" in saved
+        deletes.push({
+          sql: "DELETE FROM " + table + " WHERE " + key.sql + (revised ? " AND revision=?" : ""),
+          params: [...key.params, ...(revised ? [Number(saved.revision)] : [])],
+          requireChanges: revised || ONCE.includes(table) ? 1 : undefined,
+        })
+      }
+      this.lists(before, after, deletes, inserts)
+    }
+
+    const statements = [...deletes, ...updates, ...this.inserted(inserts)]
+    if (!statements.length) return 0
+    for (const [name, revision] of this.locks) statements.push(revision < 0
+      ? { sql: "INSERT INTO core_locks (name, revision) VALUES (?, 1)", params: [name] } : lockGuard(name, revision))
+    await this.store.atomic(statements)
+    return statements.length
+  }
+
+  /** Lists keep what they share with what is stored: rows no longer at the front go, and new rows are added at the end. */
+  private lists(before: Map<string, Found>, after: Map<string, Row>, deletes: Statement[], inserts: { table: string, row: Found }[]) {
+    for (const [table, { group, order }] of Object.entries(LISTS)) {
+      const label = (row: Found) => group.map(column => row[column]).join("\0")
+      const old = new Map<string, Found[]>(), next = new Map<string, Found[]>()
+      for (const [id, row] of before) if (id.startsWith(table + "\0")) old.set(label(row), [...old.get(label(row)) ?? [], row])
+      for (const { table: name, row } of after.values()) if (name === table) next.set(label(row), [...next.get(label(row)) ?? [], row])
+      for (const name of new Set([...old.keys(), ...next.keys()])) {
+        const saved = old.get(name) ?? [], rows = next.get(name) ?? []
+        let drop = 0
+        while (drop < saved.length && !(saved.length - drop <= rows.length && saved.slice(drop).every((row, index) => same(row.data, rows[index].data)))) drop++
+        if (drop) deletes.push({
+          sql: "DELETE FROM " + table + " WHERE " + [...group.map(column => column + "=?"), order + "<=?"].join(" AND "),
+          params: [...group.map(column => saved[0][column] as SqlValue), saved[drop - 1][order]],
+        })
+        // A counter column fills itself. An event key carries on after the last one this list has used.
+        let key = saved.length ? Number(saved[saved.length - 1].event_key) + 1 : 0
+        for (const { id: _, ...row } of rows.slice(saved.length - drop))
+          inserts.push({ table, row: order === "event_key" ? { ...row, event_key: String(key++).padStart(EVENT_KEY, "0") } : row })
+      }
+    }
+  }
+
+  /** Rows for one table with the same columns go into one statement, as far as the values fit. */
+  private inserted(rows: { table: string, row: Found }[]) {
+    const statements: Statement[] = [], groups = new Map<string, Found[]>()
+    for (const { table, row } of rows) {
+      const name = table + "\0" + Object.keys(row).join(",")
+      groups.set(name, [...groups.get(name) ?? [], row])
+    }
+    for (const [name, list] of groups) {
+      const [table, columns] = name.split("\0"), width = columns.split(",").length, most = Math.max(1, Math.floor(VALUES / width))
+      for (let from = 0; from < list.length; from += most) {
+        const batch = list.slice(from, from + most)
+        statements.push({
+          sql: "INSERT INTO " + table + " (" + columns + ") VALUES " + batch.map(() => "(" + Array(width).fill("?").join(",") + ")").join(","),
+          params: batch.flatMap(row => Object.values(row) as SqlValue[]),
+        })
+      }
+    }
+    return statements
+  }
+}

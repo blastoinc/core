@@ -62,14 +62,16 @@ export const KEYS: Record<string, string[]> = {
 export const CHUNKS = "chunks:"
 
 /** The columns that hold a record's JSON, which may be split into parts. */
-const SPLIT = ["data", "value", "v"]
+export const SPLIT = ["data", "value", "v"]
+/** Job events are kept in order by a key of this many digits. */
+export const EVENT_KEY = 12
 /** The kinds of record storeSound counts. */
 const UNREAD = ["trust", "job", "part", "sync", "encoded", "duplicate"]
 /** How many names or columns one rule call judges. */
 const MOST = 200
 // A name always has the same home, so each is asked once.
 const homes = new Map<string, string>()
-function homeOf(name: string) {
+export function homeOf(name: string) {
   let home = homes.get(name)
   if (home === undefined) {
     home = ask("storeHome", name)
@@ -94,10 +96,12 @@ const record = (value: unknown): value is Record<string, any> => !!value && type
 const entries = (value: unknown): [string, any][] => record(value) ? Object.entries(value) : []
 const list = (value: unknown): any[] => Array.isArray(value) ? value : []
 const owner = (value: any) => text(value?.owner_user_id) || "owner"
+/** A list that moves to rows of its own leaves the record. An empty one stays, so code that expects a list still finds it. */
+const moved = (items: unknown) => Array.isArray(items) && !items.length ? items : undefined
 
-/** The SHA-256 of text, or with `bytes` of a stored object, whose every character is one byte. */
-export async function sha256(value: string, bytes = false) {
-  return hex(await crypto.subtle.digest("SHA-256", bytes ? Uint8Array.from(value, char => char.charCodeAt(0)) : new TextEncoder().encode(value)))
+/** The SHA-256 of text or of bytes. */
+export async function sha256(value: string | Uint8Array) {
+  return hex(await crypto.subtle.digest("SHA-256", typeof value === "string" ? new TextEncoder().encode(value) : value))
 }
 
 function hex(digest: ArrayBuffer) {
@@ -114,6 +118,8 @@ function hex(digest: ArrayBuffer) {
 export async function legacyRows(source: Legacy, seal: (value: unknown) => Promise<unknown>, tables: string[] = []) {
   const rows: Row[] = [], skipped: string[] = [], doc = source.doc ?? {}, tenant = source.tenant || "owner"
   let section = "base"
+  /** The keys of stored objects that hold a checkpoint, which is text. */
+  const checkpoints = new Set<string>()
   const add = (table: string, row: Record<string, SqlValue>) => { rows.push({ table, row, section }) }
   const route = (kind: string, key: string) => {
     const home = homeOf(kind + " " + key)
@@ -211,8 +217,8 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
         named("trust", "doc", "trust/", entries(value).map(([id]) => id))
         for (const [id, saved] of entries(value)) {
           if (!record(saved)) { unsound("trust", "doc", "trust/" + id); continue }
-          const user_id = id.slice(2), { leases, audit: events, ...rest } = saved
-          add("core_trust", { user_id, data: J(rest) })
+          const user_id = id.slice(2), { leases, audit: events } = saved
+          add("core_trust", { user_id, data: J({ ...saved, leases: moved(leases), audit: moved(events) }) })
           for (const lease of list(leases)) add("core_trust_leases", {
             id: text(lease?.id), user_id, digest: text(lease?.digest), expires_at: ms(lease?.expires_at), revoked: flag(lease?.revoked), data: J(lease),
           })
@@ -240,6 +246,7 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
             add("core_intake", { owner_user_id, kind, id: key, created_at, data: J(data) })
           if (settings !== undefined) keep("settings", "", 0, settings)
           list(seen).forEach((row, index) => keep("row", text(row?.event?.fingerprint) || "legacy:" + index, whole(row?.stats?.first_seen) ?? 0, row))
+          if (moved(seen)) keep("store", "rows", 0, seen)
           // The task, triage and hit times, and anything else the store or the entry holds.
           for (const [kind, data] of Object.entries(counters)) keep("store", kind, 0, data)
           for (const [kind, data] of Object.entries(rest)) keep("entry", kind, 0, data)
@@ -259,7 +266,7 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
   for (const [project_id, jobs] of queues) for (const [task_id, job] of jobs) {
     if (!record(job)) { unsound("job", "doc", "queues/" + project_id + "/" + task_id); continue }
     const events = Array.isArray(job.events) ? job.events : undefined
-    const body = events ? { ...job, events: undefined } : job
+    const body = events ? { ...job, events: moved(events) } : job
     add("core_jobs", {
       project_id, task_id, tenant_id: tenant, owner_user_id: owner(job), status: text(job.status), node_id: opt(job.node_id),
       lease_id: opt(job.lease_id), lease_expires_at: ms(job.lease_expires_at),
@@ -270,7 +277,7 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
     for (const needs of new Set(list(job.depends_on).filter(item => typeof item === "string")))
       add("core_job_dependencies", { project_id, task_id, depends_on: needs })
     events?.forEach((event, index) => add("core_job_events", {
-      project_id, task_id, lease_id: opt(job.lease_id), event_key: String(index).padStart(6, "0"), created_at: 0, data: J(event),
+      project_id, task_id, lease_id: opt(job.lease_id), event_key: String(index).padStart(EVENT_KEY, "0"), created_at: 0, data: J(event),
     }))
   }
 
@@ -375,6 +382,8 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
           id, owner_user_id, scope_id, created_at: ms(value.record?.saved_at) ?? 0, object_key: opt(value.record?.object_key), data: J(value),
         })
         add("core_checkpoint_heads", { owner_user_id, scope_id, checkpoint_id: id })
+        const prefix = text(value.storage?.prefix).replace(/\/$/, "")
+        if (text(value.record?.object_key)) checkpoints.add((prefix && prefix + "/") + value.record.object_key)
         break
       }
       default: throw new LegacyUnknown("cred", key)
@@ -419,8 +428,11 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
   for (const [object_key, parts] of objects) {
     parts.sort((a, b) => a[0] - b[0])
     const body = parts.map(part => part[1]).join(""), object_hash = await sha256("object:" + object_key)
-    // Each character of a stored object is one byte.
-    add("core_objects", { object_key, backend: "local", size_bytes: body.length, sha256: await sha256(body, true), created_at: 0 })
+    // An uploaded file is stored with one character for each byte. A checkpoint is stored as the text it is,
+    // and so is anything with a character no byte can hold.
+    const bytes = checkpoints.has(object_key) || /[^\u0000-\u00ff]/.test(body)
+      ? new TextEncoder().encode(body) : Uint8Array.from(body, char => char.charCodeAt(0))
+    add("core_objects", { object_key, backend: "local", size_bytes: bytes.length, sha256: await sha256(bytes), created_at: 0 })
     parts.forEach(([, data], part) => add("core_object_chunks", { object_hash, part, data }))
   }
 

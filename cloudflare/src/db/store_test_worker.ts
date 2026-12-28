@@ -7,6 +7,7 @@ import {
   insertIfAbsent, lockGuard, openStore, retrying, revise, storageFailure, upsert,
   Conflict, StorageUnavailable, type SqlValue, type Statement, type Store, type StoreEnv,
 } from "./store"
+import { NotLoaded, Unit, type Tools } from "./unit"
 
 type Row = Record<string, SqlValue>
 // A statement as the tests write it: plain SQL, or one of the portable builders.
@@ -26,7 +27,43 @@ const revision = async (store: Store, name: string) =>
 
 const seal = async (value: unknown) => ({ sealed: value, nonce: crypto.randomUUID() })
 
+// The stand-in for decryption, and the other things a unit needs from the service.
+const tools = (extra: Partial<Tools> = {}): Tools => ({ tenant: "acme", seal, open: async sealed => sealed.sealed, ...extra })
+const credentials = (unit: Unit, sections: string[]) =>
+  Object.fromEntries(sections.filter(name => name.startsWith("cred:")).map(name => [name.slice(5), unit.get(name.slice(5))]))
+
 const operations: Record<string, (store: Store, input: any) => Promise<unknown>> = {
+  // One request's state: the loaded fields of the fleet document and the loaded credentials.
+  async unitRead(store, { sections, initial }) {
+    const unit = await Unit.open(store, sections, tools({ initial }))
+    return { doc: JSON.parse(unit.doc), credentials: credentials(unit, sections) }
+  },
+  // Load, change and commit. `set` and `remove` take paths into the fleet document and `put` takes
+  // credentials, where null deletes. `between` is a second request that commits first.
+  async unitWrite(store, { sections, set = [], remove = [], put = {}, locks, between }) {
+    const unit = await Unit.open(store, sections, tools({ locks }))
+    const doc = unit.guarded(JSON.parse(unit.doc))
+    for (const [path, value] of set as [string[], unknown][]) {
+      let at: any = doc
+      for (const key of path.slice(0, -1)) at = at[key] ??= {}
+      at[path[path.length - 1]] = value
+    }
+    for (const path of remove as string[][]) {
+      let at: any = doc
+      for (const key of path.slice(0, -1)) at = at?.[key]
+      if (at) delete at[path[path.length - 1]]
+    }
+    unit.doc = JSON.stringify(doc)
+    for (const [id, value] of Object.entries(put)) unit.put(id, value)
+    if (between) await operations.unitWrite(store, between)
+    return { statements: await unit.commit() }
+  },
+  // What reading a field or a credential answers when only `sections` are loaded.
+  async unitUse(store, { sections, field, credential }) {
+    const unit = await Unit.open(store, sections, tools())
+    return credential ? unit.get(credential) : (unit.guarded(JSON.parse(unit.doc))[field] ?? null)
+  },
+
   dialect: async store => store.dialect,
   // The move of the Durable Object's state. The stand-in seal marks a value the way encryption would.
   legacyRows: async (_, { source, tables }) => legacyRows(source, seal, tables),
@@ -144,6 +181,7 @@ export default {
           { status: response.status, headers: response.headers })
       }
       if (error instanceof RangeError) return Response.json({ error: "range", message: error.message }, { status: 400 })
+      if (error instanceof NotLoaded) return Response.json({ error: "not_loaded", section: error.section }, { status: 400 })
       if (error instanceof LegacyUnknown) return Response.json({ error: error.reason, source: error.source, key: error.key }, { status: 400 })
       throw error
     } finally {
