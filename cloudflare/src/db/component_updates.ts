@@ -1,7 +1,7 @@
 import { Busy, ComponentUpdates, type ComponentStore } from "../component_updates"
 import type { Env } from "../index"
 import { serviceTools } from "./request"
-import { Conflict, openStore } from "./store"
+import { Conflict, openStore, retrying } from "./store"
 import { Unit } from "./unit"
 
 const componentKey = "component-updates"
@@ -20,12 +20,16 @@ export function databaseComponentStore(env: Env, conflict: () => Error = () => n
     async compareAndPut(key, previous, value) {
       const store = await openStore(env)
       try {
-        const unit = await Unit.open(store, ["cred:" + key], serviceTools(env, store))
-        if (unit.get(key)?.revision !== previous) throw conflict()
-        const expires = value.active ? Math.ceil(value.active.expires * 1000) : null
-        unit.put(key, value)
-        unit.beside([{ sql: "UPDATE core_components SET expires_at=? WHERE id=?", params: [expires, key] }])
-        await unit.commit()
+        const saved = await retrying(async () => {
+          const unit = await Unit.open(store, ["cred:" + key], serviceTools(env, store))
+          if (unit.get(key)?.revision !== previous) return false
+          const expires = value.active ? Math.ceil(value.active.expires * 1000) : null
+          unit.put(key, value)
+          unit.beside([{ sql: "UPDATE core_components SET expires_at=? WHERE id=?", params: [expires, key] }])
+          await unit.commit()
+          return true
+        })
+        if (!saved) throw conflict()
       } catch (error) {
         if (error instanceof Conflict) throw conflict()
         throw error

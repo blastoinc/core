@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { Miniflare, Response } from "miniflare"
 import { backends } from "./fixtures/direct.mjs"
 import { TABLES } from "./fixtures/legacy_source.mjs"
-import { directWorker, fixtureSql, origin, pair, unavailable } from "./fixtures/service.mjs"
+import { directWorker, fixtureSql, origin, pair, providerGate, unavailable } from "./fixtures/service.mjs"
 import { checkin, licenseEnv, signed } from "./licensed.mjs"
 
 const machine = "ab".repeat(32)
@@ -162,26 +162,30 @@ for (const [backend, skip] of backends) test("files and telemetry remain private
   assert.equal(denied.headers.get("X-Fixture-Body-Read"), "false")
 })
 
-for (const [backend, skip] of backends) test("Core update commits its deployment record before dispatch on " + backend, { skip }, async t => {
-  let query, launches = 0
+for (const [backend, skip] of backends) test("Core update commits its deployment record before dispatch on " + backend, { skip, timeout: 120_000 }, async t => {
+  const provider = providerGate(t)
+  let launches = 0
   const outbound = async request => {
     if (request.url.endsWith("/releases/latest")) return Response.json({ tag_name: "v999.0.0" })
     if (request.url !== "https://deploy.test/fixture") return
     launches++
-    const [row] = await query("SELECT data FROM core_components WHERE id='update'")
-    assert.equal(JSON.parse(row.data).state, "running")
-    assert.equal(request.method, "POST")
+    await provider.arrive(request.method)
     return Response.json({ ok: true })
   }
-  const { database, run, sql } = await pair(t, backend, { outbound,
+  const { database, run, sql } = await pair(t, backend, { outbound, httpDispatch: true,
     extraBindings: { CORE_RELEASES_TOKEN: "fixture-releases-token", CORE_DEPLOY_HOOK_URL: "https://deploy.test/fixture" } })
-  query = sql
   for (const table of TABLES) await sql("DELETE FROM " + table)
   assert.equal((await run("--skip-backup")).code, 0)
   const start = () => database("/api/update", { method: "POST", body: {} })
-  const responses = await Promise.all([start(), start()])
-  assert.deepEqual(responses.map(result => result.status).sort(), [200, 409],
-    JSON.stringify({ launches, replies: responses.map(({ status, body }) => ({ status, body })) }))
+  await provider.during(async () => {
+    const responses = await Promise.all([start(), start()])
+    assert.deepEqual(responses.map(result => result.status).sort(), [200, 409],
+      JSON.stringify({ launches, replies: responses.map(({ status, body }) => ({ status, body })) }))
+  }, async method => {
+    const [row] = await sql("SELECT data FROM core_components WHERE id='update'")
+    assert.equal(JSON.parse(row.data).state, "running")
+    assert.equal(method, "POST")
+  })
   assert.equal(launches, 1)
   assert.equal((await database("/api/update/status")).body.state, "running")
 })
