@@ -451,8 +451,13 @@ export class CoreService {
         const method = request.method as "GET" | "POST" | "PATCH" | "DELETE"
         if (!command) return await this.host.hub.handle(url, method, body, lang, current, undefined, caller?.user.id !== current)
         const prepared = await prepare(command)
+        const admit = () => { this.host.fleet.trust(current, source, policy => policy.gate(command, prepared)) }
+        const gate = () => {
+          if ("admitProvider" in this.host && this.host.admitProvider) this.host.admitProvider(admit)
+          else admit()
+        }
         const response = await this.host.hub.handle(new URL(path, url.origin), method, command.payload.body, lang, current,
-          () => { this.host.fleet.trust(current, source, policy => policy.gate(command, prepared)) })
+          gate)
         const output = scrub(this.host.fleet.connections("", current).redact(await response.json()))
         this.host.fleet.trust(current, source, policy => policy.audit(command.action, response.ok ? "completed" : "failed",
           command, null, output, tier(command.action, command.risk_tier)))

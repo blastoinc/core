@@ -2,6 +2,7 @@ import { allows, ask, decide, holds, textKinds, urlFacts, verdict } from "./blas
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import { hash } from "./auth"
 import { isRequestEffectPause, RequestEffectChanged } from "./db/request_effects"
+import { Conflict, StorageUnavailable } from "./db/store"
 import { userKey } from "./tenants"
 import { isMessage, t, type MessageKey } from "./i18n"
 import type { Language } from "./languages"
@@ -34,6 +35,24 @@ export interface HubOAuthPending {
   redirect: string
   label?: string
   client_digest?: string
+}
+
+export interface HubProviderTarget {
+  user: string
+  kind: "accounts" | "custom"
+  id: string
+  version: string
+}
+
+export interface HubProviderWrites {
+  save(credentials: Data): Promise<void>
+  remove(): Promise<void>
+}
+
+export interface HubProviderEffects {
+  run<T>(target: HubProviderTarget, evidence: string, work: (writes: HubProviderWrites) => Promise<T>): Promise<T>
+  removed(user: string, id: string): boolean
+  changed(user: string): void
 }
 
 export const meta = {
@@ -583,17 +602,18 @@ export class Hub {
     private env: Env,
     private current = "owner",
     private oauthEffects?: OAuthExchangeEffects<HubOAuthPending>,
+    private providerEffects?: HubProviderEffects,
   ) {}
   handle(url: URL, method: Method, body: Data, lang: Language = "en", current = this.current, gate?: () => void, delegated = false) {
     const task = this.queue.then(() => {
       // Check the live pause, lease and approval after earlier connector requests finish.
       gate?.()
-      return new Hub(this.fleet, this.env, current, this.oauthEffects)
+      return new Hub(this.fleet, this.env, current, this.oauthEffects, this.providerEffects)
         .run(url, method, { ...Object.fromEntries(url.searchParams), ...body }, lang, delegated, !!gate)
         .catch((e) => {
           // A policy runtime failure is a service failure, not a connector failure.
           if (isBlastoRuntimeError(e)) throw e
-          if (isRequestEffectPause(e) || e instanceof RequestEffectChanged) throw e
+          if (isRequestEffectPause(e) || e instanceof RequestEffectChanged || e instanceof Conflict || e instanceof StorageUnavailable) throw e
           return json({ error: e instanceof ConnectorError ? e.text(lang) : t("hub_failure", lang) }, 400)
         })
         .then((response) => {
@@ -634,40 +654,24 @@ export class Hub {
     }
     return rows()
   }
-  /**
-   * The renewal of this user's GitHub sign-ins in two halves, or undefined when none is due. `refresh`
-   * asks GitHub and neither reads nor saves state. `githubRenewed` saves what it answered.
-   */
+  /** Due GitHub grants, with the account version the database must claim before exchange. */
   async githubDue(origin: string) {
     await this.load().catch(e => { if (isBlastoRuntimeError(e)) throw e })
     const client = oauthClient(this.env, origin, "github", this.fleet.githubApp())
     const due = Object.values<Account>(this.db.accounts ?? {})
       .filter(a => a.provider === "github" && grantDue(a.auth_mode, a.credentials, client))
     if (!client || !due.length) return
-    return { refresh: async (failed: (status: number) => void) => {
-      const renewed: { id: string, before: unknown, credentials: Data }[] = []
-      for (const a of due) {
-        const before = a.credentials.refresh_token
+    return Promise.all(due.map(async a => ({
+      target: await this.providerTarget(a),
+      refresh: async (failed: (status: number) => void, save: HubProviderWrites["save"]) => {
         try {
-          if (await this.exchange(a, client, "before", 0, false, failed)) renewed.push({ id: a.id, before, credentials: a.credentials })
+          if (await this.exchange(a, client, "before", 0, false, failed)) await save(a.credentials)
         } catch (e) {
           if (!(e instanceof ConnectorError)) throw e
           // Keep the stored token. The GitHub call reports any failure.
         }
-      }
-      return renewed
-    } }
-  }
-  async githubRenewed(renewed: { id: string, before: unknown, credentials: Data }[]) {
-    await this.load()
-    let changed = false
-    for (const { id, before, credentials } of renewed) {
-      const account = Object.values<Account>(this.db.accounts).find(a => a.id === id)
-      if (decide("connectorRenewed", { saved: !!account, same: account?.credentials.refresh_token === before }) !== "replace") continue
-      account!.credentials = credentials
-      changed = true
-    }
-    if (changed) await this.save()
+      },
+    })))
   }
   private async load() {
     const saved = this.fleet.get(userKey("connectors", this.current))
@@ -679,6 +683,31 @@ export class Hub {
     const sealed = await seal(this.db, this.env.BLASTO_CONNECTOR_KEY)
     this.fleet.initialize()
     this.fleet.put(userKey("connectors", this.current), sealed)
+  }
+
+  /** Recheck the actual saved account after obtaining its database lease. */
+  async providerVersion({ kind, id }: Pick<HubProviderTarget, "kind" | "id">) {
+    await this.load()
+    const account = this.db[kind][id]
+    return account ? hash(JSON.stringify(account)) : undefined
+  }
+
+  async keepProviderAccount(target: HubProviderTarget, credentials?: Data) {
+    if (await this.providerVersion(target) !== target.version) throw new RequestEffectChanged()
+    const records = this.db[target.kind]
+    if (credentials) records[target.id].credentials = credentials
+    else delete records[target.id]
+    await this.save()
+    return credentials ? hash(JSON.stringify(records[target.id])) : undefined
+  }
+
+  private async providerTarget(a: Account): Promise<HubProviderTarget> {
+    return { user: this.current, kind: a.type ? "custom" : "accounts", id: a.id,
+      version: await hash(JSON.stringify(a)) }
+  }
+
+  private async dispatchProvider<T>(a: Account, evidence: unknown, work: (writes: HubProviderWrites) => Promise<T>) {
+    return this.providerEffects!.run(await this.providerTarget(a), await hash(JSON.stringify(evidence)), work)
   }
   private async sharing(url: URL, method: Method, d: Data, lang: Language, manage: boolean, delegated: boolean, scoped: boolean) {
     const actor = this.current, owner = manage ? actor : d.owner ?? "owner"
@@ -887,27 +916,39 @@ export class Hub {
           delete credentials.refresh_token
           delete credentials.expires_at
           await this.save()
-        } else check(action === "refresh" && (await this.renew(customAccount, c, "asked")))
+          this.providerEffects?.changed(this.current)
+        } else {
+          check(action === "refresh")
+          check(await this.explicitRenewal(customAccount, c, d))
+        }
         return json({ connector: metadata(customAccount) })
       }
       const a = accounts[d.account_id]
+      if (!a && action === "revoke" && this.providerEffects?.removed(this.current, d.account_id)) return json({ ok: true })
       check(a?.provider === id && a.auth_mode === "oauth")
       if (action === "revoke") {
-        if (c.oauth.revoke)
-          await http(
-            c.oauth.revoke,
-            "POST",
-            { "Content-Type": "application/x-www-form-urlencoded" },
-            new URLSearchParams({
+        const configured = c
+        const revoke = async () => {
+          if (configured.oauth.revoke) await http(configured.oauth.revoke, "POST",
+            { "Content-Type": "application/x-www-form-urlencoded" }, new URLSearchParams({
               token: a.credentials.access_token,
-              ...(id === "discord" ? { client_id: c.id, client_secret: c.secret } : {}),
-            }).toString(),
-          )
-        delete accounts[a.id]
-        await this.save()
+              ...(id === "discord" ? { client_id: configured.id, client_secret: configured.secret } : {}),
+            }).toString())
+        }
+        if (this.providerEffects) {
+          await this.dispatchProvider(a, ["revoke", c, d], async writes => {
+            await revoke()
+            await writes.remove()
+          })
+        } else {
+          await revoke()
+          delete accounts[a.id]
+          await this.save()
+        }
         return json({ ok: true })
       }
-      check(action === "refresh" && (await this.renew(a, c, "asked")))
+      check(action === "refresh")
+      check(await this.explicitRenewal(a, c, d))
       return json({ account: metadata(a) })
     }
     if (path === "apple/device-bridge") {
@@ -943,7 +984,7 @@ export class Hub {
         const result = await this.attempt(a, clientOf(a), test, () =>
           kind === "custom" && a.type !== "mail_dav"
             ? custom(a, test, d, local)
-            : this.adapter(a, test ? "test" : d.action, "GET", d))
+            : this.adapter(a, test ? "test" : d.action, "GET", d), [m, path, d])
         if (!test) return json({ result })
         a.health = "ok"
         await this.save()
@@ -978,7 +1019,7 @@ export class Hub {
           ),
         ),
       )
-    const result = await this.attempt(a, clientOf(a), false, () => this.adapter(a, route, m, d))
+    const result = await this.attempt(a, clientOf(a), false, () => this.adapter(a, route, m, d), [m, path, d])
     return json(route === "actions/invoke" ? { result } : normalize(result))
   }
   /** The OAuth client that a custom connection describes. */
@@ -991,9 +1032,14 @@ export class Hub {
       oauth: { authorize: authorize_url, token: token_url, pkce: true, scope: a.scopes.join(" "), env_var: "CUSTOM_TOKEN" } }
   }
   /** Renew a sign-in when the policy says so for this stage of a request. Returns whether it changed. */
-  private async renew(a: Account, client: ReturnType<typeof oauthClient>, stage: string, status = 0, retried = false) {
+  private explicitRenewal(a: Account, client: ReturnType<typeof oauthClient>, input: Data) {
+    return this.providerEffects ? this.dispatchProvider(a, ["refresh", client, input], ({ save }) =>
+      this.renew(a, client, "asked", 0, false, save)) : this.renew(a, client, "asked")
+  }
+  private async renew(a: Account, client: ReturnType<typeof oauthClient>, stage: string, status = 0, retried = false,
+      save?: HubProviderWrites["save"]) {
     if (!await this.exchange(a, client, stage, status, retried)) return false
-    await this.save()
+    await (save ? save(a.credentials) : this.save())
     return true
   }
   /** The renewal without saving it. `failed` hears the status of a refusal, 0 when nobody answered. */
@@ -1025,14 +1071,23 @@ export class Hub {
     return ok ? new Note(key) : new ConnectorError(key, e.status)
   }
   /** Send a request with a current sign-in and explain a refusal. */
-  private async attempt<T>(a: Account, client: ReturnType<typeof oauthClient>, test: boolean, work: () => Promise<T>) {
-    await this.renew(a, client, "before")
+  private async attempt<T>(a: Account, client: ReturnType<typeof oauthClient>, test: boolean, work: () => Promise<T>, evidence?: unknown) {
+    if (!this.providerEffects) return this.tryProvider(a, client, test, work)
+    const answer = await this.dispatchProvider(a, [client, evidence], async ({ save }) => {
+      const result = await this.tryProvider(a, client, test, work, save)
+      return result instanceof Note ? { note: result.key } : { result }
+    })
+    return answer.note ? new Note(answer.note) : answer.result
+  }
+  private async tryProvider<T>(a: Account, client: ReturnType<typeof oauthClient>, test: boolean, work: () => Promise<T>,
+      save?: HubProviderWrites["save"]) {
+    await this.renew(a, client, "before", 0, false, save)
     for (let retried = false; ; retried = true)
       try {
         return await work()
       } catch (e) {
         if (!(e instanceof HttpError)) throw e
-        if (await this.renew(a, client, e.step || "service", e.status, retried)) continue
+        if (await this.renew(a, client, e.step || "service", e.status, retried, save)) continue
         const outcome = this.explain(a, e, test)
         if (outcome instanceof ConnectorError) throw outcome
         return outcome

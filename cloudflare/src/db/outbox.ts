@@ -6,6 +6,8 @@ import { Hub } from "../connectors"
 import { deliver, resolve } from "../email"
 import type { Fleet } from "../fleet"
 import type { Env } from "../index"
+import { withHubProvider } from "./hub_provider"
+import { RequestEffectChanged } from "./request_effects"
 import { withFleet } from "./request"
 import { openStore, type Statement, type Store } from "./store"
 
@@ -42,9 +44,14 @@ const work: { [T in Effect["topic"]]: (env: Env, payload: Extract<Effect, { topi
     let again = false
     const failed = (status: number) => { again ||= holds("outboxAgain", String(status)) }
     if (await due.refresh(origin, failed)) await withFleet(env, [], fleet => fleet.oauthRenewed(due, user), "outbox:oauth-save")
-    // Saved before the next provider is asked: a refresh token works once, so an answer must not be lost.
-    const renewed = await github?.refresh(failed) ?? []
-    if (renewed.length) await withFleet(env, [], fleet => new Hub(fleet, env, user).githubRenewed(renewed), "outbox:github-save")
+    for (const { target, refresh } of github ?? []) {
+      try {
+        await withHubProvider(env, target, ({ save }) => refresh(failed, save), () => {})
+      } catch (error) {
+        // Another request saved a new credential before this lease took effect.
+        if (!(error instanceof RequestEffectChanged)) throw error
+      }
+    }
     // What was renewed is saved and not due any more, so another try asks only for the rest.
     return !again
   },

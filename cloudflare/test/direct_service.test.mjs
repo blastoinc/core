@@ -543,8 +543,8 @@ for (const [backend, skip] of backends) test("connector settings use the selecte
     await ok(late, "/api/workers-ai/disconnect", writes("POST", {}, bob))
     assert.equal((await ok(database, "/api/workers-ai/status", { headers: bob })).connected, false)
 
-    for (const [path, method] of [["/api/connectors/accounts/" + account.id + "/test", "POST"],
-      ["/api/connectors/mail/send", "POST"], ["/api/github/pulls/merge", "GET"]])
+    for (const [path, method] of [["/api/connectors/accounts/" + account.id + "/test", "GET"],
+      ["/api/connectors/mail/send", "PUT"], ["/api/github/pulls/merge", "GET"]])
       assert.deepEqual(await database(path, method === "GET" ? {} : writes(method)), { status: 503, retry: "5", body: unavailable })
     assert.deepEqual(upstream, [])
     assert.deepEqual(await sql("SELECT id FROM core_outbox WHERE topic='oauth'"), [])
@@ -688,6 +688,85 @@ for (const [backend, skip] of backends) test("Hub OAuth spends the encrypted pen
     { method: "POST", headers: bearer, redirect: "manual" })
   assert.equal(later.status, 400)
   assert.equal(exchanges.length, 1)
+})
+
+for (const [backend, skip] of backends) test("Hub dispatch commits approval and serializes refresh on " + backend, { skip }, async t => {
+  const base = "/api/connectors/oauth/google/", refreshEntered = Promise.withResolvers(), releaseRefresh = Promise.withResolvers()
+  const upstream = [], refreshes = [], revoked = []
+  let approvalId, usedApproval, replay, replayStatus
+  const { object, database, late, run, sql } = await pair(t, backend, {
+    extraBindings: { BLASTO_CONNECTOR_KEY: "hub-provider-fixture", BLASTO_OAUTH_GOOGLE_CLIENT_ID: "hub-provider-client",
+      BLASTO_OAUTH_GOOGLE_CLIENT_SECRET: "hub-provider-secret" },
+    outbound: async incoming => {
+      const url = new URL(incoming.url)
+      if (url.origin === "https://oauth2.googleapis.com") {
+        const form = new URLSearchParams(await incoming.text())
+        if (url.pathname === "/revoke") {
+          revoked.push(form.get("token"))
+          return Response.json({})
+        }
+        if (form.get("grant_type") === "authorization_code")
+          return Response.json({ access_token: "hub-access-1", refresh_token: "hub-refresh-1", expires_in: 3600 })
+        refreshes.push(form.get("refresh_token"))
+        if (refreshes.length > 1) return Response.json({ error: "invalid_grant" }, { status: 400 })
+        refreshEntered.resolve()
+        await releaseRefresh.promise
+        return Response.json({ access_token: "hub-access-2", refresh_token: "hub-refresh-2", expires_in: 3600 })
+      }
+      if (url.origin !== "https://www.googleapis.com") return
+      upstream.push([url.pathname, incoming.headers.get("Authorization")])
+      if (url.pathname === "/oauth2/v2/userinfo") {
+        const [row] = await sql("SELECT data FROM core_trust WHERE user_id='owner'")
+        usedApproval = JSON.parse(row.data).approvals.find(value => value.id === approvalId)?.status
+        if (upstream.length === 1) replayStatus = (await replay()).status
+        return Response.json({ id: "account", name: "Fixture" })
+      }
+      return Response.json({ messages: [{ id: "letter" }] })
+    },
+  })
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const post = (body = {}) => ({ method: "POST", body })
+  async function expect(send, path, init, status = 200) {
+    const answer = await send(path, init)
+    assert.equal(answer.status, status, JSON.stringify([path, answer.body]))
+    return answer.body
+  }
+  const { state } = await expect(object, base + "start", post({ account_label: "Refresh fixture" }))
+  const { account } = await expect(object, base + "callback", post({ state, code: "hub-provider-code" }))
+  const testPath = "/api/connectors/accounts/" + account.id + "/test"
+  const { approval } = await expect(object, "/api/trust/evaluate", post({ action: "connector.invoke",
+    payload: { method: "POST", path: testPath, body: {} } }))
+  approvalId = approval.id
+  await expect(object, "/api/trust/approvals/" + approvalId + "/approve", post())
+  const moved = await run("--skip-backup")
+  assert.equal(moved.code, 0, moved.lines.join("\n"))
+
+  replay = () => late(testPath, post({ approval_id: approvalId }))
+  const checked = await expect(database, testPath, post({ approval_id: approvalId }))
+  assert.equal(checked.health, "ok")
+  assert.equal(usedApproval, "consumed")
+  assert.equal(replayStatus, 409)
+  assert.deepEqual(upstream, [["/oauth2/v2/userinfo", "Bearer hub-access-1"]])
+
+  const refresh = post({ account_id: account.id })
+  const first = database(base + "refresh", refresh)
+  try {
+    await Promise.race([refreshEntered.promise, first.then(answer => { throw Error(JSON.stringify(answer)) })])
+    await expect(late, base + "refresh", refresh, 409)
+  } finally {
+    releaseRefresh.resolve()
+  }
+  const updated = await first
+  assert.equal(updated.status, 200)
+  assert.doesNotMatch(JSON.stringify(updated.body), /hub-access|hub-refresh/)
+  assert.deepEqual(refreshes, ["hub-refresh-1"])
+
+  const messages = await expect(late, "/api/connectors/mail/messages?account_id=" + account.id)
+  assert.deepEqual(messages.items.map(message => message.id), ["letter"])
+  assert.equal(upstream.at(-1)[1], "Bearer hub-access-2")
+  await expect(database, base + "revoke", refresh)
+  assert.deepEqual(revoked, ["hub-access-2"])
+  assert.deepEqual((await expect(late, "/api/connectors/accounts")).accounts, [])
 })
 
 for (const [backend, skip] of backends) test("app model calls commit their usage before dispatch on " + backend, { skip }, async t => {
