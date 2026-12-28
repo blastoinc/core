@@ -21,8 +21,8 @@ const cookies = response => response.headers.getSetCookie().map(cookie => cookie
 const coreCookie = response => cookies(response).find(cookie => cookie.startsWith("blasto_core="))
 
 function authRequests(send) {
-  return async (path, { method = "GET", body, form, headers = {}, status } = {}) => {
-    const response = await send(path, { method, redirect: "manual", headers: { Origin: origin,
+  return async (path, { method = "GET", body, form, headers = {}, status, signal } = {}) => {
+    const response = await send(path, { method, signal, redirect: "manual", headers: { Origin: origin,
       ...(body && { "Content-Type": "application/json" }), ...(form && { "Content-Type": "application/x-www-form-urlencoded" }), ...headers },
     body: body ? JSON.stringify(body) : form && new URLSearchParams(form).toString() })
     if (status !== undefined) assert.equal(response.status, status, method + " " + path.split("?")[0])
@@ -659,32 +659,39 @@ for (const [backend, skip] of backends) test("only one database Worker redeems t
     },
   })
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
-  const move = await run("--skip-backup")
-  assert.equal(move.code, 0, move.lines.join("\n"))
+  await t.test("the empty fleet can be copied and verified", async () => {
+    const move = await run("--skip-backup")
+    assert.equal(move.code, 0, move.lines.join("\n"))
+  })
   const first = authRequests(await request("database")), second = authRequests(await request("late"))
-  const setup = (send, username) => send("/auth/setup", { method: "POST", body: {
-    username, password: randomUUID(), invite_code: "FIRST", setup_token: "admin-token", "cf-turnstile-response": username,
-  } })
+  const setup = (send, username, ip) => send("/auth/setup", { method: "POST", signal: AbortSignal.timeout(30_000),
+    headers: { "CF-Connecting-IP": ip }, body: {
+      username, password: randomUUID(), invite_code: "FIRST", setup_token: "admin-token", "cf-turnstile-response": username,
+    } })
 
   // Exercise an admitted setup before its owner exists, independently of mock HTTP delivery order.
-  const admitted = JSON.stringify("fixture-owner-attempt")
-  await sql("INSERT INTO core_auth_flows (kind,id,expires_at,data) VALUES ('owner-setup','owner',?,?)",
-    [Date.now() + 120_000, admitted])
-  try {
-    assert.equal((await setup(second, "held-owner")).response.status, 409)
-    assert.equal(redemptions, 0)
-    assert.deepEqual(await sql("SELECT id FROM core_owner"), [])
-  } finally {
-    await sql("DELETE FROM core_auth_flows WHERE kind='owner-setup' AND id='owner' AND data=?", [admitted])
-  }
+  await t.test("a held claim blocks a second redemption before an owner exists", async () => {
+    const admitted = JSON.stringify("fixture-owner-attempt")
+    await sql("INSERT INTO core_auth_flows (kind,id,expires_at,data) VALUES ('owner-setup','owner',?,?)",
+      [Date.now() + 120_000, admitted])
+    try {
+      assert.equal((await setup(second, "held-owner", "192.0.2.1")).response.status, 409)
+      assert.equal(redemptions, 0)
+      assert.deepEqual(await sql("SELECT id FROM core_owner"), [])
+    } finally {
+      await sql("DELETE FROM core_auth_flows WHERE kind='owner-setup' AND id='owner' AND data=?", [admitted])
+    }
+  })
 
-  const contenders = [[first, "first-owner"], [second, "second-owner"]]
-  const results = await Promise.all(contenders.map(async ([send, username]) => ({ username, ...await setup(send, username) })))
-  assert.deepEqual(results.map(({ response }) => response.status).sort(), [200, 409])
-  const winner = results.find(({ response }) => response.status === 200)
-  assert.ok(coreCookie(winner.response))
-  assert.deepEqual([redemptions, [...turnstile].sort()], [1, ["first-owner", "held-owner", "second-owner"]])
-  const [owner] = await sql("SELECT data FROM core_owner WHERE id=1")
-  assert.equal(JSON.parse(owner.data).username, winner.username)
-  assert.deepEqual(await sql("SELECT id FROM core_auth_flows WHERE kind='owner-setup'"), [])
+  await t.test("two Workers install one owner and spend one invite", async () => {
+    const contenders = [[first, "first-owner", "192.0.2.2"], [second, "second-owner", "192.0.2.3"]]
+    const results = await Promise.all(contenders.map(async ([send, username, ip]) => ({ username, ...await setup(send, username, ip) })))
+    assert.deepEqual(results.map(({ response }) => response.status).sort(), [200, 409])
+    const winner = results.find(({ response }) => response.status === 200)
+    assert.ok(coreCookie(winner.response))
+    assert.deepEqual([redemptions, [...turnstile].sort()], [1, ["first-owner", "held-owner", "second-owner"]])
+    const [owner] = await sql("SELECT data FROM core_owner WHERE id=1")
+    assert.equal(JSON.parse(owner.data).username, winner.username)
+    assert.deepEqual(await sql("SELECT id FROM core_auth_flows WHERE kind='owner-setup'"), [])
+  })
 })
