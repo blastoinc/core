@@ -1,0 +1,183 @@
+import { createInterface } from "node:readline"
+import { setTimeout as sleep } from "node:timers/promises"
+import { Miniflare, Response } from "miniflare"
+import { migrate, options } from "../../../scripts/migrate-to-mysql.mjs"
+import { bundle, schema, secret, url } from "./direct.mjs"
+import { checkin, licenseEnv, modules } from "../licensed.mjs"
+
+export const origin = "https://core.test"
+export const unavailable = { error: "storage_unavailable" }
+
+// Miniflare keeps one Hyperdrive proxy for each binding name, whichever Worker has it, and closes only the last
+// one made. So on MySQL each Worker here gets a name of its own, and this entry hands it to Core as HYPERDRIVE.
+const renamed = `
+  import worker, { ForemanState as Base } from "./index.js"
+  export * from "./index.js"
+  const known = new WeakMap()
+  const named = env => {
+    if (!known.has(env)) known.set(env, { ...env, HYPERDRIVE: env[Object.keys(env).find(key => key.startsWith("HYPERDRIVE_"))] })
+    return known.get(env)
+  }
+  export class ForemanState extends Base { constructor(ctx, env) { super(ctx, named(env)) } }
+  export default {
+    fetch: (request, env, ctx) => worker.fetch(request, named(env), ctx),
+    scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
+  }`
+
+const tracedEntry = `
+  import worker from "./index.js"
+  export * from "./index.js"
+  export default {
+    async fetch(request, env, ctx) {
+      const trace = request.headers.get("X-Core-Fixture-Trace")
+      if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " worker")
+      const response = await worker.fetch(request, env, ctx)
+      if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " worker-" + response.status)
+      return response
+    },
+    scheduled: (event, env, ctx) => worker.scheduled(event, env, ctx),
+  }`
+
+export function directWorker(name, backend, trace = false) {
+  const mysql = backend === "mysql"
+  return {
+    name, modules: [...(mysql || trace ? [{ type: "ESModule", path: "entry.js", contents: mysql ? renamed : tracedEntry }] : []),
+      ...modules(bundle())],
+    compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
+    d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
+  }
+}
+
+export async function fixtureSql(t, backend, mf, name) {
+  if (backend === "mysql") {
+    const { createConnection } = await import("mysql2/promise")
+    const connection = await createConnection(url)
+    t.after(() => connection.end())
+    for (const statement of schema("mysql")) await connection.query(statement)
+    return async (text, params = []) => (await connection.query(text, params))[0]
+  }
+  const db = await mf.getD1Database("DB", name)
+  for (const statement of schema("d1")) await db.prepare(statement).run()
+  return async (text, params = []) => (await db.prepare(text).bind(...params).all()).results
+}
+
+async function withinFixtureDeadline(work, milliseconds, message) {
+  const timer = new AbortController(), request = new AbortController()
+  const deadline = sleep(milliseconds, null, { signal: timer.signal }).then(() => {
+    const error = new Error(message)
+    error.name = "FixtureTimeout"
+    request.abort(error)
+    throw error
+  })
+  try { return await Promise.race([Promise.resolve().then(() => work(request.signal)), deadline]) }
+  finally { timer.abort() }
+}
+
+export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings, outbound, httpDispatch = false } = {}) {
+  const trace = backend === "d1" && httpDispatch && process.env.CI === "true"
+  const traces = new Map()
+  let traceId = 0
+  const watch = (stream, output) => createInterface({ input: stream }).on("line", line => {
+    const event = /CORE_FIXTURE_TRACE (\d+) ([\w-]+)/.exec(line)
+    if (event) traces.get(Number(event[1]))?.push(event[2])
+    else output.write(line + "\n")
+  })
+  const shared = name => ({
+    ...directWorker(name, backend, trace),
+    ...(name === "object" ? { routes: ["core.test/*"] } : {}),
+    outboundService: async request => {
+      if (github && new URL(request.url).origin === "https://api.github.com") return github(request)
+      // The mail provider keeps what it was asked to send.
+      if (mail && request.url === "https://api.cloudflare.com/client/v4/accounts/acct/email/sending/send")
+        return (mail.push(await request.json()), Response.json({ success: true }))
+      // Blasto Admin is down when a test says so, and counts who asked.
+      if (admin?.down && request.url === "https://license.test/api/v1/licenses/checkin") return (admin.calls++, new Response("down", { status: 503 }))
+      return checkin(request) ?? await outbound?.(request) ?? Response.error()
+    },
+  })
+  // A lease of five seconds: long enough for a slow machine to freeze Core first, and short enough to wait for.
+  const bindings = { ...licenseEnv, ...extraBindings, CORE_API_TOKEN: "admin-token", BLASTO_DATABASE: backend === "mysql" ? "hyperdrive_mysql" : "d1",
+    CORE_MIGRATION_SECRET: secret, LEASE_TTL: ttl, ...(mail ? { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
+      CLOUDFLARE_EMAIL_API_TOKEN: "mail-token", EMAIL_FROM: "core@example.test" } : {}) }
+  // Dispatch through HTTP without changing the origin shared by the Workers.
+  const router = { name: "fixture-router", modules: true,
+    serviceBindings: { object: "object", database: "database", late: "late" }, script: `
+      export default { async fetch(request, env) {
+        const url = new URL(request.url), end = url.pathname.indexOf("/", 1)
+        const worker = env[url.pathname.slice(1, end)]
+        const trace = request.headers.get("X-Core-Fixture-Trace")
+        if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " router")
+        const response = await worker.fetch(new Request(${JSON.stringify(origin)} + url.pathname.slice(end) + url.search, request))
+        if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " router-" + response.status)
+        return response
+      } }
+    ` }
+  const mf = new Miniflare({ ...(trace && { handleRuntimeStdio(stdout, stderr) {
+    watch(stdout, process.stdout)
+    watch(stderr, process.stderr)
+  } }), workers: [
+    ...(httpDispatch ? [router] : []),
+    { ...shared("object"), bindings, durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } },
+    { ...shared("database"), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
+      durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
+    // Two more deployments like it, which get their first request late and so look at the database late.
+    ...["late", "stale"].map(name => ({ ...shared(name), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
+      durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } })),
+    // A deployment that names a store Core does not know.
+    { ...shared("unknown"), bindings: { ...bindings, BLASTO_SERVE_FROM: "d1" },
+      durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
+  ] })
+  t.after(() => mf.dispose())
+  const fixtureQuery = await fixtureSql(t, backend, mf, "object")
+  const sql = httpDispatch ? (statement, params) =>
+    withinFixtureDeadline(() => fixtureQuery(statement, params), 30_000, "Fixture database query timed out") : fixtureQuery
+  const request = async name => {
+    if (httpDispatch && ["object", "database", "late"].includes(name)) {
+      const endpoint = await mf.ready
+      return (path, init) => fetch(new URL("/" + name + path, endpoint), { redirect: "manual", ...init })
+    }
+    const worker = await mf.getWorker(name)
+    return (path, init) => worker.fetch(origin + path, init)
+  }
+  const sender = async name => {
+    const send = await request(name)
+    return async (path, { method = "GET", body, token = "admin-token", headers = {} } = {}) => {
+      const id = trace ? ++traceId : undefined
+      if (id) traces.set(id, [])
+      const answer = async signal => {
+        const response = await send(path, { method, body: body && JSON.stringify(body), signal,
+          headers: { Authorization: "Bearer " + token, "Content-Type": "application/json",
+            ...(id && { "X-Core-Fixture-Trace": String(id) }), ...headers } })
+        const data = await response.json().catch(() => null)
+        return { status: response.status, retry: response.headers.get("Retry-After"), body: data }
+      }
+      if (!httpDispatch) return answer()
+      const label = method + " " + path.split("?")[0]
+      try {
+        return await withinFixtureDeadline(answer, 30_000, label + " timed out")
+      } catch (error) {
+        if (error?.name === "FixtureTimeout" && id) {
+          const stages = traces.get(id)?.join(" -> ") || "none"
+          const store = await withinFixtureDeadline(() => fixtureQuery("SELECT 1 AS ready"), 2000, "Database probe timed out")
+            .then(() => "ready", failure => failure.name === "FixtureTimeout" ? "timed out" : "failed")
+          throw new Error(`${label} timed out (${stages}, database ${store})`, { cause: error })
+        }
+        throw error
+      } finally {
+        if (id) traces.delete(id)
+      }
+    }
+  }
+  const object = await sender("object"), database = await sender("database"), unknown = await sender("unknown")
+  const late = await sender("late"), stale = await sender("stale")
+  const call = (method, step, body, send = object) =>
+    send("/api/migration/" + step, { method, body: method === "POST" ? body ?? {} : undefined, headers: { "X-Blasto-Migration-Secret": secret } })
+  const run = async (...args) => {
+    const lines = []
+    return { code: await migrate(options(["--target", backend, ...args]), call, { log: line => lines.push(line), wait: () => sleep(20) }), lines }
+  }
+  const tick = async (name = "database") => (await mf.getWorker(name)).scheduled({ cron: "* * * * *" })
+  const mark = async () => (await sql("SELECT v FROM core_meta WHERE k='moved'")).map(row => JSON.parse(row.v))
+  const browser = (path, init) => mf.dispatchFetch("https://core.test" + path, init)
+  return { object, database, unknown, late, stale, call, run, sql, tick, mark, browser, request }
+}
