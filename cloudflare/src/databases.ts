@@ -1,6 +1,6 @@
 // Sign in to a database or message server to check its address, matching blasto_node/databases.py.
 // Each check signs in, asks for something harmless and hangs up. It never reads or changes anything that is stored.
-import { ask, verdict } from "./blasto-policy"
+import { ask, decide, verdict } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import type { MessageKey } from "./i18n"
 
@@ -108,9 +108,13 @@ class Line {
     this.reader = wire.readable.getReader()
     this.writer = wire.writable.getWriter()
   }
+  /** Something arrived that nobody asked for. */
+  get early() {
+    return this.rest.length > 0
+  }
   secure() {
     // Nothing may arrive before encryption starts, or it could be someone else speaking.
-    if (this.rest.length) throw Error("early")
+    if (this.early) throw Error("early")
     this.reader.releaseLock()
     this.writer.releaseLock()
     this.securing = true
@@ -144,6 +148,17 @@ class Line {
   close() {
     return this.wire.close()
   }
+}
+
+const SPACES = /[\u00a0\u1680\u2000-\u200b\u202f\u205f\u3000]/g
+const UNSEEN = /[\u00ad\u034f\u1806\u180b-\u180d\u200c\u200d\u2060\ufe00-\ufe0f\ufeff]/g
+const FORBIDDEN = new RegExp("[\\p{Cc}\\p{Co}\\p{Cs}\\p{Noncharacter_Code_Point}\\u0340\\u0341\\u06dd\\u070f\\u180e\\u200e\\u200f\\u2028-\\u202e" +
+  "\\u2061-\\u2063\\u206a-\\u206f\\u2ff0-\\u2ffb\\ufff9-\\ufffd\\u{1d173}-\\u{1d17a}\\u{e0001}\\u{e0020}-\\u{e007f}]", "u")
+/** Different ways to type a password give the same text (RFC 4013). One with a forbidden letter stays as it is.
+ * Skips the rules for text that mixes directions. */
+export function prepare(password: string) {
+  const out = password.replace(SPACES, " ").replace(UNSEEN, "").normalize("NFKC")
+  return !out || FORBIDDEN.test(out) ? password : out
 }
 
 /** Proves a password without sending it (RFC 5802), and checks that the server knows it too. */
@@ -184,10 +199,24 @@ function signIn(provider: string, { offered = "", wanted = "", tried = "", secur
   return choice.way
 }
 
+/** Asks the policy what follows each reply. A refusal ends the test, and so does a reply that does not belong. */
+function talk(provider: string, to: Address, encrypt = false) {
+  return (step: string, reply = "", early = false) => {
+    const next = decide("databaseStep", { provider, step, reply: reply.slice(0, 60).replace(/[^ -~]/g, "?"),
+      login: !!(to.user || (provider === "redis" && to.password)), named: !!to.name && to.name !== "0", encrypt, early, way: to.way || "" })
+    if (next.startsWith("refused")) throw new Refused(next.slice(8))
+    if (!next) throw Error("reply")
+    return next
+  }
+}
+
 const postgres: Check = async (line, to, secure) => {
-  if (secure === "start") {
+  const next = talk("postgres", to, secure === "start")
+  let step = next("start")
+  if (step === "encrypt") {
     await line.send(big(8), big(80877103))
-    if ((await line.take(1))[0] !== 83) throw new Refused("unencrypted")
+    const reply = decode(await line.take(1))
+    step = next(step, reply, line.early)
     line.secure()
   }
   const send = (kind: string, ...parts: Part[]) => {
@@ -197,41 +226,42 @@ const postgres: Check = async (line, to, secure) => {
   const user = to.user || "postgres"
   await send("", big(196608), ["user", user, "database", to.name || user, "application_name", "Blasto Core"]
     .map((x) => x + "\0").join("") + "\0")
-  let scram: Scram | undefined, asked = false
+  let scram: Scram | undefined
   for (;;) {
     const head = await line.take(5), kind = String.fromCharCode(head[0]), body = await line.take(number(head, 1) - 4)
-    if (kind === "E") throw new Refused(decode(body).split("\0").find((x) => x[0] === "C")?.slice(1) || "")
-    if (kind === "Z") {
-      if (asked) return void await send("X")
-      asked = true
-      await send("Q", "SELECT 1\0")
-    }
-    if (kind !== "R") continue
-    const way = number(body), data = body.slice(4)
-    if (way === 11 && scram) await send("p", await scram.answer(decode(data)))
-    else if (way === 12 && scram) scram.finish(decode(data))
-    if (!way || (scram && way > 10)) continue
+    const way = kind === "R" ? number(body) : 0, data = body.slice(4)
+    const then = next(step, kind === "R" ? "R " + way :
+      kind === "E" ? "E " + (decode(body).split("\0").find((x) => x[0] === "C")?.slice(1) || "") : kind)
+    if (then === "more") continue
+    step = then
+    if (step === "done") return void await send("X")
+    if (step === "query") await send("Q", "SELECT 1\0")
+    if (step === "answer") await send("p", await scram!.answer(decode(data)))
+    if (step === "check") scram!.finish(decode(data))
+    if (step !== "sign in") continue
     const offered = way === 10 ? decode(data).replaceAll("\0", " ") : { 3: "password", 5: "md5" }[way] || ""
     const chosen = signIn("postgres", { offered, secure })
+    step = chosen === "SCRAM-SHA-256" ? "first" : "password"
     if (chosen === "password") await send("p", to.password + "\0")
     else if (chosen === "md5") {
       const inner = hex(await hash("MD5", to.password + user))
       await send("p", "md5" + hex(await hash("MD5", inner, data.slice(0, 4))) + "\0")
     } else {
-      scram = new Scram("SHA-256", user, to.password.normalize("NFKC"))
+      scram = new Scram("SHA-256", user, prepare(to.password))
       await send("p", "SCRAM-SHA-256\0", big(encode(scram.first).length), scram.first)
     }
   }
 }
 
 const mysql: Check = async (line, to, secure) => {
-  let order = 0
+  const next = talk("mysql", to, secure === "start")
+  let order = 0, step = "start"
   const read = async () => {
     const head = await line.take(4), body = await line.take(numberLast(head, 0, 3))
     order = head[3]
-    if (body[0] === 255) throw new Refused(numberLast(body, 1, 2))
     return body
   }
+  const word = (body: Uint8Array) => body[0] === 255 ? "255 " + numberLast(body, 1, 2) : body[0] === 1 ? "1 " + body[1] : String(body[0])
   const send = (...parts: Part[]) => {
     const body = join(...parts)
     return line.send(little(body.length, 3), [++order], body)
@@ -247,6 +277,7 @@ const mysql: Check = async (line, to, secure) => {
     return xor(one, await hash("SHA-256", await hash("SHA-256", one), salt))
   }
   let body = await read()
+  if (body[0] === 255) next(step, word(body))
   const rest = body.slice(body.indexOf(0, 1) + 5)
   // The salt comes in two parts, with the abilities of the server between them.
   const encrypts = numberLast(rest, 9, 2) & 0x800
@@ -255,30 +286,32 @@ const mysql: Check = async (line, to, secure) => {
   // Long password, protocol 4.1, transactions, secure sign-in, named sign-in, and a database when there is one.
   const flags = 0x1 | 0x200 | 0x2000 | 0x8000 | 0x80000 | (to.name ? 0x8 : 0) | (secure === "start" ? 0x800 : 0)
   const hello = join(little(flags), little(1 << 24), [45], new Uint8Array(23))
-  if (secure === "start") {
-    if (!encrypts) throw new Refused("unencrypted")
+  step = next(step, encrypts ? "able" : "unable", line.early)
+  if (step === "encrypt") {
     await send(hello)
     line.secure()
   }
   const answer = await proof(way, salt)
   await send(hello, to.user + "\0", [answer.length], answer, to.name ? to.name + "\0" : "", way + "\0")
-  for (;;) {
+  step = "sign in"
+  while (step !== "ping") {
     body = await read()
-    if (body[0] === 0) break
-    if (body[0] === 254) {
+    const then = next(step, word(body))
+    if (then === "switch") {
       const end = body.indexOf(0, 1)
       way = decode(body.slice(1, end))
       salt = body.slice(end + 1, end + 21)
       await send(await proof(way, salt))
-    } else if (body[0] === 1 && body[1] === 4) {
+    } else if (then === "password") {
       // The server does not remember this password, so it wants the password itself.
       signIn("mysql", { offered: "password", secure })
       await send(to.password + "\0")
-    } else if (body[0] !== 1 || body[1] !== 3) throw new Refused("sign_in")
+    }
+    if (then === "password" || then === "ping") step = then
   }
   order = -1
   await send([14])
-  await read()
+  next(step, word(await read()))
   order = -1
   await send([1])
 }
@@ -317,44 +350,46 @@ function fields(data: Uint8Array): Record<string, any> {
 }
 
 const mongodb: Check = async (line, to) => {
-  let count = 0
+  const next = talk("mongodb", to)
+  let count = 0, step = next("start")
   const command = async (base: string, ...pairs: [string, Value][]) => {
     const body = join(new Uint8Array(5), document([...pairs, ["$db", base]]))
     await line.send(little(body.length + 16), little(++count), little(0), little(2013), body)
     const size = numberLast(await line.take(16))
     const reply = fields((await line.take(size - 16)).slice(5))
-    if (!reply.ok) throw new Refused(reply.code ?? "")
+    step = next(step, reply.ok ? "ok" : "no " + (reply.code ?? ""))
     return reply
   }
   const { user, password } = to, source = to.options.authsource || to.name || "admin"
   const hello = await command("admin", ["hello", 1], ...(user ? [["saslSupportedMechs", source + "." + user]] as [string, Value][] : []))
-  if (!user) {
+  if (step === "list") {
     // A server that wants a sign-in answers "ping" without one, but not this.
     await command("admin", ["listDatabases", 1], ["nameOnly", true])
     return
   }
   const way = signIn("mongodb", { offered: (hello.saslSupportedMechs || []).join(" "), wanted: to.options.authmechanism })
-  const scram = way === "SCRAM-SHA-256" ? new Scram("SHA-256", user, password.normalize("NFKC")) :
+  const scram = way === "SCRAM-SHA-256" ? new Scram("SHA-256", user, prepare(password)) :
     new Scram("SHA-1", user, hex(await hash("MD5", user + ":mongo:" + password)))
+  step = "first"
   let reply = await command(source, ["saslStart", 1], ["mechanism", way], ["payload", encode(scram.first)],
     ["options", [["skipEmptyExchange", true]]])
-  const talk: [string, Value] = ["conversationId", reply.conversationId]
-  reply = await command(source, ["saslContinue", 1], talk, ["payload", encode(await scram.answer(decode(reply.payload)))])
+  const same: [string, Value] = ["conversationId", reply.conversationId]
+  reply = await command(source, ["saslContinue", 1], same, ["payload", encode(await scram.answer(decode(reply.payload)))])
   scram.finish(decode(reply.payload))
-  if (!reply.done) await command(source, ["saslContinue", 1], talk, ["payload", new Uint8Array(0)])
+  step = next(step, reply.done ? "done" : "more")
+  if (step === "finish") await command(source, ["saslContinue", 1], same, ["payload", new Uint8Array(0)])
   await command("admin", ["ping", 1])
 }
 
 const redis: Check = async (line, to) => {
+  const next = talk("redis", to)
   const command = async (...words: string[]) => {
     await line.send("*" + words.length + "\r\n", ...words.flatMap((x) => ["$" + encode(x).length + "\r\n", x, "\r\n"]))
     const reply = await line.text()
-    if (reply[0] === "-") throw new Refused(reply.slice(1).split(" ").slice(0, 3).join(" "))
-    if (reply[0] !== "+") throw Error("redis")
+    return reply[0] === "-" ? reply.split(" ").slice(0, 3).join(" ") : reply[0]
   }
-  if (to.password) await command("AUTH", ...(to.user ? [to.user] : []), to.password)
-  if (to.name && to.name !== "0") await command("SELECT", to.name)
-  await command("PING")
+  const words: Record<string, string[]> = { auth: ["AUTH", ...(to.user ? [to.user] : []), to.password], select: ["SELECT", to.name], ping: ["PING"] }
+  for (let step = next("start"); step !== "done";) step = next(step, await command(...words[step]))
 }
 
 /** Returns the kind of sign-in to try on a new connection when the server does not know the first one. */
@@ -365,18 +400,22 @@ const kafka: Check = async (line, to) => {
     await line.send(big(body.length), body)
     return (await line.take(number(await line.take(4)))).slice(4)
   }
-  if (!to.user) {
+  const next = talk("kafka", to)
+  let step = next("start")
+  if (step === "versions") {
     const reply = await command(18, 0)
+    step = next(step, number(reply, 0, 2) ? String(number(reply, 0, 2)) : "ok")
     let version = 4
     for (let i = 0, at = 6; i < number(reply, 2) && at < reply.length; i++, at += 6)
       if (number(reply, at, 2) === 3) version = Math.min(version, number(reply, at + 4, 2))
     // A server that wants a sign-in answers the first question and hangs up on this one.
-    await command(3, version, big(0), [0]).catch(() => { throw new Refused("key") })
+    next(step, await command(3, version, big(0), [0]).then(() => "ok", () => "closed"))
     return
   }
-  const way = to.way || signIn("kafka", {})
+  const way = to.way ||= signIn("kafka", {})
   const known = await command(17, 1, short(way))
-  if (number(known, 0, 2)) {
+  step = next(step, String(number(known, 0, 2)))
+  if (step === "sign in") {
     const offered: string[] = []
     for (let i = 0, at = 6; i < number(known, 2) && at < known.length; i++) {
       const size = number(known, at, 2)
@@ -387,12 +426,13 @@ const kafka: Check = async (line, to) => {
   }
   const prove = async (text: string) => {
     const reply = await command(36, 0, big(encode(text).length), text)
-    if (number(reply, 0, 2)) throw new Refused(number(reply, 0, 2))
+    step = next(step, String(number(reply, 0, 2)))
     const size = number(reply, 2, 2)
     return decode(reply.slice(4 + (size === 65535 ? 0 : size) + 4))
   }
-  if (way === "PLAIN") return void await prove("\0" + to.user + "\0" + to.password)
-  const scram = new Scram(way.slice(6), to.user, to.password.normalize("NFKC"))
+  if (step === "plain") return void await prove("\0" + to.user + "\0" + to.password)
+  // Kafka takes the password as it is typed.
+  const scram = new Scram(way.slice(6), to.user, to.password)
   scram.finish(await prove(await scram.answer(await prove(scram.first))))
 }
 
@@ -401,13 +441,15 @@ const rabbitmq: Check = async (line, to) => {
     const body = join(big(10, 2), big(method, 2), ...parts)
     return line.send([1, 0, 0], big(body.length), body, [206])
   }
-  const read = async (method: number) => {
+  const next = talk("rabbitmq", to)
+  let step = next("start")
+  const read = async () => {
     for (;;) {
       const head = await line.take(7), body = await line.take(number(head, 3) + 1)
-      if (head[0] === 8) continue // A sign of life
       const group = number(body, 0, 2), given = number(body, 2, 2)
-      if (group === 10 && given === 50) throw new Refused(number(body, 4, 2))
-      if (group !== 10 || given !== method) throw Error("amqp")
+      const then = next(step, head[0] === 8 ? "8" : [group, given, ...(given === 50 ? [number(body, 4, 2)] : [])].join(" "))
+      if (then === "more") continue
+      step = then
       return body.slice(4, -1)
     }
   }
@@ -421,40 +463,39 @@ const rabbitmq: Check = async (line, to) => {
     return join([body.length], body)
   }
   await line.send("AMQP", [0, 0, 9, 1])
-  const body = await read(10), at = 6 + number(body, 2)
+  const body = await read(), at = 6 + number(body, 2)
   signIn("rabbitmq", { offered: decode(body.slice(at + 4, at + 4 + number(body, at))) })
   // Ask the server to say why it refuses, instead of only hanging up.
   const able = long(short("capabilities"), "F", long(short("authentication_failure_close"), "t", [1]))
   const [user, password] = to.user ? [to.user, to.password] : ["guest", "guest"]
   await send(11, able, short("PLAIN"), long("\0" + user + "\0" + password), short("en_US"))
-  await send(31, (await read(30)).slice(0, 6), [0, 0])
+  await send(31, (await read()).slice(0, 6), [0, 0])
   await send(40, short(to.name || "/"), [0, 0])
-  await read(41)
+  await read()
   await send(50, big(200, 2), [0, 0, 0, 0, 0])
-  await read(51)
+  await read()
 }
 
 const memcached: Check = async (line, to) => {
-  const wanted = to.options.protocol
-  if (to.user && signIn("memcached", { wanted }) === "PLAIN") {
+  const next = talk("memcached", to), wanted = to.options.protocol
+  let step = next("start")
+  if (step === "sign in" && signIn("memcached", { wanted }) === "PLAIN") {
     const value = encode("\0" + to.user + "\0" + to.password)
     await line.send([0x80, 0x21], big(5, 2), big(0), big(5 + value.length), new Uint8Array(12), "PLAIN", value)
     const head = await line.take(24)
-    if (head[0] !== 0x81) throw Error("memcached")
-    await line.take(number(head, 8))
-    if (number(head, 6, 2)) throw new Refused(number(head, 6, 2))
+    next("plain", head[0] + " " + number(head, 6, 2))
     return
   }
-  if (to.user) {
+  if (step === "sign in") {
     // Only a server that wants a sign-in takes this as one. Any other would store it.
     await line.send("version\r\n")
     signIn("memcached", { offered: (await line.text()).split(" ")[0], wanted, tried: "version" })
     const login = to.user + " " + to.password
     await line.send("set auth 0 0 " + encode(login).length + "\r\n" + login + "\r\n")
-    if (await line.text() !== "STORED") throw new Refused("key")
+    step = next("set", await line.text())
   }
   await line.send("version\r\n")
-  if (!(await line.text()).startsWith("VERSION")) throw new Refused("key")
+  next(step, (await line.text()).split(" ")[0])
 }
 
 const checks: Record<string, Check> = { postgres, mysql, mongodb, redis, kafka, rabbitmq, memcached }
@@ -507,7 +548,8 @@ export async function testDatabase(provider: string, credentials: Record<string,
     const port = given || plan.port
     try {
       validate(`https://${host}:${port}`)
-    } catch {
+    } catch (e) {
+      if (isBlastoRuntimeError(e)) throw e
       return outcome("private")
     }
     // Kafka names its kinds of sign-in only after a wrong guess, and then wants a new connection.

@@ -54,6 +54,7 @@ class ConnectorRuleTests(unittest.TestCase):
         self.replay("clientField", rules.client_field)
         self.replay("databasePlan", rules.database_plan)
         self.replay("databaseSignIn", rules.database_sign_in)
+        self.replay("databaseStep", rules.database_step)
         self.replay("databaseOutcome", rules.database_outcome)
         self.replay("connectorGrant", lambda e: rules.grant(**e))
         self.replay("connectorToolsReply", lambda e: rules.tools_reply(**e))

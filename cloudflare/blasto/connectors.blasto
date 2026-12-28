@@ -720,7 +720,8 @@ export function databasePlan(value: string): string {
     const provider = text(m, "/provider");
     const scheme = text(m, "/scheme");
     const encrypt = text(m, "/encrypt").toLowerCase();
-    const login = yes(m, "/login");
+    // RabbitMQ has no connection without a sign-in. An address without one means its first user, guest.
+    const login = yes(m, "/login") || provider === "rabbitmq";
     const local = yes(m, "/local");
     if (!yes(m, "/valid") || !databaseScheme(provider, scheme)) {
         return databaseAnswer("hub_database_address", "", 0, false);
@@ -784,6 +785,67 @@ export function databaseSignIn(value: string): string {
         else { advice = "key"; }
     }
     return "{\"way\":" + quoted(way) + ",\"advice\":" + quoted(way === "" ? advice : "") + "}";
+}
+
+/// What to do after a reply in the conversation with a database: the next step, "more" to keep listening, "done", "refused" and
+/// the code of the server, or nothing when the reply does not belong here. Evidence has the step that was sent and the start of
+/// the reply, never a password.
+export function databaseStep(value: string): string {
+    const m = parsed(value);
+    const provider = text(m, "/provider");
+    const step = text(m, "/step");
+    const reply = text(m, "/reply");
+    const word = reply.split(" ")[0];
+    const at = provider + " " + step;
+    const login = yes(m, "/login");
+    const then = yes(m, "/named") ? "select" : "ping";
+    // The server refuses and says why.
+    if (["postgres E", "mysql 255", "mongodb no"].includes(provider + " " + word)) {
+        return "refused " + reply.stripPrefix(word).stripPrefix(" ");
+    }
+    if (provider === "redis" && reply.startsWith("-")) { return "refused " + reply.stripPrefix("-"); }
+    if (provider === "rabbitmq" && reply.startsWith("10 50 ")) { return "refused " + reply.stripPrefix("10 50 "); }
+    // A sign of life, or a note that needs no answer.
+    if (provider === "rabbitmq" && word === "8") { return "more"; }
+    if (provider === "postgres" && !["start", "encrypt"].includes(step) && !["R", "Z"].includes(word)) { return "more"; }
+    // Nothing may arrive before encryption starts, or it could be someone else speaking.
+    if (yes(m, "/encrypt") && yes(m, "/early") && ["postgres encrypt", "mysql start"].includes(at)) { return ""; }
+    if (at === "postgres start") { return yes(m, "/encrypt") ? "encrypt" : "hello"; }
+    if (at === "mysql start") {
+        if (!yes(m, "/encrypt")) { return "sign in"; }
+        return reply === "able" ? "encrypt" : "refused unencrypted";
+    }
+    if (at === "mongodb start") { return "hello"; }
+    if (at === "mongodb hello" && reply === "ok") { return login ? "sign in" : "list"; }
+    if (at === "redis start") { return login ? "auth" : then; }
+    if (at === "redis auth" && reply === "+") { return then; }
+    if (at === "kafka start") { return login ? "handshake" : "versions"; }
+    if (at === "kafka handshake") { return reply !== "0" ? "sign in" : text(m, "/way") === "PLAIN" ? "plain" : "first"; }
+    if (at === "memcached start") { return login ? "sign in" : "version"; }
+    const moves = [
+        "postgres encrypt S>hello", "postgres hello R 0>session", "postgres hello R 3>sign in",
+        "postgres hello R 5>sign in", "postgres hello R 10>sign in", "postgres password R 0>session",
+        "postgres first R 11>answer", "postgres answer R 12>check", "postgres check R 0>session",
+        "postgres session Z>query", "postgres query Z>done", "mysql sign in 0>ping", "mysql sign in 254>switch",
+        "mysql sign in 1 3>more", "mysql sign in 1 4>password", "mysql password 0>ping", "mysql ping 0>done",
+        "mongodb first ok>answer", "mongodb answer ok>check", "mongodb check done>ping", "mongodb check more>finish",
+        "mongodb finish ok>ping", "mongodb ping ok>done", "mongodb list ok>done", "redis select +>ping",
+        "redis ping +>done", "kafka versions ok>topics", "kafka topics ok>done", "kafka plain 0>done",
+        "kafka first 0>answer", "kafka answer 0>check", "kafka check done>done", "rabbitmq start>hello",
+        "rabbitmq hello 10 10>sign in", "rabbitmq sign in 10 30>open", "rabbitmq open 10 41>close",
+        "rabbitmq close 10 51>done", "memcached plain 129 0>done", "memcached set STORED>version",
+        "memcached version VERSION>done"
+    ];
+    const found = at + (reply === "" ? "" : " " + reply) + ">";
+    for (let i = 0; i < moves.length; i++) {
+        if (moves[i].startsWith(found)) { return moves[i].stripPrefix(found); }
+    }
+    if (at === "postgres encrypt") { return "refused unencrypted"; }
+    if (at === "mysql sign in" || at === "mysql password") { return "refused sign_in"; }
+    // A server that wants a sign-in hangs up or answers with an error here.
+    if (["kafka topics", "memcached set", "memcached version"].includes(at)) { return "refused key"; }
+    if (["kafka plain", "kafka first", "kafka answer"].includes(at)) { return "refused " + reply; }
+    return at === "memcached plain" && word === "129" ? "refused " + reply.stripPrefix("129 ") : "";
 }
 
 /// What the refusal of a database means, as a catalog message. The answer is its name and its own code, such as

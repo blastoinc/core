@@ -486,6 +486,8 @@ DATABASES = dict(postgres=("postgres postgresql", 5432), mysql=("mysql", 3306), 
 def database_plan(e):
     """How to connect to a database, or why not. See databasePlan."""
     provider, scheme, encrypt, local = e["provider"], e["scheme"], e["encrypt"].lower(), e["local"]
+    # RabbitMQ has no connection without a sign-in. An address without one means its first user, guest.
+    login = e["login"] or provider == "rabbitmq"
     schemes, port = DATABASES.get(provider, ("", 0))
 
     def advice(key):
@@ -503,8 +505,8 @@ def database_plan(e):
     else:
         # A Kafka address has no word for encryption in most tools, so a password turns it on.
         named = scheme in ("rediss", "kafka+ssl", "amqps", "memcache+tls")
-        secure = "direct" if named or provider == "kafka" and e["login"] and not local else "none"
-    if secure == "none" and e["login"] and not local:
+        secure = "direct" if named or provider == "kafka" and login and not local else "none"
+    if secure == "none" and login and not local:
         return advice("hub_database_encrypt")
     return dict(advice="", secure=secure, port=5671 if scheme == "amqps" else port, lookup=scheme == "mongodb+srv")
 
@@ -546,6 +548,70 @@ def database_sign_in(e):
         else:
             way, advice = "set" if first("CLIENT_ERROR") else "", "key"
     return dict(way=way, advice="" if way else advice)
+
+
+DATABASE_STEPS = {
+    "postgres encrypt S": "hello", "postgres hello R 0": "session", "postgres hello R 3": "sign in",
+    "postgres hello R 5": "sign in", "postgres hello R 10": "sign in", "postgres password R 0": "session",
+    "postgres first R 11": "answer", "postgres answer R 12": "check", "postgres check R 0": "session",
+    "postgres session Z": "query", "postgres query Z": "done", "mysql sign in 0": "ping", "mysql sign in 254": "switch",
+    "mysql sign in 1 3": "more", "mysql sign in 1 4": "password", "mysql password 0": "ping", "mysql ping 0": "done",
+    "mongodb first ok": "answer", "mongodb answer ok": "check", "mongodb check done": "ping",
+    "mongodb check more": "finish", "mongodb finish ok": "ping", "mongodb ping ok": "done", "mongodb list ok": "done",
+    "redis select +": "ping", "redis ping +": "done", "kafka versions ok": "topics", "kafka topics ok": "done",
+    "kafka plain 0": "done", "kafka first 0": "answer", "kafka answer 0": "check", "kafka check done": "done",
+    "rabbitmq start": "hello", "rabbitmq hello 10 10": "sign in", "rabbitmq sign in 10 30": "open",
+    "rabbitmq open 10 41": "close", "rabbitmq close 10 51": "done", "memcached plain 129 0": "done",
+    "memcached set STORED": "version", "memcached version VERSION": "done",
+}
+
+
+def database_step(e):
+    """What to do after a reply in the conversation with a database. See databaseStep."""
+    provider, step, reply, login, encrypt = e["provider"], e["step"], e["reply"], e["login"], e["encrypt"]
+    word, _, rest = reply.partition(" ")
+    at, then = provider + " " + step, "select" if e["named"] else "ping"
+    # The server refuses and says why.
+    if (provider, word) in (("postgres", "E"), ("mysql", "255"), ("mongodb", "no")):
+        return "refused " + rest
+    if provider == "redis" and reply.startswith("-"):
+        return "refused " + reply[1:]
+    if provider == "rabbitmq" and reply.startswith("10 50 "):
+        return "refused " + reply[6:]
+    # A sign of life, or a note that needs no answer.
+    if provider == "rabbitmq" and word == "8" or provider == "postgres" and step not in ("start", "encrypt") and word not in ("R", "Z"):
+        return "more"
+    # Nothing may arrive before encryption starts, or it could be someone else speaking.
+    if encrypt and e["early"] and at in ("postgres encrypt", "mysql start"):
+        return ""
+    choices = {
+        "postgres start": "encrypt" if encrypt else "hello",
+        "mysql start": "sign in" if not encrypt else "encrypt" if reply == "able" else "refused unencrypted",
+        "mongodb start": "hello",
+        "redis start": "auth" if login else then,
+        "kafka start": "handshake" if login else "versions",
+        "kafka handshake": "sign in" if reply != "0" else "plain" if e["way"] == "PLAIN" else "first",
+        "memcached start": "sign in" if login else "version",
+    }
+    if at in choices:
+        return choices[at]
+    if (at, reply) == ("mongodb hello", "ok"):
+        return "sign in" if login else "list"
+    if (at, reply) == ("redis auth", "+"):
+        return then
+    found = DATABASE_STEPS.get(at + (" " + reply if reply else ""))
+    if found:
+        return found
+    if at == "postgres encrypt":
+        return "refused unencrypted"
+    if at in ("mysql sign in", "mysql password"):
+        return "refused sign_in"
+    # A server that wants a sign-in hangs up or answers with an error here.
+    if at in ("kafka topics", "memcached set", "memcached version"):
+        return "refused key"
+    if at in ("kafka plain", "kafka first", "kafka answer"):
+        return "refused " + reply
+    return "refused " + rest if at == "memcached plain" and word == "129" else ""
 
 
 REFUSED = {
