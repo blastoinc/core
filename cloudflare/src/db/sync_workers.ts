@@ -266,14 +266,19 @@ export async function syncHeartbeatWrites(store: Store, state: SyncWorkerState, 
   statements.push(...inserts("core_sync_jobs", ["id", "project_id", "worker_id", "owner_user_id", "data"], added, values))
   const encodedEvents = await Promise.all(events.map(async ([id, value]) =>
     [id, await storageText("core_sync_events", undefined, value, chunks)]))
-  for (const rows of groups(encodedEvents, Math.floor((values - 3) / 2))) statements.push({
+  for (const rows of groups(encodedEvents, Math.floor((values - 3) / 2))) {
     // A job can change workers after the read. Treat an event for a job that moved as a conflict.
-    sql: "INSERT INTO core_sync_events (job_id, data) SELECT incoming.job_id, incoming.payload FROM (" +
-      rows.map((_, index) => index ? "SELECT ?,?," + index : "SELECT ? AS job_id, ? AS payload, 0 AS ordinal").join(" UNION ALL ") +
-      ") AS incoming JOIN core_sync_jobs AS job ON job.id=incoming.job_id " +
-      "WHERE job.worker_id=? AND job.project_id=? AND job.owner_user_id=? ORDER BY incoming.ordinal",
-    params: [...rows.flat(), worker, project, owner], requireChanges: rows.length,
-  })
+    const insert = "INSERT INTO core_sync_events (job_id, data) SELECT incoming.job_id, incoming.payload FROM ", suffix =
+      " JOIN core_sync_jobs AS job ON job.id=incoming.job_id WHERE job.worker_id=? AND job.project_id=? " +
+      "AND job.owner_user_id=? ORDER BY incoming.ordinal"
+    // D1 limits compound SELECT terms independently of how many bound parameters it allows.
+    const sql = store.dialect === "d1"
+      ? "WITH incoming(job_id, payload, ordinal) AS (VALUES " + rows.map((_, index) => "(?,?," + index + ")").join(",") +
+        ") " + insert + "incoming" + suffix
+      : insert + "(" + rows.map((_, index) => index ? "SELECT ?,?," + index : "SELECT ? AS job_id, ? AS payload, 0 AS ordinal")
+        .join(" UNION ALL ") + ") AS incoming" + suffix
+    statements.push({ sql, params: [...rows.flat(), worker, project, owner], requireChanges: rows.length })
+  }
   // The derived aggregate keeps the retention delete portable to MySQL, which rejects reading its target directly.
   if (events.length) {
     const tail = await store.query("SELECT id, data AS pointer FROM core_sync_events WHERE data LIKE ? " +
