@@ -602,6 +602,8 @@ def operation(a, route, method, d, http):
         token = sign_in(plan["address"], dict(
             grant_type="urn:ietf:params:oauth:grant-type:jwt-bearer", assertion=assertion), http)
         exchanged = True
+    if plan.get("signed_in"):
+        return {"signed_in": exchanged}
     filled = {str(k): str(v) for k, v in c.items()} | dict(token=token)
     h = {
         "Content-Type": "application/json",
@@ -621,9 +623,6 @@ def operation(a, route, method, d, http):
         method = "GET"
         if " " in url:
             method, url = url.split()
-        if method == "SIGNIN":
-            # The service has no small request to read, and the sign-in already proved the details.
-            return {"signed_in": exchanged}
         if plan["query"]:
             body = {"query": plan["query"]}
         elif "body" in plan:

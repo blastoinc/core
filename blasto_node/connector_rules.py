@@ -224,6 +224,9 @@ def plan(e):
             out["style"] = "basic"
         if provider == "paypal" and sandbox:
             out.update(to="https://api-m.sandbox.paypal.com", **{"from": "https://api-m.paypal.com"})
+        if test and provider not in ("paypal", "amazon"):
+            # These have no small request to read. The sign-in itself proves the details.
+            out["signed_in"] = True
     elif provider == "trello":
         if not has.get("api_key"):
             return refusal("api_key")
