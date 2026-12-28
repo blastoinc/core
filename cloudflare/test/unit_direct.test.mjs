@@ -270,6 +270,57 @@ for (const [backend, skip] of backends) test("request-scoped state on " + backen
     await write({ sections, put: { idp_refresh: {} } })
   })
 
+  await t.test("ending many sessions removes their auth rows in one guarded write", async () => {
+    const fields = ["idp_sessions", "idp_codes", "idp_refresh", "sso_sessions", "sso_links"]
+    const sections = fields.map(field => "cred:" + field), lock = "sso-bulk"
+    const read = async () => (await ok("unitRead", { sections })).credentials
+    const original = await read(), now = Math.floor(Date.now() / 1000)
+    const entries = make => Object.fromEntries(Array.from({ length: 72 }, (_, index) => {
+      const sid = "bulk-auth-" + index
+      return [sid, make(sid, now + (index % 2 ? 60 : -60))]
+    }))
+    const grants = () => entries((sid, expires) => ({ sid, expires, client_id: "core", surface: "web" }))
+    const rowsToDelete = {
+      idp_sessions: entries((sid, expires) => ({ sid, expires, user_id: "u1", auth_time: now, amr: ["pwd"] })),
+      idp_codes: grants(), idp_refresh: grants(),
+      sso_sessions: entries((sid, expires) => ({ sid, expires, user: "u1" })),
+      sso_links: entries(sid => ({ sid, user: "u1" })),
+    }
+    const saved = Object.fromEntries(fields.map(field => [field, { ...original[field], ...rowsToDelete[field] }]))
+    await write({ sections, locks: [lock], put: saved })
+    const revoke = { sections, locks: [lock], put: original }
+    const sid = "bulk-auth-71", revised = { ...saved.idp_sessions, [sid]: { ...saved.idp_sessions[sid], auth_time: now + 1 } }
+    await lost({ ...revoke, between: { sections: ["cred:idp_sessions"], put: { idp_sessions: revised } } })
+    assert.deepEqual(await read(), { ...saved, idp_sessions: revised })
+    assert.equal(Number((await rows("SELECT revision FROM core_locks WHERE name=?", [lock]))[0].revision), 1)
+    await write(revoke)
+    assert.deepEqual(await read(), original)
+    assert.equal(Number((await rows("SELECT revision FROM core_locks WHERE name=?", [lock]))[0].revision), 2)
+  })
+
+  await t.test("consumed sign-in flows must still be live when their session commits", async () => {
+    const sections = ["cred:idp_sessions", "cred:qr_challenges", "cred:sso_handoffs"]
+    const read = async () => (await ok("unitRead", { sections })).credentials
+    const original = await read(), expires = Math.floor(Date.now() / 1000) + 60
+    const sid = "from-flow", sessions = { ...original.idp_sessions, [sid]: { sid, expires, user_id: "u1", amr: ["pwd"] } }
+    for (const kind of ["qr_challenges", "sso_handoffs"]) {
+      const save = expires => write({ sections, put: { ...original, [kind]: {
+        ...original[kind], chosen: { expires, user: "u1" }, pruned: { expires: 1, user: "u1" },
+      } } })
+      const redeem = { sections, calls: [
+        ["guardAuthFlow", kind, "chosen"], ["put", kind, original[kind]], ["put", "idp_sessions", sessions],
+      ] }
+      await save(1)
+      const before = await read(), rejected = await call("fleet", redeem)
+      assert.deepEqual([rejected.status, rejected.error, rejected.fault], [409, "conflict", "revision"])
+      assert.deepEqual(await read(), before)
+      await save(expires)
+      await ok("fleet", redeem)
+      assert.deepEqual(await read(), { ...original, idp_sessions: sessions })
+    }
+    await write({ sections, put: original })
+  })
+
   await t.test("state that was not loaded is refused, not read as empty", async () => {
     const use = async input => {
       const answer = await call("unitUse", input)

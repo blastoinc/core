@@ -1,5 +1,5 @@
 import { ask } from "../blasto-policy"
-import type { OidcGrantKind } from "../fleet_state"
+import type { AuthFlowKind, OidcGrantKind } from "../fleet_state"
 import { CHUNKS, EVENT_KEY, homeOf, KEYS, legacyRows, LISTS, sha256, SPLIT, type Row } from "./legacy"
 import { Conflict, lockGuard, retrying, type SqlValue, type Statement, type Store } from "./store"
 
@@ -36,6 +36,7 @@ export type Tools = {
 
 /** Fields of the fleet document that are stored with another piece of state. */
 const TOGETHER: Record<string, string> = { jobs: "doc:queues", workspaceHomes: "doc:workspaces", tenant_users: "cred:users" }
+const AUTH_DELETES = new Set(["core_sessions", "core_oidc_grants", "core_auth_flows", "core_sso_links"])
 /** The section that holds a field of the fleet document. */
 export const docSection = (field: string) => TOGETHER[field] ?? "doc:" + field
 
@@ -58,6 +59,7 @@ const same = (saved: unknown, value: unknown) => value === null || value === und
   : saved !== null && saved !== undefined && String(saved) === String(value)
 const where = (table: string, row: Found) =>
   ({ sql: KEYS[table].map(column => column + "=?").join(" AND "), params: KEYS[table].map(column => row[column] as SqlValue) })
+type DeleteKey = ReturnType<typeof where>
 
 /** How one section is read and how its rows become state again: the reverse of legacyRows. */
 async function shape(name: string): Promise<Shape> {
@@ -234,7 +236,7 @@ export class Unit {
   private sealed = new Map<string, unknown>()
   private locks = new Map<string, number>()
   private counted = new Set<string>()
-  private spentGrants: string[] = []
+  private spentAuth: string[] = []
   private changed = false
   private done = false
   private extra: Statement[] = []
@@ -377,7 +379,11 @@ export class Unit {
   }
 
   guardOidcGrant(kind: OidcGrantKind, digest: string) {
-    this.spentGrants.push(keyOf("core_oidc_grants", { kind, token_hash: digest }))
+    this.spentAuth.push(keyOf("core_oidc_grants", { kind, token_hash: digest }))
+  }
+
+  guardAuthFlow(kind: AuthFlowKind, id: string) {
+    this.spentAuth.push(keyOf("core_auth_flows", { kind, id }))
   }
 
   /**
@@ -391,14 +397,14 @@ export class Unit {
   /** Make changes that are kept together or not at all. If `change` throws, the state is as it was before. */
   atomic<T>(change: () => T): T {
     const doc = this.current, changed = this.changed, credentials = new Map(this.credentials), synced = new Map(this.synced)
-    const extra = this.extra.length, spent = this.spentGrants.length
+    const extra = this.extra.length, spent = this.spentAuth.length
     try {
       return change()
     } catch (error) {
       this.current = doc
       this.changed = changed
       this.extra.length = extra
-      this.spentGrants.length = spent
+      this.spentAuth.length = spent
       this.credentials = credentials
       this.synced = synced
       throw error
@@ -484,6 +490,7 @@ export class Unit {
     }
 
     const now = Date.now(), deletes: Statement[] = [], updates: Statement[] = [], inserts: { table: string, row: Found }[] = []
+    const authDeletes = new Map<string, DeleteKey[]>()
     for (const [section, before] of this.stored) {
       const after = wanted.get(section)!, unchanged = new Set<Row>(), touched = new Set<Row>()
       // A row that gains or changes something of its own answers for it: its job, its trust record, the row that points to its parts.
@@ -525,16 +532,21 @@ export class Unit {
       for (const [id, saved] of before) {
         const table = id.slice(0, id.indexOf("\0"))
         if (LISTS[table] || after.has(id)) continue
-        const key = where(table, saved), revised = "revision" in saved, spent = this.spentGrants.includes(id)
-        deletes.push({
-          sql: "DELETE FROM " + table + " WHERE " + key.sql + (revised ? " AND revision=?" : "") + (spent ? " AND expires_at>?" : ""),
+        const key = where(table, saved), revised = "revision" in saved, spent = this.spentAuth.includes(id)
+        const predicate = {
+          sql: key.sql + (revised ? " AND revision=?" : "") + (spent ? " AND expires_at>?" : ""),
           params: [...key.params, ...(revised ? [Number(saved.revision)] : []), ...(spent ? [now] : [])],
-          requireChanges: revised || once(table) ? 1 : undefined,
-        })
+        }
+        const requireChanges = revised || once(table) ? 1 : undefined
+        if (requireChanges && AUTH_DELETES.has(table)) {
+          const group = authDeletes.get(table) ?? []
+          group.push(predicate)
+          authDeletes.set(table, group)
+        } else deletes.push({ ...predicate, sql: "DELETE FROM " + table + " WHERE " + predicate.sql, requireChanges })
       }
     }
 
-    const statements = [...deletes, ...updates, ...this.inserted(inserts)]
+    const statements = [...deletes, ...this.deletedAuth(authDeletes), ...updates, ...this.inserted(inserts)]
     if (!statements.length) {
       if (this.extra.length) await this.store.atomic(this.extra)
       return this.extra.length
@@ -544,6 +556,28 @@ export class Unit {
       ? { sql: "INSERT INTO core_locks (name, revision) VALUES (?, 1)", params: [name] } : lockGuard(name, revision))
     await this.store.atomic([...guards, ...statements])
     return guards.length + statements.length
+  }
+
+  /** A logout or expiry cleanup can remove many auth rows. Check every key and revision together. */
+  private deletedAuth(groups: Map<string, DeleteKey[]>): Statement[] {
+    const statements: Statement[] = [], most = Number(rule("storeValues", this.store.dialect))
+    for (const [table, predicates] of groups) {
+      let clauses: string[] = [], params: SqlValue[] = []
+      const flush = () => {
+        if (!clauses.length) return
+        statements.push({ sql: "DELETE FROM " + table + " WHERE " + clauses.join(" OR "), params, requireChanges: clauses.length })
+        clauses = []
+        params = []
+      }
+      for (const predicate of predicates) {
+        if (predicate.params.length > most) throw new RangeError("no statement size for " + this.store.dialect)
+        if (params.length + predicate.params.length > most) flush()
+        clauses.push("(" + predicate.sql + ")")
+        params.push(...predicate.params)
+      }
+      flush()
+    }
+    return statements
   }
 
   /** Lists keep what they share with what is stored: rows no longer at the front go, and new rows are added at the end. */

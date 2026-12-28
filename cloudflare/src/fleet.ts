@@ -1,4 +1,4 @@
-import { durableState, type FleetState, type OidcGrantKind } from "./fleet_state"
+import { durableState, type AuthFlowKind, type FleetState, type OidcGrantKind } from "./fleet_state"
 import { intakePlan, intakeReply, writeUploads } from "./intake-bridge"
 import * as schedules from "./schedules"
 import { hasPermission, Refused, type User } from "./rbac"
@@ -585,6 +585,9 @@ export class Fleet {
     delete grants[digest]
     this.put(kind === "code" ? "idp_codes" : "idp_refresh", grants)
     this.state.guardOidcGrant?.(kind, digest)
+  }
+  guardAuthFlow(kind: AuthFlowKind, id: string) {
+    this.state.guardAuthFlow?.(kind, id)
   }
 
   get contextSecret() { return this.env.BLASTO_CONNECTOR_KEY }
