@@ -4,6 +4,7 @@
 // it runs on its own, not beside the other database tests.
 import assert from "node:assert/strict"
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto"
+import { createInterface } from "node:readline"
 import test from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { Miniflare, Response } from "miniflare"
@@ -53,14 +54,21 @@ const renamed = `
   export class ForemanState extends Base { constructor(ctx, env) { super(ctx, named(env)) } }
   export default {
     async fetch(request, env, ctx) {
-      if (!request.headers.has("X-Fixture-Telemetry-Stream")) return worker.fetch(request, named(env), ctx)
+      const trace = request.headers.get("X-Core-Fixture-Trace")
+      if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " worker")
+      const probe = request.headers.has("X-Fixture-Telemetry-Stream")
       let read = false
-      const body = new ReadableStream({ pull(controller) {
-        read = true
-        controller.enqueue(new TextEncoder().encode("{}"))
-        controller.close()
-      } }, { highWaterMark: 0 })
-      const response = await worker.fetch(new Request(request.url, { method: request.method, headers: request.headers, body }), named(env), ctx)
+      if (probe) {
+        const body = new ReadableStream({ pull(controller) {
+          read = true
+          controller.enqueue(new TextEncoder().encode("{}"))
+          controller.close()
+        } }, { highWaterMark: 0 })
+        request = new Request(request.url, { method: request.method, headers: request.headers, body })
+      }
+      const response = await worker.fetch(request, named(env), ctx)
+      if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " worker-" + response.status)
+      if (!probe) return response
       const headers = new Headers(response.headers)
       headers.set("X-Fixture-Body-Read", String(read))
       return new Response(response.body, { status: response.status, headers })
@@ -68,10 +76,10 @@ const renamed = `
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-function directWorker(name, backend, telemetryStream = false) {
+function directWorker(name, backend, telemetryStream = false, trace = false) {
   const mysql = backend === "mysql"
   return {
-    name, modules: [...(mysql || telemetryStream ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
+    name, modules: [...(mysql || telemetryStream || trace ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
     compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
     d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
   }
@@ -90,9 +98,29 @@ async function fixtureSql(t, backend, mf, name) {
   return async (text, params = []) => (await db.prepare(text).bind(...params).all()).results
 }
 
+async function withinFixtureDeadline(work, milliseconds, message) {
+  const timer = new AbortController(), request = new AbortController()
+  const deadline = sleep(milliseconds, null, { signal: timer.signal }).then(() => {
+    const error = new Error(message)
+    error.name = "FixtureTimeout"
+    request.abort(error)
+    throw error
+  })
+  try { return await Promise.race([Promise.resolve().then(() => work(request.signal)), deadline]) }
+  finally { timer.abort() }
+}
+
 async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings, outbound, httpDispatch = false, telemetryStream = false } = {}) {
+  const trace = backend === "d1" && httpDispatch && process.env.CI === "true"
+  const traces = new Map()
+  let traceId = 0
+  const watch = (stream, output) => createInterface({ input: stream }).on("line", line => {
+    const event = /CORE_FIXTURE_TRACE (\d+) ([\w-]+)/.exec(line)
+    if (event) traces.get(Number(event[1]))?.push(event[2])
+    else output.write(line + "\n")
+  })
   const shared = name => ({
-    ...directWorker(name, backend, telemetryStream),
+    ...directWorker(name, backend, telemetryStream, trace),
     ...(name === "object" ? { routes: ["core.test/*"] } : {}),
     outboundService: async request => {
       if (github && new URL(request.url).origin === "https://api.github.com") return github(request)
@@ -109,15 +137,22 @@ async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings,
     CORE_MIGRATION_SECRET: secret, LEASE_TTL: ttl, ...(mail ? { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
       CLOUDFLARE_EMAIL_API_TOKEN: "mail-token", EMAIL_FROM: "core@example.test" } : {}) }
   // Dispatch through HTTP without changing the origin shared by the Workers.
-  const router = { name: "fixture-router", routes: ["http-fixture.test/*"], modules: true,
+  const router = { name: "fixture-router", modules: true,
     serviceBindings: { object: "object", database: "database", late: "late" }, script: `
-      export default { fetch(request, env) {
+      export default { async fetch(request, env) {
         const url = new URL(request.url), end = url.pathname.indexOf("/", 1)
         const worker = env[url.pathname.slice(1, end)]
-        return worker.fetch(new Request(${JSON.stringify(origin)} + url.pathname.slice(end) + url.search, request))
+        const trace = request.headers.get("X-Core-Fixture-Trace")
+        if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " router")
+        const response = await worker.fetch(new Request(${JSON.stringify(origin)} + url.pathname.slice(end) + url.search, request))
+        if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " router-" + response.status)
+        return response
       } }
     ` }
-  const mf = new Miniflare({ workers: [
+  const mf = new Miniflare({ ...(trace && { handleRuntimeStdio(stdout, stderr) {
+    watch(stdout, process.stdout)
+    watch(stderr, process.stderr)
+  } }), workers: [
     ...(httpDispatch ? [router] : []),
     { ...shared("object"), bindings, durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } },
     { ...shared("database"), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
@@ -130,25 +165,44 @@ async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings,
       durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
   ] })
   t.after(() => mf.dispose())
-  const sql = await fixtureSql(t, backend, mf, "object")
+  const fixtureQuery = await fixtureSql(t, backend, mf, "object")
+  const sql = httpDispatch ? (statement, params) =>
+    withinFixtureDeadline(() => fixtureQuery(statement, params), 30_000, "Fixture database query timed out") : fixtureQuery
   const request = async name => {
-    if (httpDispatch && ["object", "database", "late"].includes(name))
-      return (path, init) => mf.dispatchFetch("https://http-fixture.test/" + name + path, init)
+    if (httpDispatch && ["object", "database", "late"].includes(name)) {
+      const endpoint = await mf.ready
+      return (path, init) => fetch(new URL("/" + name + path, endpoint), { redirect: "manual", ...init })
+    }
     const worker = await mf.getWorker(name)
     return (path, init) => worker.fetch(origin + path, init)
   }
   const sender = async name => {
     const send = await request(name)
     return async (path, { method = "GET", body, token = "admin-token", headers = {} } = {}) => {
-      const signal = httpDispatch ? AbortSignal.timeout(30_000) : undefined
-      // Use an independent loopback connection for each routed request.
-      const response = await send(path, { method, body: body && JSON.stringify(body), signal,
-        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json",
-          ...(httpDispatch && { Connection: "close" }), ...headers } }).catch(error => {
-        if (signal?.aborted) throw new Error(method + " " + path.split("?")[0] + " timed out", { cause: error })
+      const id = trace ? ++traceId : undefined
+      if (id) traces.set(id, [])
+      const answer = async signal => {
+        const response = await send(path, { method, body: body && JSON.stringify(body), signal,
+          headers: { Authorization: "Bearer " + token, "Content-Type": "application/json",
+            ...(id && { "X-Core-Fixture-Trace": String(id) }), ...headers } })
+        const data = await response.json().catch(() => null)
+        return { status: response.status, retry: response.headers.get("Retry-After"), body: data }
+      }
+      if (!httpDispatch) return answer()
+      const label = method + " " + path.split("?")[0]
+      try {
+        return await withinFixtureDeadline(answer, 30_000, label + " timed out")
+      } catch (error) {
+        if (error?.name === "FixtureTimeout" && id) {
+          const stages = traces.get(id)?.join(" -> ") || "none"
+          const store = await withinFixtureDeadline(() => fixtureQuery("SELECT 1 AS ready"), 2000, "Database probe timed out")
+            .then(() => "ready", failure => failure.name === "FixtureTimeout" ? "timed out" : "failed")
+          throw new Error(`${label} timed out (${stages}, database ${store})`, { cause: error })
+        }
         throw error
-      })
-      return { status: response.status, retry: response.headers.get("Retry-After"), body: await response.json().catch(() => null) }
+      } finally {
+        if (id) traces.delete(id)
+      }
     }
   }
   const object = await sender("object"), database = await sender("database"), unknown = await sender("unknown")
