@@ -73,7 +73,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci --ignore-scripts && npm run check && npm test -- --test-concurrency=2
+      - run: npm ci --ignore-scripts && npm run check
+        working-directory: ${{ matrix.directory }}
+      - name: Run the Core Worker tests
+        if: matrix.directory == 'cloudflare'
+        # The database job runs the full connector settings suite in its own process on each engine.
+        run: npm test -- --test-concurrency=2 --test-skip-pattern '^connector settings use the selected database on '
+        working-directory: cloudflare
+      - if: matrix.directory != 'cloudflare'
+        run: npm test -- --test-concurrency=2
         working-directory: ${{ matrix.directory }}
       - if: matrix.directory == 'cloudflare'
         run: npm run check:i18n
@@ -166,7 +174,13 @@ jobs:
       # The local Hyperdrive proxy can keep Node open after these suites finish their cleanup hooks.
       - name: Run the Worker on the database, on D1 and MySQL
         working-directory: cloudflare
-        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-skip-pattern '^sign-in and account state stay consistent' test/direct_service.test.mjs
+        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-skip-pattern '^(sign-in and account state stay consistent|parallel model reservations respect server capacity)' test/direct_service.test.mjs
+      - name: Verify concurrent model reservations on D1 and MySQL
+        working-directory: cloudflare
+        run: |
+          for backend in d1 mysql; do
+            node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-name-pattern "^parallel model reservations respect server capacity on ${backend}$" test/direct_service.test.mjs
+          done
       - name: Verify sign-in and account state in a separate Worker process on D1 and MySQL
         working-directory: cloudflare
         run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-name-pattern '^sign-in and account state stay consistent' test/direct_service.test.mjs

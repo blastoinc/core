@@ -20,7 +20,7 @@ export async function withHubProvider<T>(env: Env, target: HubProviderTarget, wo
       { kind, id, user_id: target.user, data: "null", expires_at: 0 })
     const key = [kind, id, owner]
     for (;;) {
-      await store.atomic([initialize])
+      await store.run(initialize.sql, initialize.params)
       const now = Date.now()
       const result = await store.run("UPDATE core_auth_flows SET data=?, expires_at=?, revision=revision+1 " +
         "WHERE kind=? AND id=? AND expires_at<=?", [owner, now + ttl, kind, id, now])

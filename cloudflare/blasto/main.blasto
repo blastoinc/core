@@ -24,7 +24,7 @@ import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordE
 import { stackRoute, stackAllowed, stackVersion, stackReport, stackConnected, stackAction, stackPending, stackAutomatic, releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
 import { workerNeeds, workerReport, syncJobStatus, syncReview, syncStorageJobs, syncSnapshotUnchanged, syncEventLimit, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
-import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubRepoPaging, githubMatch, githubCacheWindow, githubCacheState, githubCacheFailure, githubRoute, githubAppId, githubCreate, githubCreateStatus, githubRepoPageLink, githubRepoPageResult } from "./vcs.blasto";
+import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubRepoPaging, githubMatch, githubCacheWindow, githubCacheState, githubCacheFailure, githubRoute, githubAppId, githubCreate, githubCreateStatus, githubRepoPageLink, githubRepoPageResult, providerHttpSuccess } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspaceCommandUpdate, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFrameLifetime, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute, mailStep } from "./mail.blasto";
@@ -1815,6 +1815,15 @@ test(githubOrg("bad_org") === false);
 test(githubQuery("") === true);
 test(githubQuery("core") === true);
 test(githubRepoPaging("") === "{\"pageSize\":100,\"maxPages\":100,\"parallel\":4,\"waitMs\":5000,\"pollMs\":250}");
+test(providerHttpSuccess("{\"\":\"i199\"}") === false);
+test(providerHttpSuccess("{\"\":\"i200\"}") === true);
+test(providerHttpSuccess("{\"\":\"i204\"}") === true);
+test(providerHttpSuccess("{\"\":\"i299\"}") === true);
+test(providerHttpSuccess("{\"\":\"i300\"}") === false);
+test(providerHttpSuccess("{\"\":\"i401\"}") === false);
+test(providerHttpSuccess("{\"\":\"i500\"}") === false);
+test(providerHttpSuccess("{\"\":\"n200.5\"}") === false);
+test(providerHttpSuccess("{\"\":\"z\"}") === false);
 test(githubRepoPageLink("{\"\":\"o5\",\"/origin\":\"s22:https://api.github.com\",\"/path\":\"s11:/user/repos\",\"/page\":\"i5\",\"/page_size\":\"i2\",\"/per_page\":\"s1:2\"}") === true);
 test(githubRepoPageLink("{\"\":\"o5\",\"/origin\":\"s22:https://api.github.net\",\"/path\":\"s11:/user/repos\",\"/page\":\"i5\",\"/page_size\":\"i2\",\"/per_page\":\"s1:2\"}") === false);
 test(githubRepoPageLink("{\"\":\"o5\",\"/origin\":\"s22:https://api.github.com\",\"/path\":\"s11:/user/teams\",\"/page\":\"i5\",\"/page_size\":\"i2\",\"/per_page\":\"s1:2\"}") === false);
@@ -3284,6 +3293,7 @@ function main(op: string, value: string): void {
     if (op === "githubRepoPaging") { console.log(githubRepoPaging(value)); }
     if (op === "githubRepoPageLink") { console.log(githubRepoPageLink(value).toString()); }
     if (op === "githubRepoPageResult") { console.log(githubRepoPageResult(value)); }
+    if (op === "providerHttpSuccess") { console.log(providerHttpSuccess(value)); }
     if (op === "githubMatch") { console.log(githubMatch(value)); }
     if (op === "githubCacheWindow") { console.log(githubCacheWindow(value)); }
     if (op === "githubCacheState") { console.log(githubCacheState(value)); }
