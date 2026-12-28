@@ -118,9 +118,24 @@ export class ManagedStore {
     return writes
   }
 
+  private async commit(store: Store, seatLimit: number) {
+    const writes = await this.changes()
+    if (writes.length) {
+      // A move first fences the source. Stale writers cannot succeed even
+      // when dispatch began before the fence or the object ran twice.
+      await store.atomic([{ sql: "UPDATE blasto_workspace SET revision=revision+1 WHERE slot=1 AND " +
+        "workspace_id=? AND cluster_name=? AND serving=1 AND revision=? AND seat_limit=?",
+        params: [...this.identity, this.revision!, seatLimit], requireChanges: 1 }, ...writes])
+      this.revision!++
+      this.ctx.storage.sql.exec("DELETE FROM cloud_changes")
+    } else if (!(await store.query(head + " AND revision=?", [...this.identity, this.revision!])).length) {
+      throw new StorageUnavailable()
+    }
+  }
+
   // Serialize only a single handler invocation. A long poll waits outside this
   // section so a heartbeat can still complete the job it is waiting for.
-  async run<T>(prepare: () => void, initialize: (config: Config) => Promise<void>, handler: (seatLimit: number) => Promise<T>): Promise<T> {
+  async run<T>(prepare: () => void, initialize: (config: Config) => Promise<void>, handler: (seatLimit: number, checkpoint: () => Promise<void>) => Promise<T>): Promise<T> {
     const previous = this.serial
     let release!: () => void
     this.serial = new Promise<void>(resolve => { release = resolve })
@@ -140,19 +155,19 @@ export class ManagedStore {
       // The operator can temporarily lower the ceiling while a smaller
       // subscription is pending. A concurrent invitation must lose its commit.
       const seatLimit = Number(row.seat_limit)
-      const response = await handler(seatLimit)
-      const writes = await this.changes()
-      if (writes.length) {
-        // A move first fences the source. Stale writers cannot succeed even
-        // when dispatch began before the fence or the object ran twice.
-        await store.atomic([{ sql: "UPDATE blasto_workspace SET revision=revision+1 WHERE slot=1 AND " +
-          "workspace_id=? AND cluster_name=? AND serving=1 AND revision=? AND seat_limit=?",
-          params: [...this.identity, this.revision!, seatLimit], requireChanges: 1 }, ...writes])
-        this.revision!++
-        this.ctx.storage.sql.exec("DELETE FROM cloud_changes")
-      } else if (!(await store.query(head + " AND revision=?", [...this.identity, this.revision!])).length) {
-        throw new StorageUnavailable()
+      const checkpoint = async () => {
+        if (this.broken) throw new StorageUnavailable()
+        try {
+          await this.commit(store, seatLimit)
+        } catch {
+          // Even a handler that translates a storage error to an HTTP response
+          // must not retry an ambiguous commit or use the working copy again.
+          this.broken = true
+          throw new StorageUnavailable()
+        }
       }
+      const response = await handler(seatLimit, checkpoint)
+      await checkpoint()
       return response
     } catch {
       // A lost commit reply is ambiguous. Never reuse any in-memory state after

@@ -1,5 +1,7 @@
 // What Core does by the clock once the database holds its data. Until then the Durable Object's alarm does it.
 import type { Env } from "./index"
+import { expireAuthRecords } from "./db/auth_maintenance"
+import { expireAuthAttempts } from "./db/auth_rate"
 import { drain } from "./db/outbox"
 import { withFleet } from "./db/request"
 import { serves } from "./db/serve"
@@ -21,11 +23,13 @@ export async function scheduled(_: ScheduledController, env: Env) {
   // The text an agent was writing goes with its lease.
   const store = await openStore(env)
   try {
+    await expireAuthAttempts(store)
+    await expireAuthRecords(store)
     await store.run("DELETE FROM core_job_live WHERE NOT EXISTS (SELECT 1 FROM core_jobs j WHERE j.project_id=core_job_live.project_id " +
       "AND j.task_id=core_job_live.task_id AND j.lease_id=core_job_live.lease_id AND j.status='running')", [])
   } finally {
     await store.close()
   }
-  // Last, since it waits on other services: the email and token renewals that are due.
+  // Last, since it waits on other services: the email, logout and token renewals that are due.
   await drain(env)
 }

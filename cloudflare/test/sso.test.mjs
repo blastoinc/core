@@ -8,24 +8,25 @@ import "./fixtures/program.mjs"
 
 globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
 const { outputFiles } = buildSync({
-  stdin:{ contents:'export * from "./src/sso"; export * from "./sso-broker/src/keys"; export {Access} from "./src/access"',
+  stdin:{ contents:'export * from "./src/sso"; export * from "./sso-broker/src/keys"; export {Access} from "./src/access"; export {databaseSso} from "./src/db/sso"',
     resolveDir:fileURLToPath(new URL("../",import.meta.url)) },bundle:true,write:false,format:"esm", alias,
 })
-const api=await import("data:text/javascript;base64,"+Buffer.from(outputFiles[0].contents).toString("base64"))
+const moduleURL="data:text/javascript;base64,"+Buffer.from(outputFiles[0].contents).toString("base64")
+const api=await import(moduleURL)
 const config={...api.defaults,sso_broker_enabled:true,providers:["google","github","x"],client_id:"app",
   instance_id:"one",org_id:"org",revision:"v1",client_secret:"test"}
 const claims={sub:"abc",aud:"app",azp:"app",instance_id:"one",org_id:"org",nonce:"nonce",sid:"session",
   idp:"google",upstream_iss:"https://accounts.google.com",upstream_sub:"123",email:"sam@example.com",
   email_verified:true,email_authoritative:true,amr:["mfa"],groups:["dev"]}
 
-function fixture() {
+function fixture(runtime=api) {
   const state={sso:config,owner:{username:"owner",key:api.random()},users:{
     sam:{id:"sam",active:true,email:claims.email},jane:{id:"jane",active:true,email:"jane@example.com"},
   },connections:{sam:["work"]}}
-  const fleet={get:k=>structuredClone(state[k]),put:(k,v)=>state[k]=structuredClone(v),
+  const fleet={get:k=>structuredClone(state[k]),put:(k,v)=>state[k]=structuredClone(v),guardAuthFlow:()=>{},
     checkSeats:()=>{},ssoTenants:()=>({users:{},shares:{},provision:data=>state.provision=data})}
-  const access=new api.Access(fleet)
-  const request=(path,init,caller=null)=>api.route(fleet,access,new Request("https://app.example.com"+api.prefix+path,init),caller,"error")
+  const access=new runtime.Access(fleet)
+  const request=(path,init,caller=null,effects)=>runtime.route(fleet,access,new Request("https://app.example.com"+runtime.prefix+path,init),caller,"error",effects)
   return {state,fleet,access,request}
 }
 
@@ -134,9 +135,65 @@ test("native handoffs require the verifier, expire and cannot be repeated",async
     state:"mobile", challenge:await api.digest(verifier), expires:Date.now()/1000+60, sid:"session" } }
   const redeem=v=>request("handoff",{method:"POST",body:JSON.stringify({code,verifier:v,state:"mobile"})})
   assert.equal((await redeem(api.random())).status,400)
-  const session=await (await redeem(verifier)).json()
+  const response=await redeem(verifier)
+  assert.equal(response.status,200)
+  const session=await response.json()
   assert.equal((await api.identify(fleet,access,session.token)).user.id,"sam")
   assert.equal((await redeem(verifier)).status,400)
+})
+
+test("database callbacks spend a flow before the broker call and recheck local configuration", async t => {
+  const api=await import(moduleURL+"#database-sso")
+  const {request,state,fleet}=fixture(api)
+  const discovery={issuer:api.issuer,jwks_uri:api.issuer+"/.well-known/jwks.json",
+    token_endpoint:api.issuer+"/token",authorization_endpoint:api.issuer+"/authorize"}
+  const jwks=await api.jwks(fleet)
+  let exchanged=0, duringExchange=()=>{}, claimsToken=""
+  t.mock.method(globalThis,"fetch",async (url,opts)=>{
+    if (url.endsWith("/token")) {
+      assert.equal(state.sso_flows[opts.body.get("code")],undefined)
+      exchanged++
+      duringExchange()
+      return Response.json({id_token:claimsToken})
+    }
+    return Response.json(url.endsWith("/jwks.json") ? jwks : discovery)
+  })
+  const store={
+    async query(_sql,[kind,id]) {
+      assert.equal(kind,"sso_flows")
+      const item=state.sso_flows?.[id]
+      return item ? [{data:JSON.stringify(item),revision:1}] : []
+    },
+    async run(_sql,[kind,id,revision]) {
+      assert.equal(kind,"sso_flows")
+      assert.equal(revision,1)
+      const changes=Number(!!state.sso_flows?.[id])
+      delete state.sso_flows[id]
+      return {changes}
+    },
+  }
+  const callback=async () => {
+    const start=await request("start"), q=new URL(start.headers.get("Location")).searchParams
+    const id=q.get("state"), headers={Cookie:start.headers.get("Set-Cookie").split(";")[0]}
+    claimsToken=await api.sign(fleet,{...claims,nonce:q.get("nonce")})
+    return () => {
+      const broker=api.databaseSso(store)
+      return broker.respond(()=>request("callback?code="+id+"&state="+id,{headers},null,broker.effects))
+    }
+  }
+  const redeem=await callback()
+  const replies=await Promise.all([redeem(),redeem()])
+  assert.deepEqual(replies.map(r=>r.headers.get("Location")).sort(),["/","/?sso=error"])
+  assert.equal(exchanged,1)
+  assert.equal(Object.keys(state.sso_sessions).length,1)
+
+  const stale=await callback()
+  duringExchange=()=>{ state.sso={...state.sso,revision:"updated"} }
+  const denied=await stale()
+  assert.equal(denied.headers.get("Location"),"/?sso=error")
+  assert.equal(denied.headers.get("Set-Cookie"),null)
+  assert.equal(exchanged,2)
+  assert.equal(Object.keys(state.sso_sessions).length,1)
 })
 
 test("policy runtime failures in the SSO dispatcher propagate instead of HTTP 400 or a sign-in error", async () => {

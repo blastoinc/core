@@ -22,18 +22,20 @@ import * as sso from "./sso"
 import * as idp from "./idp"
 import { AI_ROUTE, aiPlan, aiRefusal } from "./ai_route"
 import { Access, CHAT_PATH, chatSetting, isTheme, MFA_COOKIE, savePreference, THEME_PATH, themeCookie, userChatSendMode, userPreferences, userTheme, type Caller } from "./access"
-import { account, cookie, cookieSession, endSessions, equal, hash, legacyGithub, liveSession, sessionCookie, signedIn, type Owner } from "./auth"
+import { account, cookie, cookieSession, endSessions, equal, hash, legacyGithub, liveSession, sessionCookie, signedIn, type accessLogin, type Owner, type Session } from "./auth"
 import { allows } from "./blasto-policy"
 import { Refused, hasPermission } from "./rbac"
 import { html, loginPage } from "./ui"
 import { association } from "./well_known"
 import { handles as qrHandles, isPublic as qrPublic, route as qrRoute } from "./qr_login"
 import { clientIp, guard, loginCsp, siteKey } from "./turnstile"
+import type { redeem } from "./signup"
+import { AuthPause } from "./db/auth_effects"
 
 import type { Env } from "./index"
 import { tenantRoute, validateUserId, userKey } from "./tenants"
 import { BrowserSessions, reply } from "./browser"
-import { Fleet, transition } from "./fleet"
+import { Fleet, transition, type GithubBrowserEffects } from "./fleet"
 import { taskTitle } from "./titles"
 import { API, Busy, ComponentUpdates } from "./component_updates"
 import { StackUpdates, stackPath } from "./stack_updates"
@@ -62,6 +64,12 @@ export function readJob(data: unknown): Job {
   return job
 }
 
+export function syncedJobResponse(fleet: Fleet, current: string, id: string, job: Job, events: unknown[]) {
+  job.title ||= taskTitle(job.prompt ?? "", job.task_id)
+  ensureReview(job, "sync/" + id)
+  return Response.json(fleet.connections("", current).redact({ ...job, events }))
+}
+
 export function ownsSyncWorker(id: string, current: string) {
   return current === "owner" ? !id.startsWith("user_sync:") : id.startsWith(userKey("user_sync", current) + "/")
 }
@@ -74,6 +82,47 @@ export interface Snapshot {
   providers: Record<string, unknown>
   jobs: Job[]
 }
+/** Keep the synced portion of the dashboard consistent across the two stores. */
+export function syncedSnapshot(prefix: string, workers: Record<string, unknown>[], jobRows: Record<string, unknown>[]) {
+  const provider_metrics: Record<string, unknown> = {}
+  const providers: Record<string, unknown> = {}
+  let version = "0.2.2",
+    max_jobs = 0,
+    paused = false
+  for (const row of workers) {
+    const state: Snapshot = JSON.parse(String(row.data))
+    for (const [k, m] of Object.entries(state.provider_metrics ?? {}))
+      provider_metrics[String(row.id).slice(0, 8) + "/" + k] = m
+    version = state.version
+    max_jobs += state.max_jobs
+    paused ||= state.paused
+    for (const [key, value] of Object.entries(state.providers)) {
+      providers[String(row.id).slice(0, 8) + "/" + key] = value
+    }
+  }
+  const counts: Record<string, number> = {
+    waiting: 0, running: 0, review: 0, needs_human: 0, blocked: 0, paused: 0, stopped: 0,
+  }
+  const jobs = jobRows
+    .map((row) => {
+      const job = readJob(row.data)
+      ensureReview(job, "sync/" + prefix + job.task_id)
+      if (Object.hasOwn(counts, job.status)) counts[job.status]++
+      return job
+    })
+  return {
+    ...API,
+    provider_metrics,
+    version,
+    providers,
+    max_jobs,
+    paused,
+    counts,
+    jobs,
+    workers: workers.map(({ id, seen }) => ({ id, seen })),
+  }
+}
+
 export interface Heartbeat {
   project: string
   worker: string
@@ -112,12 +161,22 @@ export interface Host {
   componentUpdates(): ComponentUpdates
   broadcast(project?: string): void
   subscribe(project: string): Response
-  sync(body: Heartbeat, owner: MailState, notify: Notify, current: string): any
+  jobDetail?: (project: string, id: string, current: string) => Promise<Response>
+  dashboard?: (url: URL, project: string, current: string, lang: Language,
+    readable: (project: string) => boolean, settings: boolean) => Promise<Response>
+  sync(body: Heartbeat, owner: MailState, notify: Notify, current: string, lang?: Language): Response | Promise<Response>
   stopSynced(current: string, stop: Record<string, string>): any
   snapshot(prefix: string, current: string): any
   enqueue(worker: string, kind: string, data: object): any
   /** In place of sending a notification at once: a host that sends it after its change is saved. */
   notify?: Notify
+  notifyLogout?: (origin: string, ended: Session[]) => void
+  guard?: typeof guard
+  verifyAccess?: typeof accessLogin
+  redeemInvite?: typeof redeem
+  ssoEffects?: sso.BrokerEffects
+  githubBrowser?: GithubBrowserEffects
+  propagateStorageErrors?: boolean
   /** In place of renewing a user's OAuth tokens at once: a host that does it after its change is saved. */
   renewOAuth?: (origin: string, user: string) => Promise<void> | void
 }
@@ -157,7 +216,7 @@ export class CoreService {
         || (!!owner?.token && equal(digest, owner.token))
       const apiClient = token && path.startsWith("/api/")
       const session = apiClient ? null : await cookieSession(this.host.fleet, owner, request)
-      const existing = !apiClient && (session ? session.user_id === "owner" : await signedIn(owner, request))
+      const existing = !apiClient && (session ? session.user_id === "owner" : await signedIn(owner, request, this.host.verifyAccess))
       const local: Caller | null = existing || bearer ? null
         : session && !token ? { user: this.host.access.users()[session.user_id], kind: "session" } : await sso.identify(this.host.fleet,this.host.access,token || sessionCookie(request))
           ?? await idp.appCaller({ fleet: this.host.fleet, access: this.host.access }, request.method + " " + path, token)
@@ -186,7 +245,10 @@ export class CoreService {
       const admin = !!caller
       const notify = this.host.notify ?? notifier(this.host.env, promise => this.host.ctx.waitUntil(promise), this.host.fleet)
       const provider: idp.Context = { fleet: this.host.fleet, access: this.host.access, env: this.host.env, origin: url.origin, lang,
-        service: bearer, session, caller, verified, notify }
+        service: bearer, session, caller, verified, notify, guard: this.host.guard,
+        propagate: (error: unknown) => {
+          if (error instanceof AuthPause || (this.host.propagateStorageErrors && (error instanceof StorageUnavailable || error instanceof Conflict))) throw error
+        } }
       if (idp.handles(path)) {
         this.host.initialize()
         if (post && ["/token", "/introspect"].includes(path)) {
@@ -223,7 +285,7 @@ export class CoreService {
           if (!caller) return refuse(401)
           this.host.access.authorize(caller, request.method, path, "default", verified)
         }
-        const response = await sso.route(this.host.fleet,this.host.access,request,caller,t("sso_error",lang))
+        const response = await sso.route(this.host.fleet,this.host.access,request,caller,t("sso_error",lang), this.host.ssoEffects)
         if (session && post && path === sso.prefix+"logout") endSessions(this.host.fleet, s => s.sid === session.sid)
         orphans()
         return response
@@ -258,7 +320,7 @@ export class CoreService {
         intake ? await intakeBody(request) :
         form ? Object.fromEntries(new URLSearchParams(await request.text())) : JSON.parse((await request.text()) || "{}")
       if (post) {
-        const blocked = await guard(path, body, this.host.env, clientIp(request), url.hostname, lang, "core")
+        const blocked = await (this.host.guard ?? guard)(path, body, this.host.env, clientIp(request), url.hostname, lang, "core")
         if (blocked) return blocked
       }
       if (path.startsWith("/api/updates/") && (!body || typeof body !== "object" || Array.isArray(body)))
@@ -345,9 +407,11 @@ export class CoreService {
           if (get && path === "/api/help/docs") return Response.json(docs(language, identity), { headers })
           if (post && path === "/api/help/ask") {
             const suffix = Array.from(new TextEncoder().encode(identity), b => b.toString(16).padStart(2, "0")).join("")
-            if (this.host.env[`BLASTO_AI_${suffix}`])
+            if (this.host.env[`BLASTO_AI_${suffix}`]) {
               this.host.fleet.trust(caller.user.id, source, policy =>
                 policy.reserveRun({}, "model.infer", { product: body.product ?? "core" }, this.host.env))
+              await this.host.fleet.commitUsage?.()
+            }
             try {
               return Response.json(await ask(this.host.env, identity, language, body), { headers })
             } catch (e) {
@@ -425,7 +489,7 @@ export class CoreService {
         if (claiming) this.host.claimingOwner = true
         try {
           return await account(this.host.fleet, owner, path, request.method, body, signed, admin, apiToken,
-            legacyGithub(this.host.env), notify, this.host.env, lang, session)
+            legacyGithub(this.host.env), notify, this.host.env, lang, session, this.host.redeemInvite)
         } finally {
           if (claiming) this.host.claimingOwner = false
         }
@@ -498,7 +562,7 @@ export class CoreService {
         const api = admin && path.startsWith("/api/github/")
         if (api) await this.host.fleet.refreshOAuth(url.origin, current)
         const hub = api ? await this.host.hub.github(current, url.origin) : []
-        const res = await this.host.fleet.github(url, request, body, admin, notify, lang, current, hub)
+        const res = await this.host.fleet.github(url, request, body, admin, notify, lang, current, hub, this.host.githubBrowser)
         if (res.ok && post && path.startsWith("/api/github/pulls/")) {
           this.host.broadcast(pid)
           const database = this.host.fleet.get("storage")?.database
@@ -540,7 +604,8 @@ export class CoreService {
       if (path === "/api/update" || path.startsWith("/api/update/"))
         return await this.host.updater.handle(url, request.method, admin, lang)
       if (admin && post && path === "/api/sync/heartbeat")
-        return this.host.sync(scrub(this.host.fleet.connections("", current).redact(body, true)), recipient(this.host.fleet, owner, current), notify, current)
+        return await this.host.sync(scrub(this.host.fleet.connections("", current).redact(body, true)),
+          recipient(this.host.fleet, owner, current), notify, current, lang)
 
       if (admin && post && ["/api/nodes/tokens", "/api/nodes/container"].includes(path)) {
         const tid = crypto.randomUUID(),
@@ -555,6 +620,13 @@ export class CoreService {
       const github = claimOwner && !completing
         ? { owner: claimOwner, accounts: await this.host.hub.github(claimOwner, url.origin) } : undefined
       if (github) this.host.fleet.rememberGithub(github.accounts)
+      if (admin && get && path === "/api/events") return this.host.subscribe(pid)
+      const detail = admin && get && path.match(/^\/api\/jobs\/([\w.-]+)$/)
+      if (detail && "jobDetail" in this.host)
+        return await this.host.jobDetail!(pid, detail[1], current)
+      if (caller && get && ["/api/state", "/api/workers"].includes(path) && "dashboard" in this.host)
+        return await this.host.dashboard!(url, pid, current, lang, project => hasPermission(caller.user, "project:read", project),
+          hasPermission(caller.user, "settings:read"))
       const execute = () =>
         this.host.fleet.run(
           url,
@@ -609,7 +681,6 @@ export class CoreService {
           this.host.fleet.saveFileNodes(access.nodes)
         }
       }
-      if (admin && get && path === "/api/events") return this.host.subscribe(pid)
       if (res?.ok && post && path === "/api/nodes/ai-chat") return await this.host.fleet.providerChat(body, lang)
       if (res?.ok && post && path === "/api/nodes/workers-ai") return await this.host.fleet.workersAI(body, lang, body.owner_user_id)
       if (res?.ok && post && path === "/api/nodes/container" && this.host.fleet.containerBinding) {
@@ -623,8 +694,12 @@ export class CoreService {
       return this.legacy(prefix, path, get, post, body, current)
     } catch (e) {
       if (isBlastoRuntimeError(e)) throw e
+      if (e instanceof AuthPause || sso.isBrokerPause(e)) throw e
       // The database could not answer, or a part of Core has not moved to it. Never an invalid request.
-      if (e instanceof StorageUnavailable || e instanceof Conflict) return storageFailure(e)
+      if (e instanceof StorageUnavailable || e instanceof Conflict) {
+        if (this.host.propagateStorageErrors) throw e
+        return storageFailure(e)
+      }
       if (e && typeof e === "object" && "response" in e && (e as { response: Response }).response instanceof Response)
         return (e as { response: Response }).response
       if (e instanceof Reject) return e.response(lang)
@@ -644,7 +719,10 @@ export class CoreService {
       return contract ? reply({ error }, 400) : failure(400, error)
     } finally {
       const ended = this.host.fleet.ended?.splice(0) ?? []
-      if (ended.length) this.host.ctx.waitUntil(idp.notifyLogout(this.host.fleet, this.host.env, url.origin, ended))
+      if (ended.length) {
+        if (this.host.notifyLogout) this.host.notifyLogout(url.origin, ended)
+        else this.host.ctx.waitUntil(idp.notifyLogout(this.host.fleet, this.host.env, url.origin, ended))
+      }
     }
   }
 
@@ -691,13 +769,12 @@ export class CoreService {
       const job = readJob(row.data)
       if (!this.host.fleet.jobAccess(current)(job, prefix.slice(0, -1) || "default")) return failure(404)
       if (get && !match[2]) {
-        ensureReview(job, "sync/" + id)
         const events = this.host.sql
           .exec("SELECT data FROM events WHERE job=? ORDER BY id DESC LIMIT 100", id)
           .toArray()
           .reverse()
           .map((e) => JSON.parse(String(e.data)))
-        return Response.json(this.host.fleet.connections("", current).redact({ ...job, events }))
+        return syncedJobResponse(this.host.fleet, current, id, job, events)
       }
       if (post && ["resume", "answer", "append"].includes(match[2]) &&
           this.host.fleet.trust(job.owner_user_id ?? "owner", "api", policy => policy.paused(job), true))

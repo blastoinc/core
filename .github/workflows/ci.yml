@@ -2,11 +2,52 @@ name: CI
 
 on:
   workflow_dispatch:
+  push:
+    branches: [codex/managed-cloud]
 
 permissions:
   contents: read
 
 jobs:
+  build-reviewed-core:
+    name: Compile managed Core for review
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: wasm32-wasip1
+      - name: Use the pinned release compiler and run native and WASM tests
+        working-directory: cloudflare
+        run: |
+          curl --fail --location --retry 3 https://github.com/blastoinc/blasto/releases/download/v0.8.0/blasto-0.8.0-linux-x64.tar.gz -o "$RUNNER_TEMP/blasto.tgz"
+          echo "9d486d8cab8952cda69fd4617a9a60959adf794c836b388c3fc2ce67ff940a3a  $RUNNER_TEMP/blasto.tgz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/blasto.tgz" -C "$RUNNER_TEMP" blasto
+          export BLASTO_BIN="$RUNNER_TEMP/blasto"
+          npm run test:blasto
+          npm run build:blasto
+          node scripts/build-blasto.mjs --check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reviewed-core
+          path: |
+            cloudflare/generated/blasto/SHA256SUMS
+            cloudflare/generated/blasto/program.wasm
+          retention-days: 1
+      - name: Return checksummed compiled files to the private review
+        working-directory: cloudflare/generated/blasto
+        run: |
+          for file in SHA256SUMS program.wasm; do
+            printf 'BLOB %s %s\n' "$file" "$(git hash-object "$file")"
+            base64 -w 4096 "$file" | sed 's/^/BUILT /'
+            echo "END $file"
+          done
+
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -39,9 +80,14 @@ jobs:
           test_fallback test_job_lifecycle
 
   cloudflare-config:
+    needs: build-reviewed-core
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: reviewed-core
+          path: cloudflare/generated/blasto
       - run: |
           python - <<'PY'
           import json, pathlib, re
@@ -64,16 +110,21 @@ jobs:
           node cloudflare/telemetry-tail/scripts/build-blasto.mjs --check
 
   cloudflare-tests:
+    needs: build-reviewed-core
     runs-on: ubuntu-latest
     strategy:
       matrix:
         directory: [cloudflare, cloudflare/oauth-broker, cloudflare/telemetry-tail]
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: reviewed-core
+          path: cloudflare/generated/blasto
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci --ignore-scripts && npm run check && npm test
+      - run: npm ci --ignore-scripts && npm run check && npm test -- --test-concurrency=2
         working-directory: ${{ matrix.directory }}
       - if: matrix.directory == 'cloudflare'
         run: npm run check:i18n
@@ -102,12 +153,13 @@ jobs:
           node --test switcher-dom.mjs
 
   database:
+    needs: build-reviewed-core
     runs-on: ubuntu-latest
     services:
       mysql:
         image: mysql:8.4
         env:
-          MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+          MYSQL_ROOT_PASSWORD: ci-root-placeholder
           MYSQL_DATABASE: core
           MYSQL_USER: blasto
           MYSQL_PASSWORD: ci-placeholder
@@ -118,12 +170,22 @@ jobs:
       MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: reviewed-core
+          path: cloudflare/generated/blasto
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Use READ COMMITTED for database tests
+        env:
+          CI_MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+        run: |
+          docker exec --env MYSQL_PWD=ci-root-placeholder "$CI_MYSQL_CONTAINER" mysql --user=root \
+            --execute='SET GLOBAL TRANSACTION ISOLATION LEVEL READ COMMITTED'
       # This step runs first so MySQL caches the login that the Worker driver then reuses without TLS.
       - name: Connect the Python runtime to MySQL
         run: |
@@ -137,6 +199,9 @@ jobs:
       - name: Verify recovery of a managed workspace on MySQL
         working-directory: cloudflare
         run: node --test test/managed.test.mjs
+      - name: Verify dashboard row and sync worker contracts on D1 and MySQL
+        working-directory: cloudflare
+        run: node --test --test-concurrency=1 test/dashboard_rows.test.mjs test/sync_workers_direct.test.mjs
       - name: Run the direct store contract on D1 and MySQL
         working-directory: cloudflare
         run: node --test test/direct_store.test.mjs test/direct_concurrency.test.mjs test/migrate_direct.test.mjs
@@ -164,9 +229,14 @@ jobs:
         run: node --test test/cutover.test.mjs
 
   self-hosting:
+    needs: build-reviewed-core
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: reviewed-core
+          path: cloudflare/generated/blasto
       - name: Check Compose profiles
         env:
           CORE_SECRET_KEY: ci-placeholder

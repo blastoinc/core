@@ -1,5 +1,8 @@
 import type { Unit } from "./db/unit"
 
+export type OidcGrantKind = "code" | "refresh"
+export type AuthFlowKind = "qr_challenges" | "sso_handoffs"
+
 /**
  * Where the fleet logic keeps its state. Today that is the Durable Object's SQLite. Once Core
  * serves from the selected database, each request gets a state of its own, loaded from the tables.
@@ -31,6 +34,9 @@ export interface FleetState {
   alone<T>(work: () => Promise<T>): Promise<T>
   /** Only where requests run side by side: a job was started under this project's limit on running jobs. */
   hold?(project: string): void
+  /** Require the selected credential to still be live when its redemption commits. */
+  guardOidcGrant?(kind: OidcGrantKind, digest: string): void
+  guardAuthFlow?(kind: AuthFlowKind, id: string): void
   /**
    * Only for a state that holds part of the document: wrap it so that a field that was not loaded
    * is refused, not read as empty. Such a state is already in its current shape, so the fleet
@@ -118,6 +124,8 @@ export function unitState(unit: Unit): FleetState {
     // Requests do not wait for each other here. The commit decides which of two that clash is kept.
     alone: work => work(),
     hold(project) { unit.hold(project) },
+    guardOidcGrant: (kind, digest) => unit.guardOidcGrant(kind, digest),
+    guardAuthFlow: (kind, id) => unit.guardAuthFlow(kind, id),
     partial: doc => unit.guarded(doc),
   }
 }

@@ -13,17 +13,17 @@ import { Access } from "./access"
 import { DurableObject } from "cloudflare:workers"
 
 import type { Env } from "./index"
-import { userKey } from "./tenants"
 import { BrowserSessions } from "./browser"
 import { Fleet } from "./fleet"
-import { workerReport } from "./routing"
-import { API, ComponentUpdates } from "./component_updates"
+import { ComponentUpdates } from "./component_updates"
 import { StackUpdates } from "./stack_updates"
 import { Updater } from "./update"
 import { ensureReview } from "./review"
 import { JobWaits, revised } from "./job_waits"
 import { Cutover } from "./cutover"
-import { CoreService, readJob, reviewResult, ownsSyncWorker, type Heartbeat, type Host, type Snapshot } from "./core_service"
+import { CoreService, readJob, ownsSyncWorker, syncedSnapshot, type Heartbeat, type Host } from "./core_service"
+import { reportedSyncJobs, reviewSyncJob, syncAudit, syncEventHistory, syncJobId, syncLiveReport, syncNotify,
+  syncStatuses, syncStops, syncWorkerName } from "./sync_heartbeat"
 
 export class ForemanState extends DurableObject<Env> {
   claimingOwner = false
@@ -80,9 +80,11 @@ export class ForemanState extends DurableObject<Env> {
       if (JSON.stringify(this.fleet.get("storage")) !== JSON.stringify(config)) this.fleet.put("storage", config)
       await this.fleet.loadConnections()
       await this.wakeSchedules()
-    }, seatLimit => {
+    }, async (seatLimit, checkpoint) => {
       this.fleet.cloudSeatLimit = seatLimit
-      return work()
+      this.fleet.commitUsage = checkpoint
+      try { return await work() }
+      finally { this.fleet.commitUsage = undefined }
     })
   }
 
@@ -182,46 +184,35 @@ export class ForemanState extends DurableObject<Env> {
   sync(body: Heartbeat, owner: MailState, notify: Notify, current: string) {
     this.fleet.ensureProject(body.project)
     const { state, heartbeat, events, ack } = body
-    const prefix = body.project === "default" ? "" : body.project + "/"
-    const worker = current === "owner" ? prefix + body.worker : userKey("user_sync", current) + "/" + prefix + body.worker
+    const worker = syncWorkerName(body.project, body.worker, current), key = (task: string) => syncJobId(body.project, task)
     if (!ownsSyncWorker(worker, current)) return failure(400)
     const { jobs: reported, ...summary } = state
-    // Until the worker applies a delete it still reports the job. Do not bring it back meanwhile.
-    const deleting = new Set(this.sql.exec("SELECT id, data FROM pending WHERE worker=? AND kind='task'", worker).toArray()
-      .filter(row => !ack.includes(String(row.id))).map(row => JSON.parse(String(row.data)))
-      .filter(command => command.action === "delete").map(command => command.task_id))
-    const jobs = reported.filter(job => !deleting.has(job.task_id))
+    const pending = this.sql.exec("SELECT id, kind, data FROM pending WHERE worker=? AND kind='task'", worker).toArray()
+      .map(row => ({ id: String(row.id), kind: String(row.kind), data: String(row.data) }))
+    const jobs = reportedSyncJobs(reported, pending, ack)
     const tasks = new Set(jobs.map(job => job.task_id))
     for (const job of jobs) {
-      const [row] = this.sql.exec("SELECT data FROM jobs WHERE id=?", prefix + job.task_id).toArray()
+      const [row] = this.sql.exec("SELECT data FROM jobs WHERE id=?", key(job.task_id)).toArray()
       if (row && (readJob(row.data).owner_user_id ?? "owner") !== current) return failure(409)
       job.owner_user_id = current
     }
-    const { capabilities = {}, telemetry = {} } = workerReport(body)
-    const { max_concurrency, active_jobs }: Record<string, unknown> = body.capabilities ?? {}
-    this.synced.set(worker, { node_id: worker, worker_id: worker, kind: "sync", version: state.version,
-      last_heartbeat: Date.now() / 1000, telemetry,
-      capabilities: { toolchains: {}, features: [], ...capabilities, max_concurrency, active_jobs } })
+    this.synced.set(worker, syncLiveReport(body, worker, Date.now()))
     const [prev] = this.sql.exec("SELECT data FROM workers WHERE id=?", worker).toArray()
     const stored = new Map(this.sql.exec("SELECT id, data FROM jobs WHERE worker=?", worker).toArray()
       .map((r) => [String(r.id), String(r.data)]))
     const same = prev && String(prev.data) === JSON.stringify(summary) && !events.length && !ack.length &&
       stored.size === jobs.length &&
-      jobs.every((job: any) => stored.get(prefix + job.task_id) === JSON.stringify(job))
+      jobs.every(job => stored.get(key(job.task_id)) === JSON.stringify(job))
     if (same) return this.pendingReply(worker)
-    const byTask = new Map(jobs.map(job => [job.task_id, job]))
-    this.fleet.trust(current, "worker", policy => {
-      for (const event of events) {
-        const job = byTask.get(event.task_id)
-        if (job) policy.reportTools(job, [event])
-      }
-      for (const job of jobs) {
-        const previous = stored.get(prefix + job.task_id)
-        if (previous && readJob(previous).status === job.status) continue
-        if (job.status === "running") policy.audit("jobs.run", "reported", job, { prompt: job.prompt })
-        else if (previous) policy.finishRun(job, job)
-      }
-    })
+    const statuses = syncStatuses(body.project, jobs, stored)
+    const incoming = new Map(jobs.map(job => [key(job.task_id), job]))
+    const removed = [...stored.keys()].filter(id => !incoming.has(id))
+    for (const [id, job] of incoming) {
+      const next = reviewSyncJob(job, stored.get(id))
+      if (next) incoming.set(id, next)
+      else incoming.delete(id)
+    }
+    syncAudit(this.fleet, current, statuses, events)
     this.ctx.storage.transactionSync(() => {
       this.sql.exec(
         "INSERT OR REPLACE INTO workers VALUES (?,?,?)",
@@ -229,56 +220,21 @@ export class ForemanState extends DurableObject<Env> {
         heartbeat,
         JSON.stringify(summary),
       )
-      // A heartbeat replaces this worker's snapshot. Carry dashboard edits
-      // forward only when the same worker reports the same result.
-      const incoming = new Map(jobs.map(job => {
-        delete job.review
-        return [prefix + job.task_id, job]
-      }))
-      const removed: string[] = []
-      for (const row of this.sql.exec("SELECT id, data FROM jobs WHERE worker=?", worker)) {
-        const id = String(row.id)
-        const job = incoming.get(id)
-        if (!job) removed.push(id)
-        else {
-          const { review, ...old } = JSON.parse(String(row.data))
-          if (JSON.stringify(old) === JSON.stringify(job)) incoming.delete(id)
-          else if (review && reviewResult(old) === reviewResult(job)) job.review = review
-        }
-      }
       if (removed.length) this.fleet.buryJobs(body.project, removed.map(id => readJob(stored.get(id))))
       for (const id of removed) {
         this.sql.exec("DELETE FROM jobs WHERE id=?", id)
         this.sql.exec("DELETE FROM events WHERE job=?", id)
       }
-      for (const [id, job] of incoming) {
-        ensureReview(job)
-        this.sql.exec("INSERT OR REPLACE INTO jobs VALUES (?,?,?)", id, worker, JSON.stringify(job))
-      }
+      for (const [id, job] of incoming) this.sql.exec("INSERT OR REPLACE INTO jobs VALUES (?,?,?)", id, worker, JSON.stringify(job))
       for (const event of events) {
         if (!tasks.has(event.task_id)) continue
-        this.sql.exec("INSERT INTO events(job,data) VALUES (?,?)", prefix + event.task_id, JSON.stringify(event))
+        this.sql.exec("INSERT INTO events(job,data) VALUES (?,?)", key(event.task_id), JSON.stringify(event))
       }
-      this.sql.exec("DELETE FROM events WHERE id <= (SELECT max(id) FROM events)-2000")
+      this.sql.exec("DELETE FROM events WHERE id <= (SELECT max(id) FROM events)-?", syncEventHistory())
       for (const id of ack) this.sql.exec("DELETE FROM pending WHERE id=? AND worker=?", id, worker)
     })
-    if (owner?.email) {
-      for (const job of jobs) {
-        if (!["needs_human", "review", "blocked"].includes(job.status)) continue
-        const previous = stored.get(prefix + job.task_id)
-        if (previous && readJob(previous).status === job.status) continue
-        notify(owner, "notification", "Review task " + job.task_id + " (" + job.status + ") in Blasto Core.",
-          job.status === "needs_human" ? "human_needed" : "activity")
-      }
-    }
-    // A worker can join or receive more work after the initial pause.
-    this.fleet.trust(current, "worker", policy => {
-      const paused = policy.paused({})
-      if (paused && !state.paused) this.enqueue(worker, "control", { action: "pause" })
-      for (const job of jobs)
-        if (["waiting", "running", "needs_human"].includes(job.status) && (paused || policy.paused(job)))
-          this.enqueue(worker, "task", { task_id: job.task_id, action: "stop" })
-    }, true)
+    syncNotify(owner, notify, statuses)
+    for (const { kind, data } of syncStops(this.fleet, current, state.paused, statuses)) this.enqueue(worker, kind, data)
     this.broadcast(body.project)
     this.waits.check()
     return this.pendingReply(worker)
@@ -320,45 +276,8 @@ export class ForemanState extends DurableObject<Env> {
   snapshot(prefix: string, current: string) {
     const workers = !this.ready ? [] : this.sql.exec("SELECT * FROM workers ORDER BY seen DESC").toArray()
       .filter(row => ownsSyncWorker(String(row.id), current))
-    const provider_metrics: Record<string, unknown> = {}
-    const providers: Record<string, unknown> = {}
-    let version = "0.2.2",
-      max_jobs = 0,
-      paused = false
-    for (const row of workers) {
-      const state: Snapshot = JSON.parse(String(row.data))
-      for (const [k, m] of Object.entries(state.provider_metrics ?? {}))
-        provider_metrics[String(row.id).slice(0, 8) + "/" + k] = m
-      version = state.version
-      max_jobs += state.max_jobs
-      paused ||= state.paused
-      for (const [key, value] of Object.entries(state.providers)) {
-        providers[String(row.id).slice(0, 8) + "/" + key] = value
-      }
-    }
-    const counts: Record<string, number> = {
-      waiting: 0, running: 0, review: 0, needs_human: 0, blocked: 0, paused: 0, stopped: 0,
-    }
-    const jobs = !this.ready ? [] : this.sql
-      .exec("SELECT data FROM jobs WHERE substr(id,1,instr(id,'/'))=?", prefix)
-      .toArray()
-      .map((row) => {
-        const job = readJob(row.data)
-        ensureReview(job, "sync/" + prefix + job.task_id)
-        if (Object.hasOwn(counts, job.status)) counts[job.status]++
-        return job
-      })
-    return {
-      ...API,
-      provider_metrics,
-      version,
-      providers,
-      max_jobs,
-      paused,
-      counts,
-      jobs,
-      workers: workers.map(({ id, seen }) => ({ id, seen })),
-    }
+    const jobs = !this.ready ? [] : this.sql.exec("SELECT data FROM jobs WHERE substr(id,1,instr(id,'/'))=?", prefix).toArray()
+    return syncedSnapshot(prefix, workers, jobs)
   }
 
   enqueue(worker: string, kind: string, data: object) {

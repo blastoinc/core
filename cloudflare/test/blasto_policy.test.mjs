@@ -97,6 +97,20 @@ test("published catalogs match the Blasto policies", () => {
   for (const name of [api.APP_ROLES.core, api.APP_ROLES.vibe, api.PROJECT_ROLES].flatMap((roles) => Object.values(roles).flat())) assert.ok(api.PERMISSIONS.includes(name), name)
 })
 
+test("indexed introspection uses the shared owner defaults and preserves explicit app grants", () => {
+  const { decide, fillOwnerApps } = api
+  const evidence = { canonical_owner: false, owner_present: false, indexed_active: 1, saved_active: true }
+  assert.equal(decide("indexedIntrospectionUser", { ...evidence, core_role: "admin" }), "saved")
+  assert.equal(decide("indexedIntrospectionUser", { ...evidence, core_role: "owner" }), "fill-owner-apps")
+  const saved = { id: "delegated-owner", core_role: "owner", apps: { admin: { role: "none" } } }
+  const { apps } = fillOwnerApps(saved)
+  assert.deepEqual(apps.admin, saved.apps.admin)
+  assert.deepEqual(apps.command_center, { role: "owner", derived: true })
+  assert.equal(decide("indexedIntrospectionUser", { ...evidence, canonical_owner: true }), "")
+  assert.equal(decide("indexedIntrospectionUser", { ...evidence, canonical_owner: true, owner_present: true,
+    indexed_active: 0, saved_active: false }), "canonical-owner")
+})
+
 test("the trust registry shared with Python matches the Blasto policy", () => {
   const { allows, decide } = api
   for (const metric of trust.metrics) assert.ok(allows("trustMetrics", { [metric]: 1 }), metric)

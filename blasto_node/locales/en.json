@@ -1,4 +1,5 @@
 {
+  "sync_review_task_notice": "Review task {{task_id}} ({{status}}) in Blasto Core.",
   "cloud_storage": "Blasto manages the database and private file storage for this workspace.",
   "cloud_guide_storage": "Check your managed workspace storage",
   "cloud_guide_worker": "Connect Blasto Node if you need to run work on your computer",
