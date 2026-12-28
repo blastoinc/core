@@ -931,6 +931,7 @@ test(outboxBatch() === 20);
 test(outboxQueue("blasto-core-telemetry") === "telemetry");
 test(outboxQueue("blasto-core-jobs-dlq") === "");
 test(outboxQueueLane("telemetry") === "telemetry");
+test(outboxQueueLane("intake-upload") === "telemetry");
 test(outboxQueueLane("container-stop") === "jobs");
 test(outboxQueueId("01234567-89ab-4def-8123-456789abcdef") === true);
 test(outboxQueueId("01234567-89ab-4def-8123-456789abcdef-x") === false);

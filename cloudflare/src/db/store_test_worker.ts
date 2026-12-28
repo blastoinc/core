@@ -118,12 +118,12 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
     await consumeOutbox(input as unknown as MessageBatch<unknown>, bindings)
     return { acknowledged, retried, dead }
   },
-  async outboxPublish(_, { ids, minute = false }, env) {
-    const published: unknown[] = []
-    const queue = { sendBatch: async (batch: Iterable<unknown>) => { published.push(...batch) } }
-    const bindings = { ...env, CORE_JOBS: queue } as unknown as Env
+  async outboxPublish(_, { rows, minute = false }, env) {
+    const published = { jobs: [] as unknown[], telemetry: [] as unknown[] }
+    const queue = (lane: keyof typeof published) => ({ sendBatch: async (batch: Iterable<unknown>) => { published[lane].push(...batch) } })
+    const bindings = { ...env, CORE_JOBS: queue("jobs"), CORE_TELEMETRY: queue("telemetry") } as unknown as Env
     if (minute) await scheduled({ cron: "* * * * *", scheduledTime: Date.now() } as ScheduledController, bindings)
-    else await publishOutbox(bindings, ids)
+    else await publishOutbox(bindings, rows)
     return published
   },
   // What a request does before it reads a user's tokens.

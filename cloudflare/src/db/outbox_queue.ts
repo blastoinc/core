@@ -5,6 +5,7 @@ import { serves } from "./serve"
 import { marks, openStore } from "./store"
 
 export type OutboxMessage = { id: string }
+export type QueuedOutbox = OutboxMessage & { topic: string }
 
 async function readOutbox(env: Env, ids: string[], lane: string) {
   const store = await openStore(env)
@@ -16,8 +17,7 @@ async function readOutbox(env: Env, ids: string[], lane: string) {
   }
 }
 
-/** A queue carries only the durable row ID. Cron can still find the row after a send failure. */
-export async function publishOutbox(env: Env, ids: string[], topic: "jobs" | "telemetry" = "jobs") {
+async function publishLane(env: Env, ids: string[], topic: "jobs" | "telemetry") {
   if (!ids.length) return
   const queue = topic === "telemetry" ? env.CORE_TELEMETRY : env.CORE_JOBS
   if (queue) {
@@ -32,13 +32,19 @@ export async function publishOutbox(env: Env, ids: string[], topic: "jobs" | "te
   await drain(env, ids)
 }
 
-export async function publishDueOutbox(env: Env) {
-  const rows = await dueOutbox(env), jobs: string[] = [], telemetry: string[] = []
+/** A queue carries only the durable row ID. Cron can still find the row after a send failure. */
+export async function publishOutbox(env: Env, rows: QueuedOutbox[]) {
+  const jobs: string[] = [], telemetry: string[] = []
   for (const row of rows) {
-    const ids = ask("outboxQueueLane", String(row.topic)) === "telemetry" ? telemetry : jobs
-    ids.push(String(row.id))
+    const ids = ask("outboxQueueLane", row.topic) === "telemetry" ? telemetry : jobs
+    ids.push(row.id)
   }
-  await Promise.all([publishOutbox(env, jobs), publishOutbox(env, telemetry, "telemetry")])
+  await Promise.all([publishLane(env, jobs, "jobs"), publishLane(env, telemetry, "telemetry")])
+}
+
+export async function publishDueOutbox(env: Env) {
+  const rows = await dueOutbox(env)
+  await publishOutbox(env, rows.map(row => ({ id: String(row.id), topic: String(row.topic) })))
 }
 
 export async function consumeOutbox(batch: MessageBatch<unknown>, env: Env) {

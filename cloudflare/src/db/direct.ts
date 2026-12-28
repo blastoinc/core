@@ -10,7 +10,7 @@ import type { Env } from "../index"
 import { Licensing } from "../licensing"
 import { carriesUpdateReport } from "../worker_updates"
 import { queued, renewFirst, type Effect } from "./outbox"
-import { publishOutbox } from "./outbox_queue"
+import { publishOutbox, type QueuedOutbox } from "./outbox_queue"
 import { workOn } from "./request"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
 import { NotLoaded } from "./unit"
@@ -110,17 +110,17 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     // One for the whole request, and one verdict: a second run does not ask Blasto Admin again.
     const licensing = new Licensing(env, storage, true)
     const heard = kind === "job" ? await liveText(store, path) : undefined
-    let changed = new Set<string>(), last: Fleet | undefined, queue: string[] = []
+    let changed = new Set<string>(), last: Fleet | undefined, queue: QueuedOutbox[] = []
     const ticket = crypto.randomUUID()
     const response = await workOn(store, env, "route:" + kind, async (fleet, unit) => {
       refusal.error = undefined
       for (const [node, partials] of heard ?? []) fleet.hear(node, partials)
-      const projects = new Set<string>(), staged = new Map<string, unknown>(), waiting: string[] = []
+      const projects = new Set<string>(), staged = new Map<string, unknown>(), waiting: QueuedOutbox[] = []
       // Work for the outbox. Its row is written with what this run changes, and a run that is thrown away queues nothing.
       const afterwards = (effect: Effect, key: string) => {
         const { id, statement } = queued(store.dialect, effect, key)
         unit.beside([statement])
-        waiting.push(id)
+        waiting.push({ id, topic: effect.topic })
       }
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,

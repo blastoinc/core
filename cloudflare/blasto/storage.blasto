@@ -249,7 +249,7 @@ export function outboxQueue(value: string): string {
 }
 
 export function outboxQueueLane(topic: string): string {
-    return topic === "telemetry" ? "telemetry" : "jobs";
+    return topic === "telemetry" || topic === "intake-upload" ? "telemetry" : "jobs";
 }
 
 export function outboxBatch(): i64 { return 20; }
