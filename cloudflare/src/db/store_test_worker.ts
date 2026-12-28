@@ -2,6 +2,8 @@
 // one store per request and closes it afterwards, the way the service does. Nothing imports it, so it
 // is never part of a deployed bundle.
 import { drain, outboxFor, renewFirst } from "./outbox"
+import { claimGitHubRepoRefresh, failGitHubRepoRefresh, invalidateGitHubRepoCache, publishGitHubRepoRefresh,
+  readGitHubRepoCache } from "./github_cache"
 import { ask, decide } from "../blasto-policy"
 import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown } from "./legacy"
 import {
@@ -64,6 +66,23 @@ async function called(fleet: any, calls: [string, ...unknown[]][], swallow = fal
 }
 
 const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => Promise<unknown>> = {
+  githubCacheRead: (store, { scope, now }) => readGitHubRepoCache(store, scope, now),
+  githubCacheClaim: (store, { scope, now }) => claimGitHubRepoRefresh(store, scope, now),
+  githubCacheInvalidate: (store, { scope }) => invalidateGitHubRepoCache(store, scope),
+  githubCacheFail: (store, { lease, status, now }) => failGitHubRepoRefresh(store, lease, status, now),
+  async githubCachePublish(store, { lease, repos, now, invalidateAfterStage, observeAfterStage }) {
+    let whileStaged
+    const racing: Store = { ...store, async atomic(statements) {
+      const result = await store.atomic(statements)
+      if (statements[0]?.sql.startsWith("UPDATE core_github_cache SET lease_until=lease_until")) {
+        if (observeAfterStage) whileStaged = await readGitHubRepoCache(store, lease.scope, now)
+        if (invalidateAfterStage) await invalidateGitHubRepoCache(store, lease.scope)
+      }
+      return result
+    } }
+    const published = await publishGitHubRepoRefresh(racing, lease, repos, () => now)
+    return observeAfterStage ? { published, whileStaged } : published
+  },
   // Methods of the fleet logic called one after another on the request's store, each its own piece of work.
   // Calls in one inner list are started together. A call that fails is answered with its message.
   async calls(store, { groups }, env) {
@@ -213,11 +232,22 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
   // One request's state: the loaded fields of the fleet document and the loaded credentials.
   // `between` is another request that commits after the rows are read and before their split values are.
   async unitRead(store, { sections, initial, between }) {
-    let reads = 0
-    const racing: Store = { ...store, atomic: async statements => {
-      if (between && ++reads === 2) await operations.unitWrite(store, between)
-      return store.atomic(statements)
-    } }
+    const beforeParts = async (sql: string) => {
+      if (!between || !sql.startsWith("SELECT * FROM core_object_chunks")) return
+      const write = between
+      between = undefined
+      await operations.unitWrite(store, write)
+    }
+    const racing: Store = { ...store,
+      async atomic(statements) {
+        if (statements[0]) await beforeParts(statements[0].sql)
+        return store.atomic(statements)
+      },
+      async query(sql, params) {
+        await beforeParts(sql)
+        return store.query(sql, params)
+      },
+    }
     const unit = await Unit.open(racing, sections, tools({ initial }))
     return { doc: JSON.parse(unit.doc), credentials: credentials(unit, sections) }
   },

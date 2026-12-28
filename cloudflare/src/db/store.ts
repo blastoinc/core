@@ -1,4 +1,7 @@
 import { ask, decide, verdict } from "../blasto-policy"
+import { Conflict, StorageUnavailable, type Fault } from "./errors"
+
+export { Conflict, StorageUnavailable, type Fault } from "./errors"
 
 // One storage interface for Cloudflare D1 and for MySQL 8 through Hyperdrive. A deployment uses
 // exactly one of them. The rules (which database, what a fault means, when to retry) live in
@@ -17,24 +20,6 @@ export interface Store {
   /** MySQL only: read, lock and write on one connection. D1 has no interactive transactions. */
   transaction?<T>(fn: (tx: Store) => Promise<T>): Promise<T>
   close(): Promise<void>
-}
-
-export type Fault = "revision" | "guard" | "duplicate" | "busy"
-
-/** Another writer got there first. Reload and retry, or answer 409. */
-export class Conflict extends Error {
-  constructor(readonly fault: Fault, cause?: unknown) {
-    super("storage conflict: " + fault, cause === undefined ? undefined : { cause })
-    this.name = "Conflict"
-  }
-}
-
-/** The selected database is missing or cannot answer. Never fall back to another one. */
-export class StorageUnavailable extends Error {
-  constructor(message = "storage unavailable", cause?: unknown) {
-    super(message, cause === undefined ? undefined : { cause })
-    this.name = "StorageUnavailable"
-  }
 }
 
 interface Outcome { again: boolean; wait_ms?: number; status?: number; retry_after?: number }

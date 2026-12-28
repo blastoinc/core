@@ -1,12 +1,12 @@
 // Core's request handler on the database: one request, its own state, one write at the end.
 import { Access } from "../access"
-import { decide, holds, verdict } from "../blasto-policy"
+import { allows, decide, holds, verdict } from "../blasto-policy"
 import { cookie, hash, type Session } from "../auth"
-import { Hub } from "../connectors"
+import { Hub, type HubOAuthPending, type HubProviderEffects, type HubProviderTarget } from "../connectors"
 import { CoreService, syncedJobResponse, type Heartbeat, type Host, type Job } from "../core_service"
 import { failure } from "../contract"
 import { notifier, type MailState, type Notify } from "../email"
-import { jobTombstone, type Fleet } from "../fleet"
+import { jobTombstone, type Fleet, type GitHubPullHooks } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
 import { resolveLanguage, type Language } from "../languages"
@@ -24,9 +24,29 @@ import { databaseSso } from "./sso"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, type Statement, type Store } from "./store"
 import { syncHeartbeat } from "./sync_service"
 import { NotLoaded } from "./unit"
+import type { OAuthExchangeEffects, PendingConnection } from "../oauth"
+import { Remote } from "../remote_desktop"
+import type { VcsRequestEffect } from "../vcs"
+import { githubRepoCacheKey, githubRepoOwnerInvalidation, readGitHubRepoCache } from "./github_cache"
+import { loadGitHubRepos, refreshGitHubRepos, repositoryCreated } from "./github_repos"
+import { withHubProvider } from "./hub_provider"
+import { isRequestEffectPause, requestEffects } from "./request_effects"
+import { databaseModelCalls } from "./model_calls"
+import type { GitHubRepoConnection, GitHubRepoHooks } from "../github_repos"
 
 type Refusal = { error?: StorageUnavailable }
 const jobWaits = new DirectJobWaits(poll => Number(decide("dashboardTiming", { route: "job", poll })))
+const CONNECTION_LIST_SECTIONS = ["cred:owner", "cred:users", "cred:user_preferences", "cred:preferred_language",
+  "cred:mfa_sessions", "cred:mfa_policy", "cred:gh_app"]
+type OAuthReceipt<Pending> = { key: string; pending: Pending }
+type DeferredRequest = {
+  effects: ReturnType<typeof requestEffects>
+  licensing?: Licensing
+  admitted?: boolean
+  connection?: OAuthReceipt<PendingConnection>
+  hubOAuth?: OAuthReceipt<HubOAuthPending>
+  hubProvider?: HubProviderTarget & { current?: string }
+}
 
 /** What the Durable Object keeps beside its tables and the handler still reads: the license record and the machine it was activated on. */
 function licenseKeys(store: Store, tenant: string, later: (what: string) => never) {
@@ -106,7 +126,8 @@ async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
  * in the outbox with the change and done after it. A part of Core that has not moved refuses its first use, the request
  * answers 503 and nothing is written.
  */
-async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string, reader?: { user: string }): Promise<Response> {
+async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string,
+    reader = { user: "" }, deferred?: DeferredRequest): Promise<Response> {
   const body = request.body ? await request.arrayBuffer() : undefined
   if (kind === "secrets") await renewSecrets(request, env, body)
   const store = await openStore(env)
@@ -121,7 +142,9 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     const keys = licenseKeys(store, env.LICENSE_TENANT_ID?.trim() || "owner", later), path = new URL(request.url).pathname
     const storage = only<DurableObjectStorage>({ get: (key: string) => keys.get(key), put: (key: string, value: unknown) => keys.put(key, value) }, later, "storage")
     // One for the whole request, and one verdict: a second run does not ask Blasto Admin again.
-    const licensing = new Licensing(env, storage, true)
+    const licensing = deferred?.licensing ?? new Licensing(env, storage, true)
+    if (deferred) deferred.licensing = licensing
+    const effects = deferred?.effects
     if (kind === "introspect") {
       const lang = resolveLanguage(cookie(request, "blasto_language"), request.headers.get("Accept-Language"))
       return await licensing.gate(lang) ?? await introspectFromStore(new Request(request.url, {
@@ -130,17 +153,123 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     }
     const outbox = outboxFor(env, store)
     let last: Fleet | undefined, queue: string[] = [], subscription: string | undefined
+    // Existing remote records without an explicit master key were sealed using the Durable Object ID.
+    const originalId = kind === "onepassword-read" ? (await store.query("SELECT v FROM core_meta WHERE k='legacy_object_id'"))[0]?.v : undefined
+    const remoteId = originalId ? String(JSON.parse(String(originalId))) : ""
+    const github = { refresh: undefined as (() => Promise<unknown>) | undefined }
     const ticket = crypto.randomUUID()
     const signIn = holds("storeAuthRuntime", kind)
-    const run = () => workOn(store, env, "route:" + kind, async (fleet, unit) => {
+    const connectorSettings = kind === "connector-local"
+    // The list reads the same caller and GitHub settings on a cold Worker. Load them in one pass.
+    const connectionList = connectorSettings && request.method === "GET" && path === "/api/connections"
+    const stateKind = connectionList ? "route:connections-list" : "route:" + kind
+    const modelCalls = kind === "ai-app" || kind === "ai-worker" ? databaseModelCalls(store, env, request.signal) : undefined
+    const run = () => workOn(store, env, stateKind, async (fleet, unit) => {
       refusal.error = undefined
-      const projects = new Set<string>(), staged = new Map<string, unknown>()
-      const effects: { effect: Effect, key: string }[] = [], waiting: string[] = []
+      github.refresh = undefined
+      const projects = new Set<string>(), staged = new Map<string, unknown>(), waiting: string[] = []
+      const outboxEffects: { effect: Effect, key: string }[] = []
       let subscribed: string | undefined
+      let admission = false, providerPause: unknown
+      const admitProvider = (reserve: () => void) => {
+        if (deferred?.admitted) return
+        reserve()
+        admission = true
+      }
+      const runProvider = async <T>(step: string, fingerprint: string, perform: () => Promise<T>): Promise<T> => {
+        try { return await effects!.run(step, fingerprint, perform) }
+        catch (error) {
+          if (isRequestEffectPause(error)) providerPause = error
+          throw error
+        }
+      }
       // Work for the outbox. Its row is written with what this run changes, and a run that is thrown away queues nothing.
       const afterwards = (effect: Effect, key: string) => {
-        effects.push({ effect, key })
+        outboxEffects.push({ effect, key })
       }
+      const open = () => openStore(env)
+      const repoScope = async (userId: string, connection: GitHubRepoConnection) => {
+        const connectionKey = await githubRepoCacheKey(JSON.stringify([connection.source, connection.id, connection.updatedAt, connection.token]))
+        return { userId, connectionKey }
+      }
+      const repos = (userId: string): GitHubRepoHooks => ({
+        async list(connection, load, timing) {
+          const scope = await repoScope(userId, connection)
+          const cached = await readGitHubRepoCache(store, scope)
+          if (cached.state === "fresh") return cached.repos
+          if (cached.state === "stale") {
+            github.refresh = () => refreshGitHubRepos(open, scope, load)
+            return cached.repos
+          }
+          // Reauthorizing the request after the refresh also reselects the connection.
+          await effects!.run("github-repos", userId + "/" + scope.connectionKey, async () => {
+            await loadGitHubRepos(open, scope, load, timing, request.signal)
+          })
+          const refreshed = await readGitHubRepoCache(store, scope)
+          if (refreshed.state === "cold") throw new Conflict("revision")
+          return refreshed.repos
+        },
+        async create(connection, create) {
+          const scope = await repoScope(userId, connection)
+          return effects!.run("github-create", userId + "/" + scope.connectionKey,
+            () => repositoryCreated(open, scope, create))
+        },
+      })
+      const pulls = (user: string): GitHubPullHooks => ({
+        renew: () => effects!.run("github-pull-renew", user, () => renewFirst(env, new URL(request.url).origin, () => user)),
+        async request(connection, target, perform) {
+          const scope = await repoScope(user, connection)
+          return runProvider("github-pull-provider", await hash(JSON.stringify([scope, target])), perform)
+        },
+      })
+      const vcsDispatch: VcsRequestEffect = async (scope, providerRequest, perform) =>
+        runProvider("vcs-provider", await hash(JSON.stringify([scope, providerRequest])), perform)
+      const oauth = <Pending>(read: () => OAuthReceipt<Pending> | undefined,
+          remember: (receipt: OAuthReceipt<Pending>) => void): OAuthExchangeEffects<Pending> => ({
+        pending(key) {
+          const receipt = read()
+          return receipt?.key === key ? receipt.pending : undefined
+        },
+        async exchange(key, pending, fingerprint, consume, perform) {
+          if (!deferred?.admitted) {
+            await consume()
+            admission = true
+          }
+          return runProvider("oauth-code", fingerprint, () => {
+            // Only the request whose deletion committed can distinguish its spent state from a replay.
+            remember({ key, pending })
+            return perform()
+          })
+        },
+        saved: user => unit.beside(githubRepoOwnerInvalidation(user)),
+      })
+      const connectionOAuth = oauth(() => deferred?.connection, receipt => { deferred!.connection = receipt })
+      const hubOAuth = kind === "hub-oauth" ? oauth(() => deferred?.hubOAuth, receipt => { deferred!.hubOAuth = receipt }) : undefined
+      const hubProvider: HubProviderEffects | undefined = kind === "hub-provider" ? {
+        async run(target, evidence, work, check) {
+          const { user, kind, id, version } = target, receipt = deferred!.hubProvider
+          // A refresh during this request changed the expected credential generation. Other edits are conflicts.
+          const original = receipt?.user === user && receipt.kind === kind && receipt.id === id && receipt.current === version ? receipt.version : version
+          const fingerprint = await hash(JSON.stringify([user, kind, id, original, evidence]))
+          return runProvider("hub-provider", fingerprint, () => {
+            const admitted = { ...target, current: version as string | undefined }
+            deferred!.hubProvider = admitted
+            return withHubProvider(env, target, work, updated => { admitted.current = updated }, check)
+          })
+        },
+        async admit(record) {
+          if (deferred!.admitted) return
+          await record()
+          admission = true
+        },
+        removed(user, id) {
+          const receipt = deferred!.hubProvider
+          return receipt?.user === user && receipt.kind === "accounts" && receipt.id === id && receipt.current === undefined
+        },
+        changed: user => unit.beside(githubRepoOwnerInvalidation(user)),
+      } : undefined
+      const hub = connectorSettings || hubOAuth || hubProvider || ["secrets", "github-repos", "github-pulls"].includes(kind) ?
+        new Hub(fleet, env, "owner", hubOAuth, hubProvider) : undefined
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
         guard: signIn ? auth.guard : undefined, verifyAccess: auth.verifyAccess,
@@ -178,23 +307,46 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
           return fleet.indexedJob(project, current, detail.job as Job, detail.node)
         },
         notify: notifier(env, () => {}, undefined, async (to, kind, message) =>
-          (afterwards({ topic: "email", payload: { to, kind, message } }, "email:" + ticket + ":" + effects.length), true)),
+          (afterwards({ topic: "email", payload: { to, kind, message } }, "email:" + ticket + ":" + outboxEffects.length), true)),
         notifyLogout: (origin: string, ended: Session[]) => {
           const sessions = ended.map(({ sid, user_id }) => ({ sid, user_id }))
           afterwards({ topic: "logout", payload: { origin, sessions } }, "logout:" + ticket)
         },
-        // The accounts as they are saved. What was due has been renewed before this request reads them.
-        ...(kind === "secrets" ? { hub: only<Hub>({ github: (user: string) => new Hub(fleet, env).github(user) }, later, "hub") } : {}),
-        // One renewal waits for a user at a time.
-        renewOAuth: (origin: string, user: string) => kind === "secrets" ? undefined : afterwards({ topic: "oauth", payload: { origin, user } }, "oauth:" + user),
+        // Read saved accounts here; any provider call is outside the Unit.
+        ...(hub ? { hub: only<Hub>({ github: (user: string) => hub.github(user),
+          ...(connectorSettings || hubOAuth || hubProvider ? { handle: hub.handle.bind(hub) } : {}),
+        }, later, "hub") } : {}),
+        ...(kind === "github-repos" ? { githubRepos: repos } : {}),
+        ...(kind === "github-pulls" ? { githubPulls: pulls } : {}),
+        ...(kind === "vcs" ? { vcsDispatch } : {}),
+        ...(kind === "connections-oauth" ? { connectionOAuth } : {}),
+        ...(kind === "onepassword-read" ? { remote: new Remote(fleet, env, remoteId, (proof, read) => effects!.run("onepassword-read", proof, read)) } : {}),
+        ...(modelCalls ? { modelEffects: modelCalls.on(unit) } : {}),
+        ...(["github-pulls", "vcs", "hub-provider"].includes(kind) ? { admitProvider } : {}),
+        renewOAuth: (origin: string, user: string) => {
+          if (kind === "github-repos") return effects!.run("github-renew", user, () => renewFirst(env, origin, () => user))
+          if (kind === "vcs") return effects!.run("vcs-renew", user, () => renewFirst(env, origin, () => user))
+          if (kind !== "secrets" && !connectorSettings)
+            afterwards({ topic: "oauth", payload: { origin, user } }, "oauth:" + user)
+        },
       }, later, "host")
-      const answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }), reader)
+      let answer: Response
+      try {
+        answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }), reader)
+      } catch (error) {
+        // A provider admission commits before dispatch. Earlier pauses, such as OAuth renewal, discard the attempt.
+        const admitted = admission && providerPause === error
+        if ((admitted || modelCalls) && isRequestEffectPause(error) && !refusal.error) return { pause: error, admitted }
+        throw error
+      }
       // The handler turned the refusal into an answer. What it changed before that is not kept.
       if (refusal.error) throw refusal.error
       if (unit.missing.length) return answer
+      if (answer.ok && reader.user && connectorSettings && allows("storeGitHubCacheChange", { method: request.method, path }))
+        unit.beside(githubRepoOwnerInvalidation(reader.user))
       auth.finish(unit, answer)
       broker?.finish(unit, answer)
-      for (const { effect, key } of effects) {
+      for (const { effect, key } of outboxEffects) {
         const { id, statement } = await outbox.queue(effect, key)
         unit.beside([statement])
         waiting.push(id)
@@ -204,10 +356,22 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       subscription = subscribed
       last = fleet
       return answer
-    }, signIn ? ["sso"] : [], !signIn)
-    const response = await auth.respond(() => broker ? broker.respond(run) : run())
+    }, signIn ? ["sso"] : [], !signIn, connectionList ? CONNECTION_LIST_SECTIONS : [])
+    const attempt = async () => {
+      const answer = await run()
+      if (!(answer instanceof Response)) {
+        if (answer.admitted) deferred!.admitted = true
+        throw answer.pause
+      }
+      return answer
+    }
+    const execute = () => modelCalls ? modelCalls.respond(attempt) : attempt()
+    const response = await auth.respond(() => broker ? broker.respond(execute) : execute())
     // Start on the queued work now. What does not get done here is found by the clock.
     if (queue.length) exec.waitUntil(drain(env, queue).catch(error => console.error("outbox", String(error))))
+    if (response.ok && github.refresh) exec.waitUntil(github.refresh().catch(() => {
+      console.error("GitHub repository cache refresh failed")
+    }))
     // A heartbeat that is lost costs one update of the text, not the lease it renewed.
     if (kind === "heartbeat" && last) await keepLiveText(store, path, last).catch(error => console.error("live text", String(error)))
     if (subscription !== undefined) return projectEvents(() => openStore(env), subscription,
@@ -241,6 +405,10 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
         const response = await respond(request, env, exec, "job", reader)
         return { response, user: reader.user }
       }, request.signal)
+    }
+    if (["github-repos", "github-pulls", "vcs", "connections-oauth", "hub-oauth", "hub-provider", "onepassword-read"].includes(kind)) {
+      const deferred: DeferredRequest = { effects: requestEffects() }
+      return await deferred.effects.respond(() => respond(request.clone(), env, exec, kind, undefined, deferred))
     }
     return await respond(request, env, exec, kind)
   } catch (error) {

@@ -1,7 +1,7 @@
 // Which AI requests from Blasto Pulse and Blasto Command Center Core answers, and which
 // parts of a model's reply it returns. Keep in sync with blasto_node/ai_route.py.
 import {
-    parsed, text, yes, unset, isText, isList, isRecord, choice, units, within, whole, filled, trimmedSize, textList
+    parsed, text, yes, unset, isText, isList, isRecord, isFlag, choice, units, within, whole, filled, trimmedSize, textList
 } from "./facts.blasto";
 
 /// The name Command Center gives the model it requires. Core answers it with OpenAI's Astra tier only.
@@ -43,6 +43,22 @@ export function aiRoute(value: string): string {
 /// The status to return when no provider answered. Only a busy provider is worth an immediate retry.
 export function aiFailure(value: string): string {
     return value === "429" ? "429" : value === "" ? "503" : "502";
+}
+
+/// The speed mode sent in a Worker chat request header, or an empty value to omit it.
+export function aiChatSpeed(value: string): string {
+    return value === "fast" || value === "speed" ? value : "";
+}
+
+/// Zero for a usable Worker chat reply, otherwise the status to report to the caller.
+export function aiChatReply(value: string): i64 {
+    const m = parsed(value);
+    const status = whole(m, "/status", 0);
+    if (status >= 400) { return status; }
+    if (status < 200 || status >= 300 || !yes(m, "/text_content") || !isFlag(m, "/token_match") || yes(m, "/token_match")) {
+        return 502;
+    }
+    return 0;
 }
 
 export function listed(m: Map<string,string>, key: string): boolean {

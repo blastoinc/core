@@ -1,4 +1,4 @@
-import { aiCaller, aiRoute, aiFailure, aiOpportunity, aiTurn } from "./ai_route.blasto";
+import { aiCaller, aiRoute, aiFailure, aiChatSpeed, aiChatReply, aiOpportunity, aiTurn } from "./ai_route.blasto";
 import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryEdge } from "./intake.blasto";
 import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, partialText, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { cloudMode, cloudSetup, cloudSeats, cloudCheck, cloudStorage, storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, storeAuthRuntime, dashboardTiming, dashboardPage, dashboardCursor, dashboardPageTail, dashboardNext, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
+import { cloudMode, cloudSetup, cloudSeats, cloudCheck, cloudStorage, storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, storeGitHubCacheChange, storeAuthRuntime, dashboardTiming, dashboardPage, dashboardCursor, dashboardPageTail, dashboardNext, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileAttempt, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, githubBrowser, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -24,11 +24,11 @@ import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordE
 import { stackRoute, stackAllowed, stackVersion, stackReport, stackConnected, stackAction, stackPending, stackAutomatic, releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
 import { workerNeeds, workerReport, syncJobStatus, syncReview, syncStorageJobs, syncSnapshotUnchanged, syncEventLimit, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
-import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubMatch, githubRoute, githubAppId, githubCreate, githubCreateStatus } from "./vcs.blasto";
+import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubRepoPaging, githubMatch, githubCacheRecords, githubCacheWindow, githubCacheState, githubCacheFailure, githubRoute, githubAppId, githubCreate, githubCreateStatus, githubRepoPageLink, githubRepoPageResult, providerHttpSuccess } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute, mailStep } from "./mail.blasto";
-import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, callbackCompany, connectionProjects, connectionLabel, connectionName, clientField, databasePlan, databaseSignIn, databaseStep, databaseOutcome } from "./connectors.blasto";
+import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, githubPullLinkAccept, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorProviderDispatch, connectorProviderWrite, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, connectionCallback, callbackCompany, connectionProjects, connectionLabel, connectionName, clientField, databasePlan, databaseSignIn, databaseStep, databaseOutcome } from "./connectors.blasto";
 import { idpRoute, idpManages, indexedIntrospectionUser, indexedIntrospectionService, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
 import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
@@ -139,6 +139,19 @@ test(aiFailure("") === "503");
 test(aiFailure("429") === "429");
 test(aiFailure("401") === "502");
 test(aiFailure("502") === "502");
+test(aiChatSpeed("fast") === "fast");
+test(aiChatSpeed("speed") === "speed");
+test(aiChatSpeed("balanced") === "");
+test(aiChatSpeed("") === "");
+test(aiChatReply("{\"\":\"o3\",\"/status\":\"i200\",\"/text_content\":\"t\",\"/token_match\":\"f\"}") === 0);
+test(aiChatReply("{\"\":\"o3\",\"/status\":\"i299\",\"/text_content\":\"t\",\"/token_match\":\"f\"}") === 0);
+test(aiChatReply("{\"\":\"o3\",\"/status\":\"i200\",\"/text_content\":\"f\",\"/token_match\":\"f\"}") === 502);
+test(aiChatReply("{\"\":\"o3\",\"/status\":\"i200\",\"/text_content\":\"t\",\"/token_match\":\"t\"}") === 502);
+test(aiChatReply("{\"\":\"o2\",\"/status\":\"i200\",\"/text_content\":\"t\"}") === 502);
+test(aiChatReply("{\"\":\"o3\",\"/status\":\"i301\",\"/text_content\":\"t\",\"/token_match\":\"f\"}") === 502);
+test(aiChatReply("{\"\":\"o1\",\"/status\":\"i429\"}") === 429);
+test(aiChatReply("{\"\":\"o1\",\"/status\":\"i500\"}") === 500);
+test(aiChatReply("{\"\":\"o0\"}") === 502);
 test(aiOpportunity("{\"\": \"o5\", \"/title\": \"s14:Recovery queue\", \"/problem\": \"s18:Details go missing\", \"/tags\": \"a1\", \"/tags/0\": \"s3:ops\", \"/mvp_scope\": \"a1\", \"/mvp_scope/0\": \"s6:Import\", \"/score\": \"o5\", \"/score/pain_severity\": \"i80\", \"/score/frequency\": \"i70\", \"/score/willingness_to_pay\": \"i60\", \"/score/market_gap\": \"i50\", \"/score/build_feasibility\": \"i100\"}") === true);
 test(aiOpportunity("{\"\": \"o2\", \"/title\": \"s1:A\", \"/problem\": \"s1:B\"}") === true);
 test(aiOpportunity("{\"\": \"o4\", \"/title\": \"s1:A\", \"/problem\": \"s1:B\", \"/kind\": \"s7:feature\", \"/solution\": \"s1:C\"}") === true);
@@ -1021,7 +1034,36 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s18:/auth/githu
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s21:/auth/github/callback\",\"/waits\":\"f\"}") === "github-browser");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/auth/github/callback\",\"/waits\":\"f\"}") === "github-browser");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s18:/auth/github/login\",\"/waits\":\"f\"}") === "later");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/github/repos\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/github/repos\",\"/waits\":\"f\"}") === "github-repos");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s25:/api/connectors/providers\",\"/waits\":\"f\"}") === "connector-local");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s5:PATCH\",\"/path\":\"s32:/api/connectors/accounts/example\",\"/waits\":\"f\"}") === "connector-local");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:PUT\",\"/path\":\"s26:/api/ai/keys/global/openai\",\"/waits\":\"f\"}") === "connector-local");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s18:/api/github/status\",\"/waits\":\"f\"}") === "connector-local");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/vcs/bindings\",\"/waits\":\"f\"}") === "connector-local");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/voice-models\",\"/waits\":\"f\"}") === "connector-local");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s35:/api/connections/oauth/github/start\",\"/waits\":\"f\"}") === "connections-oauth");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s38:/api/connections/oauth/github/callback\",\"/waits\":\"f\"}") === "connections-oauth");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s38:/api/connections/oauth/github/callback\",\"/waits\":\"f\"}") === "connections-oauth");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s35:/api/connections/oauth/github/start\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s34:/api/connectors/oauth/github/start\",\"/waits\":\"f\"}") === "hub-oauth");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s37:/api/connectors/oauth/github/callback\",\"/waits\":\"f\"}") === "hub-oauth");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s36:/api/connectors/oauth/github/refresh\",\"/waits\":\"f\"}") === "hub-provider");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s35:/api/connectors/oauth/github/revoke\",\"/waits\":\"f\"}") === "hub-provider");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/connectors/shared\",\"/waits\":\"f\"}") === "hub-provider");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s22:/api/connectors/shared\",\"/waits\":\"f\"}") === "connector-local");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/connectors/shares\",\"/waits\":\"f\"}") === "connector-local");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s37:/api/connectors/accounts/example/test\",\"/waits\":\"f\"}") === "hub-provider");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s25:/api/connectors/mail/send\",\"/waits\":\"f\"}") === "hub-provider");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s29:/api/connectors/mail/messages\",\"/waits\":\"f\"}") === "hub-provider");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:PUT\",\"/path\":\"s25:/api/connectors/mail/send\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s32:/api/connectors/1password/status\",\"/waits\":\"f\"}") === "onepassword-read");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s31:/api/connectors/1password/items\",\"/waits\":\"f\"}") === "onepassword-read");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s35:/api/connectors/1password/configure\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s12:/api/vcs/prs\",\"/waits\":\"f\"}") === "vcs");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s27:/api/vcs/prs/1/merge-status\",\"/waits\":\"f\"}") === "vcs");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s51:/api/vcs/actions/%7Brun%7D/steps/%7Bstep%7D/trigger\",\"/waits\":\"f\"}") === "vcs");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s6:DELETE\",\"/path\":\"s14:/api/vcs/prs/1\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s14:/api/vcs/other\",\"/waits\":\"f\"}") === "later");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i0\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i4\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i5\",\"/due\":\"t\",\"/leased\":\"f\"}") === "dead");
@@ -1055,6 +1097,21 @@ test(outboxLease("telemetry") === "");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/tasks/submit\",\"/waits\":\"f\"}") === "submit");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"f\"}") === "job");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"t\"}") === "job-wait");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/github/repos\",\"/waits\":\"f\"}") === "github-repos");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/github/pulls\",\"/waits\":\"f\"}") === "github-pulls");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/github/pulls/link\",\"/waits\":\"f\"}") === "github-pulls");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s23:/api/github/pulls/merge\",\"/waits\":\"f\"}") === "github-pulls");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s29:/api/github/pulls/merge/extra\",\"/waits\":\"f\"}") === "later");
+test(storeGitHubCacheChange("{\"\":\"o2\",\"/method\":\"s5:PATCH\",\"/path\":\"s24:/api/connections/account\"}") === true);
+test(storeGitHubCacheChange("{\"\":\"o2\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/vcs/bindings\"}") === false);
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s16:/api/v1/ai/route\",\"/waits\":\"f\"}") === "ai-app");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s16:/api/v1/ai/route\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s18:/api/nodes/ai-chat\",\"/waits\":\"f\"}") === "ai-worker");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/nodes/workers-ai\",\"/waits\":\"f\"}") === "ai-worker");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s23:/api/nodes/model-server\",\"/waits\":\"f\"}") === "model-pool");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/nodes/model-route\",\"/waits\":\"f\"}") === "model-pool");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s24:/api/nodes/model-release\",\"/waits\":\"f\"}") === "model-pool");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s22:/api/nodes/model-route\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s25:/api/nodes/n1/heartbeat/x\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/nodes//heartbeat\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/container\",\"/waits\":\"f\"}") === "later");
@@ -1715,9 +1772,49 @@ test(githubOrg("bad-") === false);
 test(githubOrg("bad_org") === false);
 test(githubQuery("") === true);
 test(githubQuery("core") === true);
+test(githubRepoPaging("") === "{\"pageSize\":100,\"maxPages\":100,\"parallel\":4,\"waitMs\":5000,\"pollMs\":250}");
+test(providerHttpSuccess("{\"\":\"i199\"}") === false);
+test(providerHttpSuccess("{\"\":\"i200\"}") === true);
+test(providerHttpSuccess("{\"\":\"i204\"}") === true);
+test(providerHttpSuccess("{\"\":\"i299\"}") === true);
+test(providerHttpSuccess("{\"\":\"i300\"}") === false);
+test(providerHttpSuccess("{\"\":\"i401\"}") === false);
+test(providerHttpSuccess("{\"\":\"i500\"}") === false);
+test(providerHttpSuccess("{\"\":\"n200.5\"}") === false);
+test(providerHttpSuccess("{\"\":\"z\"}") === false);
+test(githubRepoPageLink("{\"\":\"o5\",\"/origin\":\"s22:https://api.github.com\",\"/path\":\"s11:/user/repos\",\"/page\":\"i5\",\"/page_size\":\"i2\",\"/per_page\":\"s1:2\"}") === true);
+test(githubRepoPageLink("{\"\":\"o5\",\"/origin\":\"s22:https://api.github.net\",\"/path\":\"s11:/user/repos\",\"/page\":\"i5\",\"/page_size\":\"i2\",\"/per_page\":\"s1:2\"}") === false);
+test(githubRepoPageLink("{\"\":\"o5\",\"/origin\":\"s22:https://api.github.com\",\"/path\":\"s11:/user/teams\",\"/page\":\"i5\",\"/page_size\":\"i2\",\"/per_page\":\"s1:2\"}") === false);
+test(githubRepoPageLink("{\"\":\"o5\",\"/origin\":\"s22:https://api.github.com\",\"/path\":\"s11:/user/repos\",\"/page\":\"i5\",\"/page_size\":\"i2\",\"/per_page\":\"s2:02\"}") === false);
+test(githubRepoPageLink("{\"\":\"o5\",\"/origin\":\"s22:https://api.github.com\",\"/path\":\"s11:/user/repos\",\"/page\":\"n2.5\",\"/page_size\":\"i2\",\"/per_page\":\"s1:2\"}") === false);
+test(githubRepoPageLink("{\"\":\"o5\",\"/origin\":\"s22:https://api.github.com\",\"/path\":\"s11:/user/repos\",\"/page\":\"i1\",\"/page_size\":\"i2\",\"/per_page\":\"s1:2\"}") === false);
+test(githubRepoPageResult("{\"\":\"a5\",\"/0\":\"i3\",\"/1\":\"z\",\"/2\":\"i0\",\"/3\":\"s1:7\",\"/4\":\"i9\"}") === "[0,4]");
+test(githubRepoPageResult("{\"\":\"a0\"}") === "[]");
+test(githubRepoPageResult("{\"\":\"a2\",\"/0\":\"i0\",\"/1\":\"z\"}") === "[]");
+test(githubRepoPageResult("{\"\":\"o1\",\"/items\":\"a0\"}") === "null");
+test(githubRepoPageResult("{\"\":\"z\"}") === "null");
 test(githubMatch("{\"\":\"o2\",\"/full_name\":\"s13:blastoinc/core\",\"/q\":\"s4:Core\"}") === true);
 test(githubMatch("{\"\":\"o2\",\"/full_name\":\"s13:blastoinc/core\",\"/q\":\"s4:vibe\"}") === false);
 test(githubMatch("{\"\":\"o2\",\"/full_name\":\"s13:blastoinc/core\",\"/q\":\"s0:\"}") === true);
+test(githubCacheWindow("fresh") === "300000");
+test(githubCacheRecords("{\"\":\"a2\",\"/0\":\"i1\",\"/1\":\"i255\"}") === true);
+test(githubCacheRecords("{\"\":\"a0\"}") === true);
+test(githubCacheRecords("{\"\":\"a2\",\"/0\":\"i255\",\"/1\":\"i256\"}") === false);
+test(githubCacheRecords("{\"\":\"a1\",\"/0\":\"i0\"}") === false);
+test(githubCacheRecords("{\"\":\"a1\",\"/0\":\"z\"}") === false);
+test(githubCacheRecords("{\"\":\"a1\",\"/0\":\"s3:255\"}") === false);
+test(githubCacheRecords("{\"\":\"o0\"}") === false);
+test(githubCacheWindow("lease") === "60000");
+test(githubCacheWindow("other") === "");
+test(githubCacheState("{\"\":\"o2\",\"/fetched_at\":\"z\",\"/now\":\"i500000\"}") === "cold");
+test(githubCacheState("{\"\":\"o2\",\"/fetched_at\":\"i200001\",\"/now\":\"i500000\"}") === "fresh");
+test(githubCacheState("{\"\":\"o2\",\"/fetched_at\":\"i200000\",\"/now\":\"i500000\"}") === "stale");
+test(githubCacheState("{\"\":\"o2\",\"/fetched_at\":\"i200000\",\"/now\":\"i500001\"}") === "stale");
+test(githubCacheFailure("{\"\":\"o1\",\"/status\":\"i100\"}") === "100");
+test(githubCacheFailure("{\"\":\"o1\",\"/status\":\"i599\"}") === "599");
+test(githubCacheFailure("{\"\":\"o1\",\"/status\":\"i600\"}") === "refresh_failed");
+test(githubCacheFailure("{\"\":\"o1\",\"/status\":\"n502.5\"}") === "refresh_failed");
+test(githubCacheFailure("{\"\":\"o0\"}") === "refresh_failed");
 test(githubRoute("{\"\":\"o2\",\"/method\":\"s3:GET\",\"/action\":\"s5:repos\"}") === "list");
 test(githubRoute("{\"\":\"o2\",\"/method\":\"s4:POST\",\"/action\":\"s5:repos\"}") === "create");
 test(githubRoute("{\"\":\"o2\",\"/method\":\"s3:GET\",\"/action\":\"s6:status\"}") === "status");
@@ -1881,6 +1978,13 @@ test(githubAccount("{\"\":\"o1\",\"/accounts\":\"a1\",\"/accounts/0\":\"o5\",\"/
 test(githubAccount("{\"\":\"o1\",\"/accounts\":\"a1\",\"/accounts/0\":\"o5\",\"/accounts/0/id\":\"s2:x1\",\"/accounts/0/source\":\"s5:other\",\"/accounts/0/is_default\":\"f\",\"/accounts/0/everywhere\":\"t\",\"/accounts/0/in_project\":\"f\"}") === "");
 test(githubAccount("{\"\":\"o1\",\"/accounts\":\"a1\",\"/accounts/0\":\"o5\",\"/accounts/0/id\":\"s0:\",\"/accounts/0/source\":\"s5:saved\",\"/accounts/0/is_default\":\"f\",\"/accounts/0/everywhere\":\"t\",\"/accounts/0/in_project\":\"f\"}") === "");
 test(githubAccount("{\"\":\"o1\",\"/accounts\":\"a0\"}") === "");
+test(githubPullLinkAccept("{\"\":\"o5\",\"/present\":\"t\",\"/authorized\":\"t\",\"/same_pull\":\"t\",\"/same_head\":\"t\",\"/same_unlinked\":\"t\"}") === true);
+test(githubPullLinkAccept("{\"\":\"o5\",\"/present\":\"f\",\"/authorized\":\"t\",\"/same_pull\":\"t\",\"/same_head\":\"t\",\"/same_unlinked\":\"t\"}") === false);
+test(githubPullLinkAccept("{\"\":\"o5\",\"/present\":\"t\",\"/authorized\":\"f\",\"/same_pull\":\"t\",\"/same_head\":\"t\",\"/same_unlinked\":\"t\"}") === false);
+test(githubPullLinkAccept("{\"\":\"o5\",\"/present\":\"t\",\"/authorized\":\"t\",\"/same_pull\":\"f\",\"/same_head\":\"t\",\"/same_unlinked\":\"t\"}") === false);
+test(githubPullLinkAccept("{\"\":\"o5\",\"/present\":\"t\",\"/authorized\":\"t\",\"/same_pull\":\"t\",\"/same_head\":\"f\",\"/same_unlinked\":\"t\"}") === false);
+test(githubPullLinkAccept("{\"\":\"o5\",\"/present\":\"t\",\"/authorized\":\"t\",\"/same_pull\":\"t\",\"/same_head\":\"t\",\"/same_unlinked\":\"f\"}") === false);
+test(githubPullLinkAccept("{\"\":\"o4\",\"/present\":\"t\",\"/authorized\":\"t\",\"/same_pull\":\"t\",\"/same_head\":\"t\"}") === false);
 test(taskGithub("{\"\":\"o4\",\"/repo\":\"s8:team/app\",\"/bot\":\"f\",\"/requested\":\"f\",\"/saved\":\"f\"}") === true);
 test(taskGithub("{\"\":\"o4\",\"/repo\":\"z\",\"/bot\":\"f\",\"/requested\":\"f\",\"/saved\":\"f\"}") === false);
 test(taskGithub("{\"\":\"o4\",\"/repo\":\"s0:\",\"/bot\":\"f\",\"/requested\":\"f\",\"/saved\":\"f\"}") === false);
@@ -2259,6 +2363,24 @@ test(connectorRenewed("{\"\":\"o2\",\"/saved\":\"t\",\"/same\":\"t\"}") === "rep
 test(connectorRenewed("{\"\":\"o2\",\"/saved\":\"t\",\"/same\":\"f\"}") === "keep");
 test(connectorRenewed("{\"\":\"o2\",\"/saved\":\"f\",\"/same\":\"t\"}") === "keep");
 test(connectorRenewed("{\"\":\"o0\"}") === "keep");
+test(connectorProviderDispatch("{\"\":\"o4\",\"/kind\":\"s8:accounts\",\"/present\":\"t\",\"/same_version\":\"t\",\"/shared\":\"f\"}") === true);
+test(connectorProviderDispatch("{\"\":\"o4\",\"/kind\":\"s6:custom\",\"/present\":\"f\",\"/same_version\":\"t\",\"/shared\":\"f\"}") === false);
+test(connectorProviderDispatch("{\"\":\"o4\",\"/kind\":\"s6:custom\",\"/present\":\"t\",\"/same_version\":\"f\",\"/shared\":\"f\"}") === false);
+test(connectorProviderDispatch("{\"\":\"o4\",\"/kind\":\"s5:other\",\"/present\":\"t\",\"/same_version\":\"t\",\"/shared\":\"f\"}") === false);
+test(connectorProviderDispatch("{\"\":\"o3\",\"/kind\":\"s6:custom\",\"/present\":\"t\",\"/same_version\":\"t\"}") === false);
+test(connectorProviderDispatch("{\"\":\"o7\",\"/kind\":\"s5:saved\",\"/present\":\"t\",\"/same_version\":\"t\",\"/shared\":\"t\",\"/recipient_allowed\":\"t\",\"/grant_live\":\"t\",\"/grant_unchanged\":\"t\"}") === true);
+test(connectorProviderDispatch("{\"\":\"o7\",\"/kind\":\"s5:saved\",\"/present\":\"t\",\"/same_version\":\"t\",\"/shared\":\"t\",\"/recipient_allowed\":\"f\",\"/grant_live\":\"t\",\"/grant_unchanged\":\"t\"}") === false);
+test(connectorProviderDispatch("{\"\":\"o7\",\"/kind\":\"s6:custom\",\"/present\":\"t\",\"/same_version\":\"t\",\"/shared\":\"t\",\"/recipient_allowed\":\"t\",\"/grant_live\":\"f\",\"/grant_unchanged\":\"t\"}") === false);
+test(connectorProviderDispatch("{\"\":\"o7\",\"/kind\":\"s8:accounts\",\"/present\":\"t\",\"/same_version\":\"t\",\"/shared\":\"t\",\"/recipient_allowed\":\"t\",\"/grant_live\":\"t\",\"/grant_unchanged\":\"f\"}") === false);
+test(connectorProviderDispatch("{\"\":\"o6\",\"/kind\":\"s8:accounts\",\"/present\":\"t\",\"/same_version\":\"t\",\"/shared\":\"t\",\"/recipient_allowed\":\"t\",\"/grant_live\":\"t\"}") === false);
+test(connectorProviderWrite("{\"\":\"o4\",\"/kind\":\"s8:accounts\",\"/present\":\"t\",\"/same_generation\":\"t\",\"/replacement\":\"t\"}") === "replace");
+test(connectorProviderWrite("{\"\":\"o4\",\"/kind\":\"s6:custom\",\"/present\":\"t\",\"/same_generation\":\"t\",\"/replacement\":\"t\"}") === "replace");
+test(connectorProviderWrite("{\"\":\"o4\",\"/kind\":\"s8:accounts\",\"/present\":\"t\",\"/same_generation\":\"t\",\"/replacement\":\"f\"}") === "remove");
+test(connectorProviderWrite("{\"\":\"o4\",\"/kind\":\"s5:saved\",\"/present\":\"t\",\"/same_generation\":\"t\",\"/replacement\":\"t\"}") === "");
+test(connectorProviderWrite("{\"\":\"o4\",\"/kind\":\"s5:other\",\"/present\":\"t\",\"/same_generation\":\"t\",\"/replacement\":\"f\"}") === "");
+test(connectorProviderWrite("{\"\":\"o4\",\"/kind\":\"s8:accounts\",\"/present\":\"f\",\"/same_generation\":\"t\",\"/replacement\":\"t\"}") === "");
+test(connectorProviderWrite("{\"\":\"o4\",\"/kind\":\"s6:custom\",\"/present\":\"t\",\"/same_generation\":\"f\",\"/replacement\":\"f\"}") === "");
+test(connectorProviderWrite("{\"\":\"o3\",\"/kind\":\"s8:accounts\",\"/present\":\"t\",\"/same_generation\":\"t\"}") === "");
 test(connectorRefresh("{\"\":\"o9\",\"/auth_mode\":\"s5:oauth\",\"/refresh_token\":\"t\",\"/client\":\"t\",\"/expires_at\":\"i1000\",\"/now\":\"i900\",\"/stage\":\"s6:before\",\"/status\":\"i0\",\"/retried\":\"f\",\"/failed\":\"f\"}") === "none");
 test(connectorRefresh("{\"\":\"o9\",\"/auth_mode\":\"s5:oauth\",\"/refresh_token\":\"t\",\"/client\":\"t\",\"/expires_at\":\"i1000\",\"/now\":\"i940\",\"/stage\":\"s6:before\",\"/status\":\"i0\",\"/retried\":\"f\",\"/failed\":\"f\"}") === "refresh");
 test(connectorRefresh("{\"\":\"o9\",\"/auth_mode\":\"s5:oauth\",\"/refresh_token\":\"t\",\"/client\":\"t\",\"/expires_at\":\"i1000\",\"/now\":\"n939.5\",\"/stage\":\"s6:before\",\"/status\":\"i0\",\"/retried\":\"f\",\"/failed\":\"f\"}") === "none");
@@ -2592,6 +2714,9 @@ test(connectorReturn("POST oauth/github/callback 400") === "");
 test(connectorReturn("GET oauth/github/start 400") === "");
 test(connectorReturn("GET accounts 200") === "");
 test(callbackCompany("{\"\":\"o2\",\"/provider\":\"s10:quickbooks\",\"/realm_id\":\"s7:9130357\"}") === true);
+test(connectionCallback("{\"\":\"o2\",\"/active\":\"t\",\"/same_client\":\"t\"}") === true);
+test(connectionCallback("{\"\":\"o2\",\"/active\":\"f\",\"/same_client\":\"t\"}") === false);
+test(connectionCallback("{\"\":\"o2\",\"/active\":\"t\",\"/same_client\":\"f\"}") === false);
 test(callbackCompany("{\"\":\"o2\",\"/provider\":\"s10:quickbooks\",\"/realm_id\":\"s7:12/../3\"}") === false);
 test(callbackCompany("{\"\":\"o2\",\"/provider\":\"s10:quickbooks\",\"/realm_id\":\"s0:\"}") === false);
 test(callbackCompany("{\"\":\"o2\",\"/provider\":\"s10:quickbooks\",\"/realm_id\":\"z\"}") === false);
@@ -2968,6 +3093,7 @@ function main(op: string, value: string): void {
     if (op === "dashboardPageTail") { console.log(dashboardPageTail(value)); }
     if (op === "dashboardNext") { console.log(dashboardNext(value)); }
     if (op === "storeAuthRuntime") { console.log(storeAuthRuntime(value)); }
+    if (op === "storeGitHubCacheChange") { console.log(storeGitHubCacheChange(value)); }
     if (op === "outboxTake") { console.log(outboxTake(value)); }
     if (op === "outboxAgain") { console.log(outboxAgain(value)); }
     if (op === "outboxWait") { console.log(outboxWait(value)); }
@@ -3088,7 +3214,15 @@ function main(op: string, value: string): void {
     if (op === "vcsMergeable") { console.log(vcsMergeable(value)); }
     if (op === "vcsEndpoint") { console.log(vcsEndpoint(value)); }
     if (op === "githubQuery") { console.log(githubQuery(value)); }
+    if (op === "githubRepoPaging") { console.log(githubRepoPaging(value)); }
+    if (op === "githubRepoPageLink") { console.log(githubRepoPageLink(value).toString()); }
+    if (op === "githubRepoPageResult") { console.log(githubRepoPageResult(value)); }
+    if (op === "providerHttpSuccess") { console.log(providerHttpSuccess(value)); }
     if (op === "githubMatch") { console.log(githubMatch(value)); }
+    if (op === "githubCacheWindow") { console.log(githubCacheWindow(value)); }
+    if (op === "githubCacheRecords") { console.log(githubCacheRecords(value).toString()); }
+    if (op === "githubCacheState") { console.log(githubCacheState(value)); }
+    if (op === "githubCacheFailure") { console.log(githubCacheFailure(value)); }
     if (op === "githubRoute") { console.log(githubRoute(value)); }
     if (op === "githubAppId") { console.log(githubAppId(value)); }
     if (op === "githubCreate") { console.log(githubCreate(value)); }
@@ -3136,6 +3270,8 @@ function main(op: string, value: string): void {
     if (op === "connectorPlan") { console.log(connectorPlan(value)); }
     if (op === "connectorOutcome") { console.log(connectorOutcome(value)); }
     if (op === "connectorRenewed") { console.log(connectorRenewed(value)); }
+    if (op === "connectorProviderDispatch") { console.log(connectorProviderDispatch(value)); }
+    if (op === "connectorProviderWrite") { console.log(connectorProviderWrite(value)); }
     if (op === "connectorRefresh") { console.log(connectorRefresh(value)); }
     if (op === "connectorExpiry") { console.log(connectorExpiry(value)); }
     if (op === "connectorProbe") { console.log(connectorProbe(value)); }
@@ -3153,8 +3289,10 @@ function main(op: string, value: string): void {
     if (op === "sharePolicy") { console.log(sharePolicy(value)); }
     if (op === "connectorReturn") { console.log(connectorReturn(value)); }
     if (op === "callbackCompany") { console.log(callbackCompany(value)); }
+    if (op === "connectionCallback") { console.log(connectionCallback(value)); }
     if (op === "githubLink") { console.log(githubLink(value)); }
     if (op === "githubAccount") { console.log(githubAccount(value)); }
+    if (op === "githubPullLinkAccept") { console.log(githubPullLinkAccept(value)); }
     if (op === "taskGithub") { console.log(taskGithub(value)); }
     if (op === "connectionProjects") { console.log(connectionProjects(value)); }
     if (op === "connectionLabel") { console.log(connectionLabel(value)); }
@@ -3203,6 +3341,8 @@ function main(op: string, value: string): void {
     if (op === "aiCaller") { console.log(aiCaller(value)); }
     if (op === "aiRoute") { console.log(aiRoute(value)); }
     if (op === "aiFailure") { console.log(aiFailure(value)); }
+    if (op === "aiChatSpeed") { console.log(aiChatSpeed(value)); }
+    if (op === "aiChatReply") { console.log(aiChatReply(value).toString()); }
     if (op === "aiOpportunity") { console.log(aiOpportunity(value)); }
     if (op === "aiTurn") { console.log(aiTurn(value)); }
 }

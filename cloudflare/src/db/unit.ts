@@ -1,5 +1,6 @@
 import { ask } from "../blasto-policy"
 import type { AuthFlowKind, OidcGrantKind } from "../fleet_state"
+import type { WorkerModelScope } from "../ai_provider"
 import { CHUNKS, EVENT_KEY, homeOf, KEYS, legacyRows, LISTS, sha256, SPLIT, type Row } from "./legacy"
 import { Conflict, lockGuard, retrying, type SqlValue, type Statement, type Store } from "./store"
 
@@ -22,6 +23,15 @@ type Read = { table: string, columns?: string, where?: string, params?: SqlValue
 type Synced = { worker: string | null, data: string }
 type Loaded = { doc: Record<string, any>, credentials: Map<string, unknown>, jobs: Map<string, Synced> }
 type Shape = { reads: Read[], build(found: Found[][], state: Loaded): void }
+
+/** D1 batches reads in one call. At MySQL's READ COMMITTED isolation each SELECT gets its own snapshot. */
+async function readBatch(store: Store, selects: Statement[]): Promise<Found[][]> {
+  if (store.dialect === "d1") return (await store.atomic(selects)).map(result => result.rows)
+  const rows: Found[][] = []
+  for (const { sql, params } of selects) rows.push(await store.query(sql, params))
+  return rows
+}
+
 export type Tools = {
   /** LICENSE_TENANT_ID, or "owner". */
   tenant: string
@@ -237,6 +247,7 @@ export class Unit {
   private locks = new Map<string, number>()
   private counted = new Set<string>()
   private spentAuth: string[] = []
+  private heldRows = new Set<string>()
   private changed = false
   private done = false
   private extra: Statement[] = []
@@ -253,9 +264,10 @@ export class Unit {
 
   /** Load `sections` in one read. A section with nothing stored reads as empty, not as missing. */
   static async open(store: Store, sections: Iterable<string>, tools: Tools) {
-    // Jobs are read last. A request that changes them moves the revision of a row read before, so a count of
-    // jobs is never older than the revision that guards it, also where one batch does not see one moment.
-    const names = [...new Set(sections)].sort((a, b) => Number(a === "doc:queues") - Number(b === "doc:queues"))
+    // Read projects before job counts, and model servers before their reservations. A request changing
+    // either count moves the corresponding revision, including where one batch does not see one moment.
+    const order = (name: string) => name === "doc:queues" ? 2 : name === "doc:reservations" ? 1 : 0
+    const names = [...new Set(sections)].sort((a, b) => order(a) - order(b))
     const shapes = await Promise.all(names.map(shape))
     // A split value is read after the row that points to it. If that row changed in between, the read lost a
     // race, and the storeRetry rule says whether it starts again.
@@ -274,9 +286,8 @@ export class Unit {
         " ORDER BY " + (read.order ?? KEYS[read.table].join(", ")),
       params: read.params,
     })
-    // A batch holds as many statements as the storeBatch rule allows. The reads of one section always share a
-    // batch, since its rows are put together. Two sections in different batches may be read a moment apart, and
-    // what is written is still guarded row by row.
+    // Keep a section's reads together within the storeBatch limit. D1 takes one read snapshot per batch.
+    // MySQL reads in order at READ COMMITTED. Writes on either engine check the revisions that were read.
     const room = Number(ask("storeBatch", store.dialect))
     if (reads.length + locks.length && !(room >= 1)) throw new RangeError("no batch size for " + store.dialect)
     const batches: Statement[][] = [[]]
@@ -287,10 +298,10 @@ export class Unit {
       if (batches.at(-1)!.length && batches.at(-1)!.length + together.length > room) batches.push([])
       batches.at(-1)!.push(...together)
     }
-    const found: Awaited<ReturnType<Store["atomic"]>> = []
-    for (const batch of batches) if (batch.length) found.push(...await store.atomic(batch))
+    const found: Found[][] = []
+    for (const batch of batches) if (batch.length) found.push(...await readBatch(store, batch))
     // A lock nobody has held yet reads as -1 and is created by the commit.
-    locks.forEach((name, index) => unit.locks.set(name, Number(found[index].rows[0]?.revision ?? -1)))
+    locks.forEach((name, index) => unit.locks.set(name, Number(found[index][0]?.revision ?? -1)))
 
     // A value that was split into parts is read whole before anything is rebuilt. The stored row keeps its pointer.
     const state: Loaded = { doc: {}, credentials: new Map(), jobs: new Map() }
@@ -300,7 +311,7 @@ export class Unit {
       const under = names[index].startsWith("under:"), whole = new Map<string, Found>()
       if (under) unit.prefixes.add(names[index].slice(6))
       else unit.stored.set(names[index], whole)
-      return item.reads.map(read => found[next++].rows.map(row => {
+      return item.reads.map(read => found[next++].map(row => {
         // Under a prefix each key is a section of its own, as it is when loaded alone.
         const held = under ? unit.section("cred:" + row.original_key) : whole
         if (!read.extra) held.set(keyOf(read.table, row), { ...row })
@@ -316,7 +327,7 @@ export class Unit {
     const parts: Found[][] = [], pointing: Found[][] = []
     for (let start = 0; start < split.length; start += most) {
       const group = split.slice(start, start + most)
-      const answers = await store.atomic([
+      const answers = await readBatch(store, [
         ...group.map(({ pointer }) => ({ sql: "SELECT * FROM core_object_chunks WHERE object_hash=? ORDER BY part", params: [pointer.split(":")[1]] })),
         ...group.map(({ table, row }) => {
           const key = where(table, row)
@@ -324,8 +335,8 @@ export class Unit {
         }),
       ])
       for (const index of group.keys()) {
-        parts.push(answers[index].rows)
-        pointing.push(answers[group.length + index].rows)
+        parts.push(answers[index])
+        pointing.push(answers[group.length + index])
       }
     }
     for (const [index, { row, column, pointer, held }] of split.entries()) {
@@ -384,6 +395,23 @@ export class Unit {
 
   guardAuthFlow(kind: AuthFlowKind, id: string) {
     this.spentAuth.push(keyOf("core_auth_flows", { kind, id }))
+  }
+
+  private holdRow(section: string, table: string, keys: Record<string, SqlValue>) {
+    const rows = this.stored.get(section)
+    if (!rows) throw this.miss(section)
+    const id = keyOf(table, keys)
+    if (!rows.has(id)) throw new Conflict("revision")
+    this.heldRows.add(id)
+  }
+
+  holdNode(id: string) { this.holdRow("doc:nodes", "core_nodes", { id }) }
+
+  /** A worker token, node and active claim authorize a model request. */
+  holdModelWorker({ node, token, claim }: WorkerModelScope) {
+    this.holdNode(node)
+    this.holdRow("doc:tokens", "core_node_tokens", { id: token })
+    if (claim) this.holdRow("doc:queues", "core_jobs", { project_id: claim.project, task_id: claim.task })
   }
 
   /**
@@ -518,6 +546,7 @@ export class Unit {
       }
       this.lists(before, after, deletes, inserts, touch)
       for (const item of unchanged) if (item.table === "core_projects" && this.counted.has(String(item.row.id))) touched.add(item)
+      for (const item of unchanged) if (this.heldRows.has(keyOf(item.table, item.row))) touched.add(item)
       // Parts, events and the like have no revision of their own. A change to one moves the revision of the row
       // it belongs to, so it fails if that row was changed or deleted in the meantime.
       for (const parent of touched) {

@@ -40,9 +40,9 @@ export class Connector {
     check(allows("onePasswordEndpoint", { token: !!token, url: urlFacts(base) }))
     const res = await fetch(
       base.href.replace(/\/$/, "") + "/v1/vaults" + (v ? "/" + v + "/items" : "") + (id ? "/" + id : ""),
-      { headers: { Authorization: "Bearer " + token }, redirect: "error" },
+      { headers: { Authorization: "Bearer " + token }, redirect: "manual" },
     )
-    check(res.ok)
+    check(allows("providerHttpSuccess", res.status))
     return res.json()
   }
   async vaults() {

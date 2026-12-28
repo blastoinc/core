@@ -60,12 +60,12 @@ The Core Worker is moving from its Durable Object to its own tables on D1 or on 
 
 **What moves where.** `cloudflare/src/db/legacy.ts` turns everything the Durable Object stored into rows, and a rule in `cloudflare/blasto/storage.blasto` names the table for each piece. The move stops at any field, key or table it does not know, so nothing is dropped without notice. It also stops at a record it cannot read and at text too long for its MySQL column, such as a task ID over 191 characters, on both databases and before anything is written. It can stop and continue, and it reads every row back afterwards.
 
-**Reading it back.** `cloudflare/src/db/unit.ts` uses the same mapping in reverse. A request loads only the parts of the state it needs, and writes back only the rows that changed. A row that another request changed in the meantime fails the whole write, so the request starts again from fresh data. This part is built and tested on both databases. The fleet logic now reaches its state through one interface, `cloudflare/src/fleet_state.ts`, with the Durable Object behind it today and a request's own state behind it next. Its first methods are tested on both databases. The routes move onto it in a later change.
+**Reading it back.** `cloudflare/src/db/unit.ts` uses the same mapping in reverse. A request loads only the parts of the state it needs, and writes back only the rows that changed. D1 groups its reads into batches. MySQL reads in order on the request's connection at READ COMMITTED. A row that another request changed in the meantime fails the whole write, so the request starts again from fresh data. This part is built and tested on both databases. The fleet logic now reaches its state through one interface, `cloudflare/src/fleet_state.ts`, with the Durable Object behind it today and a request's own state behind it next. Its first methods are tested on both databases. The routes move onto it in a later change.
 
 **The move, in two releases.**
 
 1. Freeze the Durable Object, copy its data to the selected database, check it and serve from the database. The frozen Durable Object stays as the way back.
-2. In a later release, after the retention period and a new backup, delete the Durable Object class. Cloudflare removes its data for good at that point, so this step is never in the release that copies the data.
+2. After the retention period, a verified new backup and operator approval, a later release can remove the `CORE_STATE` binding from standard database deployments. Keep `ForemanState` available to managed Cloud workspaces, which still use it as their coordinator. Deleting the class permanently removes its Cloudflare data and requires those workspaces to migrate first.
 
 **Running the first step.** The copy and the check are ready. Serving from the database covers only the first routes (see below), so for now run this only to rehearse the move, and thaw Core afterwards.
 
@@ -97,7 +97,25 @@ Keep this setting off in production until the full migration is ready. Database 
 
 In database mode, `GET /api/state` and `GET /api/workers` accept an optional `limit` from 1 to 100. Follow the `Link` response header for the next page. The state page limits jobs, and its counts describe those jobs. Requests without pagination parameters get the full response. Authorized event streams reconnect after 55 seconds. Job waits use the existing `after` revision and `wait` parameters.
 
+Local connector catalogs, accounts, GitHub status, version-control bindings and AI settings use the database in this mode. GitHub repository lists are fresh for five minutes per user and selected connection. When a list expires, Core serves it while one refresh runs under a 60-second lease. Creating a repository or editing saved connections invalidates the affected cache.
+
 Email and the renewal of OAuth tokens no longer happen inside the request. Core writes them to the `core_outbox` table together with the change they follow, and does them right after. If one fails, the cron trigger tries it again a minute later, up to five times. After that the row stays in the table with the status `dead`, for you to look at. An email can arrive twice if Core stops right after sending it.
+
+Connections OAuth retains in-flight consent across the move. The callback page checks its state cookie and continues with a POST. That POST spends the pending record before sending the code to the provider, so two database Workers cannot send it twice.
+
+Connector Hub OAuth keeps its own in-flight consent in the encrypted connector record. Its authenticated callback spends that state before exchange and retains the browser redirect or JSON response for the requested method.
+
+Hub provider reads and actions use their saved account and Trust approval when the database serves Core. The approval commits before the call. A per-account lease serializes refresh and revoke with provider operations and the GitHub renewal outbox.
+
+Shared connector actions commit the request to the connector owner's history, then recheck the live recipient, grant and saved account before the provider call. If the grant is revoked during the call, Core refuses the result.
+
+1Password status, vault and item listings read the owner's encrypted workspace settings from the database. The service rechecks access and configuration after the provider responds. Item listings expose the same metadata and password and OTP presence flags as before.
+
+Blasto Pulse and Blasto Command Center can use `POST /api/v1/ai/route` in database mode. Each provider attempt has its own committed Trust usage reservation. Core saves observed usage after the call and rechecks the caller before returning the result.
+
+Worker model requests through `POST /api/nodes/ai-chat` and `POST /api/nodes/workers-ai` also reserve usage in the database before contacting a provider. The reservation checks the current worker token, node and any active job lease. If that lease ends during the call, the completed usage belongs to the job owner and the reply is refused.
+
+Database mode supports model-server registration and lets workers reserve and release capacity. The server revision guards each reservation and release, so concurrent Workers share the configured capacity.
 
 Core encrypts new outbox payloads before saving them and reads existing rows queued before encryption. It uses the first configured key in this order, `BLASTO_MASTER_KEY`, `CORE_SECRET_KEY`, `FOREMAN_SECRET_KEY`, `BLASTO_CONNECTOR_KEY`. Without a deployment key, it uses the local vault key saved with Core's credentials.
 

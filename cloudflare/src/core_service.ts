@@ -21,6 +21,8 @@ import { checkpointKey, latestCheckpoint, saveCheckpoint } from "./state_sync"
 import * as sso from "./sso"
 import * as idp from "./idp"
 import { AI_ROUTE, aiPlan, aiRefusal } from "./ai_route"
+import type { ModelEffects } from "./ai_provider"
+import type { ConnectionOAuthEffects } from "./oauth"
 import { Access, CHAT_PATH, chatSetting, isTheme, MFA_COOKIE, savePreference, THEME_PATH, themeCookie, userChatSendMode, userPreferences, userTheme, type Caller } from "./access"
 import { account, cookie, cookieSession, endSessions, equal, hash, legacyGithub, liveSession, sessionCookie, signedIn, type accessLogin, type Owner, type Session } from "./auth"
 import { allows } from "./blasto-policy"
@@ -35,13 +37,16 @@ import { AuthPause } from "./db/auth_effects"
 import type { Env } from "./index"
 import { tenantRoute, validateUserId, userKey } from "./tenants"
 import { BrowserSessions, reply } from "./browser"
-import { Fleet, transition, type GithubBrowserEffects } from "./fleet"
+import { Fleet, transition, type GithubBrowserEffects, type GitHubPullHooks } from "./fleet"
 import { taskTitle } from "./titles"
 import { API, Busy, ComponentUpdates } from "./component_updates"
 import { StackUpdates, stackPath } from "./stack_updates"
 import { Updater } from "./update"
 import { ensureReview, type ReviewJob } from "./review"
 import { Conflict, StorageUnavailable, storageFailure } from "./db/store"
+import { RequestEffectChanged, isRequestEffectPause } from "./db/request_effects"
+import type { GitHubRepoHooks } from "./github_repos"
+import type { VcsRequestEffect } from "./vcs"
 
 export interface Job extends ReviewJob {
   task_id: string
@@ -177,8 +182,15 @@ export interface Host {
   ssoEffects?: sso.BrokerEffects
   githubBrowser?: GithubBrowserEffects
   propagateStorageErrors?: boolean
-  /** In place of renewing a user's OAuth tokens at once: a host that does it after its change is saved. */
+  /** The storage host can renew after its commit, or use the saved tokens for a settings request. */
   renewOAuth?: (origin: string, user: string) => Promise<void> | void
+  githubRepos?: (user: string) => GitHubRepoHooks
+  githubPulls?: (user: string) => GitHubPullHooks
+  vcsDispatch?: VcsRequestEffect
+  modelEffects?: ModelEffects
+  connectionOAuth?: ConnectionOAuthEffects
+  /** A database provider request keeps its trust admission through the replay of its result. */
+  admitProvider?: (reserve: () => void) => void
 }
 
 /** Core's request handling: sign-in, permissions and every route. It keeps nothing between requests. */
@@ -208,6 +220,7 @@ export class CoreService {
     const refuse = (status: number) => trust || schedules ? Response.json({ ok: false, api_version: "v1",
       code: status === 401 ? "unauthorized" : "forbidden", error: t("rejected", lang) }, { status }) : contract ? reply({}, status) : failure(status, t("rejected", lang))
     try {
+      const modelEffects = "modelEffects" in this.host ? this.host.modelEffects : undefined
       const digest = await hash(token)
       const owner: Owner | null = this.host.fleet.get("owner")
       if (post && !owner && path === "/api/auth/password") path = "/auth/setup"
@@ -394,7 +407,9 @@ export class CoreService {
             this.host.fleet.get("browser")?.sessions?.[path.split("/")[4]] : undefined
           const bot = session && (session.owner_user_id ?? "owner") === current ? session.bot_id : undefined
           const prepared = await prepare(bot ? { ...command, bot_id: bot } : command)
-          this.host.fleet.trust(current, source, policy => policy.gate(command, prepared, bot))
+          const reserve = () => this.host.fleet.trust(current, source, policy => policy.gate(command, prepared, bot))
+          if ("admitProvider" in this.host && this.host.admitProvider) this.host.admitProvider(reserve)
+          else reserve()
         }
         if (key) return await this.host.fleet.keySettings(request.method, key[2], body, pid, key[1] === "user" ? current : undefined)
         if (help) {
@@ -438,7 +453,7 @@ export class CoreService {
           if (!post) return refuse(405)
           const plan = aiPlan(body, caller.kind === "service", app?.app)
           if (plan.status !== 200) return aiRefusal(plan.status, lang)
-          return await this.host.fleet.routeAI(body, plan, current, source, lang)
+          return await this.host.fleet.routeAI(body, plan, current, source, lang, modelEffects)
         }
         if (path.startsWith("/api/license/")) return await this.host.licensing.handle(request.method, path, body, lang)
         if (Access.handles(path))
@@ -507,8 +522,13 @@ export class CoreService {
         const method = request.method as "GET" | "POST" | "PATCH" | "DELETE"
         if (!command) return await this.host.hub.handle(url, method, body, lang, current, undefined, caller?.user.id !== current)
         const prepared = await prepare(command)
+        const admit = () => { this.host.fleet.trust(current, source, policy => policy.gate(command, prepared)) }
+        const gate = () => {
+          if ("admitProvider" in this.host && this.host.admitProvider) this.host.admitProvider(admit)
+          else admit()
+        }
         const response = await this.host.hub.handle(new URL(path, url.origin), method, command.payload.body, lang, current,
-          () => { this.host.fleet.trust(current, source, policy => policy.gate(command, prepared)) })
+          gate)
         const output = scrub(this.host.fleet.connections("", current).redact(await response.json()))
         this.host.fleet.trust(current, source, policy => policy.audit(command.action, response.ok ? "completed" : "failed",
           command, null, output, tier(command.action, command.risk_tier)))
@@ -554,15 +574,19 @@ export class CoreService {
         this.host.fleet.put(key, pointer)
         return Response.json({ ...metadata, id: pointer.id, scope_id: scope })
       }
+      const renewOAuth = (user: string) => this.host.renewOAuth ? this.host.renewOAuth(url.origin, user) : this.host.fleet.refreshOAuth(url.origin, user)
       if (path.startsWith("/api/vcs/")) {
-        if (post) await this.host.fleet.refreshOAuth(url.origin, current)
-        return await this.host.fleet.vcs(url, request.method, body, pid, lang, current)
+        if (post) await renewOAuth(current)
+        const dispatch = "vcsDispatch" in this.host ? this.host.vcsDispatch : undefined
+        return await this.host.fleet.vcs(url, request.method, body, pid, lang, current, dispatch)
       }
       if (path.startsWith("/api/github/") || path.startsWith("/auth/github/")) {
         const api = admin && path.startsWith("/api/github/")
-        if (api) await this.host.fleet.refreshOAuth(url.origin, current)
+        const cache = api && "githubRepos" in this.host ? this.host.githubRepos?.(current) : undefined
+        const pulls = api && "githubPulls" in this.host ? this.host.githubPulls?.(current) : undefined
+        if (api && !pulls) await renewOAuth(current)
         const hub = api ? await this.host.hub.github(current, url.origin) : []
-        const res = await this.host.fleet.github(url, request, body, admin, notify, lang, current, hub, this.host.githubBrowser)
+        const res = await this.host.fleet.github(url, request, body, admin, notify, lang, current, hub, cache, pulls, this.host.githubBrowser)
         if (res.ok && post && path.startsWith("/api/github/pulls/")) {
           this.host.broadcast(pid)
           const database = this.host.fleet.get("storage")?.database
@@ -570,9 +594,11 @@ export class CoreService {
         }
         return res
       }
-      if (/^\/api\/(connections|secrets)(\/|$)/.test(path))
+      if (/^\/api\/(connections|secrets)(\/|$)/.test(path)) {
+        const oauth = "connectionOAuth" in this.host ? this.host.connectionOAuth : undefined
         return await this.host.fleet.connectionRequest(url, request, body, admin, lang, current,
-          admin && get && path === "/api/connections" ? await this.host.hub.github(current) : [])
+          admin && get && path === "/api/connections" ? await this.host.hub.github(current) : [], oauth)
+      }
       const workerRollout = path === "/api/updates/rollout" &&
         ["scope", "worker_ids", "force", "dry_run"].some(key => key in body)
       if (["/api/health", "/api/status", "/api/updates/components", "/api/updates/rollback"].includes(path) ||
@@ -616,7 +642,7 @@ export class CoreService {
       const completing = post && /^\/api\/nodes\/[\w.-]+\/complete$/.test(path)
       const claimOwner = completing ? this.host.fleet.completionOwner(token, digest, body)
         : path === "/api/nodes/secrets" ? this.host.fleet.claimOwner(token, digest, body) : undefined
-      if (claimOwner && !completing) await (this.host.renewOAuth ?? ((origin, user) => this.host.fleet.refreshOAuth(origin, user)))(url.origin, claimOwner)
+      if (claimOwner && !completing) await renewOAuth(claimOwner)
       const github = claimOwner && !completing
         ? { owner: claimOwner, accounts: await this.host.hub.github(claimOwner, url.origin) } : undefined
       if (github) this.host.fleet.rememberGithub(github.accounts)
@@ -643,6 +669,7 @@ export class CoreService {
           request.headers.get("X-Blasto-Surface") ?? "",
           !!caller && hasPermission(caller.user, "settings:read"),
           github,
+          !!modelEffects,
         )
       // Worker status reads advance timers and may schedule the next batch.
       const res = readOnly ? execute() : this.host.ctx.storage.transactionSync(execute)
@@ -663,7 +690,7 @@ export class CoreService {
       if (res?.ok && post && /^\/api\/nodes\/[\w.-]+\/claim$/.test(path)) {
         const { task } = await res.clone().json<{ task: Job | null }>()
         if (task) {
-          await (this.host.renewOAuth ?? ((origin, user) => this.host.fleet.refreshOAuth(origin, user)))(url.origin, task.owner_user_id ?? "owner")
+          await renewOAuth(task.owner_user_id ?? "owner")
           await this.host.wakeSchedules()
         }
       }
@@ -681,8 +708,8 @@ export class CoreService {
           this.host.fleet.saveFileNodes(access.nodes)
         }
       }
-      if (res?.ok && post && path === "/api/nodes/ai-chat") return await this.host.fleet.providerChat(body, lang)
-      if (res?.ok && post && path === "/api/nodes/workers-ai") return await this.host.fleet.workersAI(body, lang, body.owner_user_id)
+      if (res?.ok && post && path === "/api/nodes/ai-chat") return await this.host.fleet.providerChat(body, lang, modelEffects)
+      if (res?.ok && post && path === "/api/nodes/workers-ai") return await this.host.fleet.workersAI(body, lang, body.owner_user_id, modelEffects)
       if (res?.ok && post && path === "/api/nodes/container" && this.host.fleet.containerBinding) {
         const { node } = await res.clone().json<{ node: Record<string, unknown> }>()
         await this.host.fleet.launch(node, url, body.value)
@@ -695,6 +722,8 @@ export class CoreService {
     } catch (e) {
       if (isBlastoRuntimeError(e)) throw e
       if (e instanceof AuthPause || sso.isBrokerPause(e)) throw e
+      if (isRequestEffectPause(e)) throw e
+      if (e instanceof RequestEffectChanged) return failure(409, t("invalid_request", lang))
       // The database could not answer, or a part of Core has not moved to it. Never an invalid request.
       if (e instanceof StorageUnavailable || e instanceof Conflict) {
         if (this.host.propagateStorageErrors) throw e

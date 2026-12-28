@@ -7,6 +7,7 @@ import { accessHandles } from "./access.blasto";
 import { qrRoute } from "./auth.blasto";
 import { idpManages, idpRoute } from "./identity.blasto";
 import { mailRoute } from "./mail.blasto";
+import { connectorRoute } from "./connectors.blasto";
 
 export function ephemeral(): string { return "git_checkout sdk_cache build_cache browser_runtime scratch_tmp"; }
 export function durable(): string { return "bot_attachment bot_icon conversation_snapshot context_checkpoint build_artifact audit_log workspace_backup"; }
@@ -315,11 +316,45 @@ export function storeRoute(value: string): string {
          "GET /api/admin/sso/config", "PUT /api/admin/sso/config"].includes(call)) { return "sso"; }
     if (call === "GET /api/app-switcher" || call === "GET /api/preferences" || call === "POST /api/preferences" ||
         path === "/api/profile/theme" || path === "/api/profile/chat") { return "profile"; }
+    if ((method === "GET" || method === "POST") && path === "/api/github/repos") { return "github-repos"; }
+    if ((method === "GET" && path === "/api/github/pulls") ||
+        (method === "POST" && ["/api/github/pulls/link", "/api/github/pulls/merge"].includes(path))) { return "github-pulls"; }
+    if (method === "POST" && path === "/api/v1/ai/route") { return "ai-app"; }
+    if (method === "POST" && ["/api/nodes/ai-chat", "/api/nodes/workers-ai"].includes(path)) { return "ai-worker"; }
+    if (method === "POST" && ["/api/nodes/model-server", "/api/nodes/model-route", "/api/nodes/model-release"].includes(path)) { return "model-pool"; }
     const parts: string[] = path.slice(0, 1000).split("/");
     if ((parts[0] ?? "x") !== "" || (parts[1] ?? "") !== "api") { return "later"; }
+    if (storeConnectorSettings(method, parts)) { return "connector-local"; }
     const group = parts[2] ?? "";
     const name = parts[3] ?? "";
     if (name === "") { return "later"; }
+    if (group === "connections" && name === "oauth" && parts.length === 6 && alnum(parts[4] ?? "", "_")) {
+        const stage = parts[5] ?? "";
+        if ((method === "POST" && ["start", "callback"].includes(stage)) || (method === "GET" && stage === "callback")) {
+            return "connections-oauth";
+        }
+    }
+    if (group === "connectors" && name === "oauth" && parts.length === 6 && alnum(parts[4] ?? "", "_-") &&
+        ["GET", "POST"].includes(method) && ["start", "callback"].includes(parts[5] ?? "")) { return "hub-oauth"; }
+    if (group === "connectors") {
+        if (name === "1password" && method === "GET" && parts.length === 5 &&
+            ["status", "vaults", "items"].includes(parts[4] ?? "")) { return "onepassword-read"; }
+        if (parts.length === 4 && name === "shared" && method === "POST") { return "hub-provider"; }
+        if (parts.length === 4 && (name === "shared" && method === "GET" || name === "shares" && ["GET", "POST"].includes(method))) {
+            return "connector-local";
+        }
+        const action = parts[5] ?? "";
+        const target = parts[4] ?? "";
+        if (method === "POST" && parts.length === 6 && alnum(target, "_-")) {
+            if (name === "oauth" && ["refresh", "revoke"].includes(action)) { return "hub-provider"; }
+            if ((["accounts", "custom"].includes(name) && action === "test") || (name === "custom" && action === "invoke")) {
+                return "hub-provider";
+            }
+        }
+        const operation = connectorRoute(method + " " + text(m, "/path").stripPrefix("/api/connectors/"));
+        if (!operation.startsWith("{\"route\":\"\",")) { return "hub-provider"; }
+    }
+    if (group === "vcs" && ["prs", "actions"].includes(name) && ["GET", "POST"].includes(method)) { return "vcs"; }
     if (group === "migration") { return parts.length === 4 ? "move" : "later"; }
     if (method === "GET") {
         return group === "jobs" && parts.length === 4 ? (yes(m, "/waits") ? "job-wait" : "job") : "later";
@@ -384,6 +419,56 @@ export function dashboardNext(value: string): string {
 /// Routes in the authentication unit use the shared auth lock and do not load connection secrets.
 export function storeAuthRuntime(route: string): boolean {
     return ["account", "identity", "identity-admin", "sso", "github-browser", "qr", "access", "recovery", "profile"].includes(route);
+}
+
+/// Connector and AI settings that can be answered with stored state. Provider requests and
+/// callbacks take separate paths, since the database can rerun a settings request after a conflict.
+export function storeConnectorSettings(method: string, parts: string[]): boolean {
+    const group = parts[2] ?? "";
+    const name = parts[3] ?? "";
+    const item = parts[4] ?? "";
+    if (parts.length === 3) {
+        if (group === "connections") { return method === "GET" || method === "POST"; }
+        return group === "voice-models" && (method === "GET" || method === "PUT");
+    }
+    if (parts.length === 4) {
+        if (group === "connections") {
+            if (method === "GET") { return ["catalog", "context", "providers"].includes(name); }
+            // The providers alias is handled by Hub and supports GET only.
+            return name !== "providers" && alnum(name, "_-") && ["PUT", "PATCH", "DELETE"].includes(method);
+        }
+        if (group === "connectors") {
+            return (method === "GET" && name === "providers") ||
+                (["GET", "POST"].includes(method) && ["accounts", "custom"].includes(name));
+        }
+        if (group === "github") { return method === "GET" && ["app", "status"].includes(name); }
+        if (group === "vcs") {
+            return (method === "GET" && name === "providers") ||
+                (name === "bindings" && ["GET", "POST", "DELETE"].includes(method));
+        }
+        if (group === "ai") { return method === "GET" && name === "models"; }
+        if (group === "workers-ai") {
+            return (method === "GET" && name === "status") ||
+                (method === "POST" && ["connect", "disconnect"].includes(name));
+        }
+        return false;
+    }
+    if (parts.length === 5 && group === "connectors") {
+        if (name === "apple" && item === "device-bridge") { return method === "GET" || method === "POST"; }
+        return ["accounts", "custom"].includes(name) && alnum(item, "_-") && ["PATCH", "DELETE"].includes(method);
+    }
+    return parts.length === 6 && group === "ai" && name === "keys" && ["global", "user"].includes(item) &&
+        alnum(parts[5] ?? "", "_.-") && ["GET", "PUT", "DELETE"].includes(method);
+}
+
+/// Account edits invalidate the signed-in user's cached GitHub access.
+export function storeGitHubCacheChange(value: string): boolean {
+    const m = parsed(value);
+    const method = text(m, "/method");
+    const parts: string[] = text(m, "/path").split("/");
+    if (!storeConnectorSettings(method, parts) || method === "GET") { return false; }
+    const group = parts[2] ?? "";
+    return group === "connections" || (group === "connectors" && (parts[3] ?? "") === "accounts");
 }
 
 /// What happens to a row of the outbox: work that follows a change and reaches outside Core, such
