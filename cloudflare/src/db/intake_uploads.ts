@@ -4,7 +4,7 @@ import { localObjectParts } from "../storage"
 import { sha256 } from "./legacy"
 import { openStore, StorageUnavailable, type Statement } from "./store"
 
-const pending = "intake_r2_pending"
+const pending = "intake_pending"
 const partKey = (key: string) => sha256("intake-upload:" + key)
 
 export async function stageIntakeUpload({ bytes, info }: IntakeUpload): Promise<Statement[]> {

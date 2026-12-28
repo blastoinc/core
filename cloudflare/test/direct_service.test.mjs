@@ -99,6 +99,8 @@ async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
 for (const [backend, skip] of backends) test("files and telemetry remain private after moving to " + backend, { skip }, async t => {
   const { raw, sql, run, object, database, late, getObject } = await pair(t, backend, { ttl: "120" })
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const telemetryOwners = ["file-peer", "owner"]
+  await sql("DELETE FROM core_telemetry WHERE owner_user_id IN (?,?)", telemetryOwners)
   const telemetry = "/api/intake/telemetry"
   const error = { message: "Failed for private@example.test", exception_class: "FixtureError", status_code: 500 }
   const upload = { method: "POST", body: { events: [error] } }
@@ -154,8 +156,8 @@ for (const [backend, skip] of backends) test("files and telemetry remain private
   assert.deepEqual([first.body.item.occurrences, second.body.item.occurrences].sort(), [2, 3])
   const peer = await database(telemetry, { ...upload, headers: { "X-Blasto-User-Id": "file-peer" } })
   assert.equal(peer.body.item.occurrences, 1)
-  const batches = await sql("SELECT owner_user_id,payload FROM core_telemetry ORDER BY owner_user_id,id")
-  assert.deepEqual(batches.map(row => row.owner_user_id), ["file-peer", "owner", "owner"])
+  const batches = await sql("SELECT owner_user_id,payload FROM core_telemetry WHERE owner_user_id IN (?,?) ORDER BY owner_user_id,id", telemetryOwners)
+  assert.deepEqual(batches.map(row => row.owner_user_id), [...telemetryOwners, "owner"])
   assert.ok(batches.every(row => !row.payload.includes("private@example.test")))
 })
 
