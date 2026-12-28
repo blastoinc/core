@@ -157,6 +157,7 @@ for (const [backend, skip] of backends) test("container lifecycle dispatches aft
   assert.equal(new Set(calls.map(row => row.id)).size, 1)
   const unbound = await pair_.late(route, { method: "POST", body: { ...body, name: "setup-only-container" } })
   assert.equal(unbound.body.status, "setup_required")
+  assert.equal((await pair_.late("/api/nodes/setup-only-container/revoke", { method: "POST", body: {} })).status, 200)
   assert.deepEqual(await sql("SELECT node_id FROM core_containers WHERE node_id=?", ["setup-only-container"]), [])
 })
 
