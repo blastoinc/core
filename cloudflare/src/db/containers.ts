@@ -35,7 +35,7 @@ async function pendingLaunch(env: Env, node: string, hash: string) {
     if (typeof arguments_?.origin !== "string" || typeof arguments_.token !== "string")
       throw new StorageUnavailable("invalid encrypted container launch arguments")
     return { step, node: JSON.parse(row.data), origin: arguments_.origin, token: arguments_.token,
-      revision: row.revision, secret: row.secret_revision }
+      revision: row.revision, secret: row.secret_revision } as const
   } finally {
     await store.close()
   }
