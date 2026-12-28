@@ -1,4 +1,4 @@
-import { decide } from "../blasto-policy"
+import { allows, decide } from "../blasto-policy"
 import { revised } from "../job_waits"
 import type { Store } from "./store"
 
@@ -7,7 +7,8 @@ type Read = () => Promise<{ response: Response; user: string }>
 
 // Use one snapshot of the job and its live text and fallbacks. Every lookup is by a key, and the
 // synced history lookup uses the index on (job_id, id). No job body is fetched by a poll.
-const MARK = `SELECT j.revision AS job_revision, j.created_at, l.revision AS live_revision, l.updated_at,
+const MARK = `SELECT j.revision AS job_revision, j.created_at,
+  CASE WHEN j.status='running' THEN j.lease_expires_at END AS running_lease_expires_at, l.revision AS live_revision, l.updated_at,
   a.revision AS archive_revision, a.archived_at, t.expires_at AS tombstone_expiry,
   s.revision AS sync_revision, (SELECT max(e.id) FROM core_sync_events e WHERE e.job_id=s.id) AS sync_event,
   (SELECT v FROM core_meta WHERE k='config_version') AS config_version
@@ -22,7 +23,11 @@ async function mark(open: OpenStore, project: string, task: string, now: number)
   const store = await open()
   try {
     const [row] = await store.query(MARK, [project, task, project === "default" ? task : project + "/" + task, now])
-    if (row?.job_revision != null) return JSON.stringify(["job", row.job_revision, row.created_at, row.live_revision, row.updated_at, row.config_version])
+    if (row?.job_revision != null) {
+      const leaseExpired = row.running_lease_expires_at != null &&
+        allows("leaseExpiredFlag", { expires: Number(row.running_lease_expires_at), now })
+      return JSON.stringify(["job", row.job_revision, row.created_at, row.live_revision, row.updated_at, row.config_version, leaseExpired])
+    }
     return JSON.stringify(["fallback", row?.archive_revision, row?.archived_at, row?.config_version,
       row?.tombstone_expiry, row?.sync_revision, row?.sync_event])
   } finally {

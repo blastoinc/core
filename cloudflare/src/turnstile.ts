@@ -1,13 +1,12 @@
 /** Optional Cloudflare Turnstile checks and public-form rate limits. */
 
 import { allows, decide, verdict } from "./blasto-policy"
-import { isBlastoRuntimeError } from "./blasto-runtime"
+import { BlastoRuntimeError, isBlastoRuntimeError } from "./blasto-runtime"
 import { t } from "./i18n"
 import type { Language } from "./languages"
 
 export const SITEVERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
 export const TOKEN = "cf-turnstile-response"
-const WINDOW_MS = 900_000
 export interface TurnstileEnv {
   TURNSTILE_SITE_KEY?: string
   TURNSTILE_SECRET_KEY?: string
@@ -61,17 +60,22 @@ export function widget(env: TurnstileEnv, action: string) {
 const policy = (path: string, password: boolean) =>
   verdict<{ limit: number; counted: boolean; action: string }>("turnstilePath", { path, password })
 
+export interface AttemptCounter {
+  (scope: string, ip: string, path: string, limit: number): boolean | Promise<boolean>
+}
+
+export function attemptWindow(hits: unknown, now: number, limit: number) {
+  const outcome = verdict<{ allowed: boolean; hits: number[]; expires: number } | null>("turnstileAttempt", { hits, now, limit })
+  if (!outcome) throw new BlastoRuntimeError("invalid form rate limit state")
+  return outcome
+}
+
 export function allow(scope: string, ip: string, path: string, limit = policy(path, true).limit) {
   if (!limit) return true
-  const now = Date.now(), key = scope + " " + (ip || "local") + " " + path
-  const window = (hits.get(key) ?? []).filter((stamp) => stamp > now - WINDOW_MS)
-  if (window.length >= limit) {
-    hits.set(key, window)
-    return false
-  }
-  window.push(now)
-  hits.set(key, window)
-  return true
+  const key = scope + " " + (ip || "local") + " " + path
+  const outcome = attemptWindow(hits.get(key) ?? [], Date.now(), limit)
+  hits.set(key, outcome.hits)
+  return outcome.allowed
 }
 
 export function failure(status: number, code: string, lang: Language, key: "turnstile_failed" | "turnstile_misconfigured" | "too_many_attempts") {
@@ -99,9 +103,10 @@ export async function verifyTurnstile(token: unknown, env: TurnstileEnv, ip: str
 }
 
 export async function guard(path: string, data: Record<string, unknown> | null, env: TurnstileEnv, ip: string,
-                            hostname: string, lang: Language, scope: string, passwordGrant = false) {
+                            hostname: string, lang: Language, scope: string, passwordGrant = false,
+                            count: AttemptCounter = allow) {
   const { limit, counted, action } = policy(path, passwordGrant)
-  if (counted && !allow(scope, ip, path, limit))
+  if (counted && !await count(scope, ip, path, limit))
     return failure(429, "RATE_LIMITED", lang, "too_many_attempts")
   if (!action) return null
   const checked = await verifyTurnstile(data?.[TOKEN], env, ip, action, hostname)
