@@ -935,6 +935,15 @@ export function connectorRenewed(value: string): string {
     return yes(m, "/saved") && yes(m, "/same") ? "replace" : "keep";
 }
 
+/// Update only a writable account whose current credential generation is still the one used by the provider.
+export function connectorProviderWrite(value: string): string {
+    const m = parsed(value);
+    const kind = text(m, "/kind");
+    if ((kind !== "accounts" && kind !== "custom") || !yes(m, "/present") || !yes(m, "/same_generation") ||
+        !isFlag(m, "/replacement")) { return ""; }
+    return yes(m, "/replacement") ? "replace" : "remove";
+}
+
 /// When a new grant ends: {"expires_at":...} in seconds, or null when the sign-in server does not say. The end of the
 /// grant it replaces plays no part, because keeping it would renew the new grant on every request.
 export function connectorExpiry(value: string): string {

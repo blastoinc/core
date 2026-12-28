@@ -144,7 +144,7 @@ export async function publishGitHubRepoRefresh(store: Store, lease: GitHubRepoLe
 
 /** A failed refresh leaves the prior snapshot readable and releases only its own live lease. */
 export async function failGitHubRepoRefresh(store: Store, lease: GitHubRepoLease, status?: number, now = Date.now()) {
-  const reason = status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599 ? String(status) : "refresh_failed"
+  const reason = decide("githubCacheFailure", { status })
   const result = await store.run("UPDATE core_github_cache SET lease_owner=NULL,lease_until=NULL,last_error=? WHERE " + leaseWhere,
     [reason, ...key(lease.scope), lease.holder, now])
   return result.changes === 1
