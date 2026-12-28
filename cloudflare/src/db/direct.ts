@@ -17,6 +17,7 @@ import { Updater } from "../update"
 import { databaseComponents, databaseComponentStore } from "./component_updates"
 import { drain, queued, renewFirst, type Effect } from "./outbox"
 import { remoteFrames } from "./remote_frames"
+import { remoteFrameObjects } from "./remote_frame_objects"
 import { workOn } from "./request"
 import { requestEffects, RequestEffectChanged } from "./request_effects"
 import { MOVED, serves } from "./serve"
@@ -106,7 +107,7 @@ async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
  * answers 503 and nothing is written.
  */
 async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string,
-    acceptWorkspace?: (execution: WorkspaceExecution) => void, effects?: ReturnType<typeof requestEffects>): Promise<Response> {
+    acceptWorkspace?: (execution: WorkspaceExecution) => void, effects?: ReturnType<typeof requestEffects>, frames?: ReturnType<typeof remoteFrameObjects>): Promise<Response> {
   const body = request.body ? await request.arrayBuffer() : undefined
   if (kind === "secrets") await renewSecrets(request, env, body)
   const store = await openStore(env)
@@ -139,7 +140,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
         propagateStorageErrors: true,
-        ...(kind === "remote" ? { remote: new Remote(fleet, env, remoteId, remoteFrames(store, unit), effects!.run) } : {}),
+        ...(kind === "remote" ? { remote: new Remote(fleet, env, remoteId, remoteFrames(store, unit, frames), effects!.run) } : {}),
         ...(["browser", "browser-stream"].includes(kind) ? { browser: new BrowserSessions(fleet) } : {}),
         ...(kind === "stack-update" ? { stack: new StackUpdates(fleet) } : {}),
         ...(kind === "update-read" ? { updater: new Updater(env, fleet, effects!.run) } : {}),
@@ -225,7 +226,8 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   try {
     if (["update-read", "update-write", "component-write", "remote"].includes(kind)) {
       const effects = requestEffects()
-      return await effects.respond(() => respond(request.clone(), env, exec, kind, undefined, effects))
+      const frames = kind === "remote" && env.STORAGE_BUCKET ? remoteFrameObjects(env.STORAGE_BUCKET, effects.run) : undefined
+      return await effects.respond(() => respond(request.clone(), env, exec, kind, undefined, effects, frames))
     }
     if (kind === "browser-stream" && url.searchParams.get("format") === "sse") {
       url.searchParams.delete("format")

@@ -9,7 +9,7 @@ import { StorageUnavailable } from "./db/store"
 import type { requestEffects } from "./db/request_effects"
 
 export interface RemoteFrames {
-  read(id: string, now: number): Promise<Data | undefined>
+  read(id: string, now: number, context: string, sequenceOnly: boolean): Promise<Data | undefined>
   create(id: string): void
   write(id: string, frame: Data, previous: number | undefined, context: string): Promise<void>
   remove(id: string): Promise<void>
@@ -186,7 +186,7 @@ export class Remote {
     }
     const step = ask("remoteRoute", method + " " + route)
     if (step === "frame") {
-      const previous = this.frameRows ? await this.frameRows.read(id, now) : this.frames.get(id)
+      const previous = this.frameRows ? await this.frameRows.read(id, now, context, method === "POST") : this.frames.get(id)
       let f: Data = previous?.seq ? previous : { seq: 0, updated_at: now }
       if (method === "POST") {
         f = { seq: f.seq + 1, updated_at: now }

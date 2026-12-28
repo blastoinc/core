@@ -2,7 +2,8 @@
 import type { Env } from "./index"
 import { expireDatabaseComponents } from "./db/component_updates"
 import { drain } from "./db/outbox"
-import { expireRemoteFrames } from "./db/remote_frames"
+import { expireRemoteFrameObjects } from "./db/remote_frame_objects"
+import { expireRemoteFrames, frameClock } from "./db/remote_frames"
 import { withFleet } from "./db/request"
 import { serves } from "./db/serve"
 import { openStore, StorageUnavailable } from "./db/store"
@@ -20,12 +21,18 @@ export async function scheduled(_: ScheduledController, env: Env) {
   }, "cron:expire")
   // The text an agent was writing goes with its lease.
   const store = await openStore(env)
+  let now: number | undefined
   try {
     await expireRemoteFrames(store)
+    if (env.STORAGE_BUCKET) now = await frameClock(store)
     await store.run("DELETE FROM core_job_live WHERE NOT EXISTS (SELECT 1 FROM core_jobs j WHERE j.project_id=core_job_live.project_id " +
       "AND j.task_id=core_job_live.task_id AND j.lease_id=core_job_live.lease_id AND j.status='running')", [])
   } finally {
     await store.close()
+  }
+  if (env.STORAGE_BUCKET && now !== undefined) {
+    await expireRemoteFrameObjects(env.STORAGE_BUCKET, now).catch(error =>
+      console.error("remote frame cleanup", { detail: error instanceof Error ? error.name : "error" }))
   }
   await expireDatabaseComponents(env)
   // Last, since it waits on other services: the email and token renewals that are due.

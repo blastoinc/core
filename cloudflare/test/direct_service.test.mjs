@@ -31,12 +31,12 @@ const renamed = `
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-async function pair(t, backend, { ttl = "5", admin, mail, workspaceExecutor, outbound, extraBindings = {} } = {}) {
+async function pair(t, backend, { ttl = "5", admin, mail, workspaceExecutor, outbound, extraBindings = {}, r2 = true } = {}) {
   const mysql = backend === "mysql"
   const shared = name => ({
     name, modules: [...(mysql ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
     compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
-    d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
+    d1Databases: { DB: "core" }, ...(r2 ? { r2Buckets: { STORAGE_BUCKET: "core" } } : {}), ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
     ...(workspaceExecutor ? { serviceBindings: { FOREMAN_WORKSPACE_EXECUTOR: workspaceExecutor } } : {}),
     outboundService: async request => {
       const answer = await outbound?.(request)
@@ -96,7 +96,8 @@ async function pair(t, backend, { ttl = "5", admin, mail, workspaceExecutor, out
   const tick = async (name = "database") => (await mf.getWorker(name)).scheduled({ cron: "* * * * *" })
   const mark = async () => (await sql("SELECT v FROM core_meta WHERE k='moved'")).map(row => JSON.parse(row.v))
   const raw = async (name, path, init) => (await mf.getWorker(name)).fetch("https://core.test" + path, init)
-  return { object, database, unknown, late, stale, call, run, sql, tick, mark, raw }
+  const bucket = () => mf.getR2Bucket("STORAGE_BUCKET", "object")
+  return { object, database, unknown, late, stale, call, run, sql, tick, mark, raw, bucket }
 }
 
 for (const [backend, skip] of backends) test("Core update commits its deployment record before dispatch on " + backend, { skip }, async t => {
@@ -235,8 +236,8 @@ for (const [backend, skip] of backends) test("browser sessions and viewers reloa
   }
 })
 
-for (const [backend, skip] of backends) test("remote session frames survive across Workers on " + backend, { skip }, async t => {
-  const { object, database, late, run, sql, tick } = await pair(t, backend)
+for (const [backend, skip] of backends) test("remote session frames survive across Workers without R2 on " + backend, { skip }, async t => {
+  const { object, database, late, run, sql, tick } = await pair(t, backend, { r2: false })
   for (const table of [...TABLES, "core_remote_frames", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
   const create = await object("/api/remote-sessions", { method: "POST", body: { workspace: "desktop-a", worker: "desktop-agent" } })
   assert.equal(create.status, 200, JSON.stringify(create.body))
@@ -261,6 +262,45 @@ for (const [backend, skip] of backends) test("remote session frames survive acro
   assert.equal((await database(path + "?workspace=desktop-a", { method: "DELETE", body: {} })).status, 200)
   assert.equal((await late(frame)).status, 404)
   assert.equal((await sql("SELECT session_id FROM core_remote_frames WHERE session_id=?", [id])).length, 0)
+})
+
+for (const [backend, skip] of backends) test("large remote frames publish immutable R2 keys on " + backend, { skip }, async t => {
+  const { object, database, late, run, sql, tick, bucket } = await pair(t, backend)
+  for (const table of [...TABLES, "core_remote_frames", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const create = await object("/api/remote-sessions", { method: "POST", body: { workspace: "r2-frame-a" } })
+  assert.equal(create.status, 200, JSON.stringify(create.body))
+  assert.equal((await run("--skip-backup")).code, 0)
+  const id = create.body.session.id, path = "/api/remote-sessions/" + id
+  const frame = path + "/frame?workspace=r2-frame-a", store = await bucket()
+  const prefix = "@core/remote-frames/v1/"
+  const put = (send, value) => send(frame, { method: "POST", body: { frame_data_url: value } })
+  assert.equal((await put(database, "small")).body.seq, 1)
+  const values = ["A".repeat(510_000), "B".repeat(510_000)]
+  const [first, second] = await Promise.all([put(database, values[0]), put(late, values[1])])
+  assert.deepEqual([first.status, second.status], [200, 200])
+  assert.deepEqual([first.body.seq, second.body.seq].sort(), [2, 3])
+  const saved = (await sql("SELECT seq,data FROM core_remote_frames WHERE session_id=?", [id]))[0]
+  assert.equal(saved.data.startsWith("r2:"), true)
+  const key = JSON.parse(saved.data.slice("r2:".length)).key
+  const newest = values[first.body.seq === 3 ? 0 : 1]
+  assert.equal((await late(frame)).body.frame_data_url === newest, true)
+  assert.equal((await database(path + "/frame?workspace=r2-frame-b")).status, 404)
+  const objects = (await store.list({ prefix })).objects.map(row => row.key)
+  assert.equal(objects.length, 2)
+  assert.ok(objects.includes(key))
+  assert.equal((await sql("SELECT object_hash FROM core_object_chunks WHERE object_hash=?",
+    [createHash("sha256").update("remote-frame:" + id).digest("hex")])).length, 0)
+
+  // A put may have finished without publishing its SQL head. The clock can collect it later.
+  const orphan = prefix + String(Date.now() - 180_000).padStart(16, "0") + "/" + crypto.randomUUID()
+  await store.put(orphan, "abandoned")
+  await tick()
+  assert.equal(await store.head(orphan), null)
+  assert.ok(await store.head(key))
+  assert.equal((await database(path + "?workspace=r2-frame-a", { method: "DELETE" })).status, 200)
+  assert.equal((await late(frame)).status, 404)
+  assert.equal((await sql("SELECT seq FROM core_remote_frames WHERE session_id=?", [id])).length, 0)
+  assert.ok(await store.head(key))
 })
 
 for (const [backend, skip] of backends) test("database 1Password writes and fills use reauthorized provider effects on " + backend, { skip }, async t => {
