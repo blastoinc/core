@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { Miniflare, Response } from "miniflare"
 import { backends } from "./fixtures/direct.mjs"
 import { TABLES } from "./fixtures/legacy_source.mjs"
-import { directWorker, fixtureSql, origin, pair, unavailable } from "./fixtures/service.mjs"
+import { directWorker, fixtureSql, origin, pair, providerGate, unavailable } from "./fixtures/service.mjs"
 import { checkin, licenseEnv, signed } from "./licensed.mjs"
 
 const machine = "ab".repeat(32)
@@ -932,11 +932,12 @@ for (const [backend, skip] of backends) test("what a request keeps beside the st
 for (const [backend, skip] of backends) test("sign-in and account state stay consistent across database Workers, on " + backend,
     { skip, timeout: 120_000 }, async t => {
   const github = { id: "github-browser-test", secret: randomUUID(), user: "Sam" }
-  let exchanges = 0, profileReads = 0, duringExchange
+  const exchange = providerGate(t)
+  let exchanges = 0, profileReads = 0
   const outbound = async request => {
     if (request.url === "https://github.com/login/oauth/access_token") {
       exchanges++
-      await duringExchange?.()
+      await exchange.arrive()
       return Response.json({ access_token: randomUUID() })
     }
     if (request.url === "https://api.github.com/user") {
@@ -1133,9 +1134,11 @@ for (const [backend, skip] of backends) test("sign-in and account state stay con
     assert.equal(profile.user.id, "owner")
 
     const staleFlow = await begin()
-    duringExchange = () => second("/api/auth/providers", { method: "POST", headers: ownerBrowser, status: 200,
-      body: { github: { ...github, user: "Another" } } })
-    const { response: stale } = await first(staleFlow.path, { method: "POST", body: {}, headers: staleFlow.headers, status: 302 })
+    const { response: stale } = await exchange.during(
+      () => first(staleFlow.path, { method: "POST", body: {}, headers: staleFlow.headers, status: 302 }),
+      () => second("/api/auth/providers", { method: "POST", headers: ownerBrowser, status: 200,
+        body: { github: { ...github, user: "Another" } } }),
+    )
     assert.equal(stale.headers.get("Location"), "/?oauth=error")
     assert.equal(coreCookie(stale), undefined)
     assert.deepEqual([exchanges, profileReads], [2, 2])

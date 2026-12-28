@@ -195,8 +195,27 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
   const request = async name => {
     if (httpDispatch && ["object", "database", "late"].includes(name)) {
       const endpoint = await mf.ready
-      return (path, init = {}) => loopback(new URL("/" + name + path, endpoint),
-        { ...init, signal: init.signal ?? AbortSignal.timeout(30_000) }, traces.get(Number(init.headers?.["X-Core-Fixture-Trace"])))
+      return async (path, init = {}) => {
+        const id = trace ? ++traceId : undefined, stages = id ? [] : undefined
+        if (id) traces.set(id, stages)
+        const label = (init.method ?? "GET") + " " + path.split("?")[0]
+        const headers = Object.fromEntries(new Headers(init.headers))
+        if (id) headers["X-Core-Fixture-Trace"] = String(id)
+        try {
+          return await withinFixtureDeadline(signal => loopback(new URL("/" + name + path, endpoint),
+            { ...init, headers, signal: init.signal ? AbortSignal.any([signal, init.signal]) : signal }, stages),
+          30_000, label + " timed out")
+        } catch (error) {
+          if (id && (error?.name === "FixtureTimeout" || init.signal?.reason?.name === "TimeoutError")) {
+            const store = await withinFixtureDeadline(() => fixtureQuery("SELECT 1 AS ready"), 2000, "Database probe timed out")
+              .then(() => "ready", failure => failure.name === "FixtureTimeout" ? "timed out" : "failed")
+            throw new Error(`${label} timed out (${stages.join(" -> ") || "none"}, database ${store})`, { cause: error })
+          }
+          throw error
+        } finally {
+          if (id) traces.delete(id)
+        }
+      }
     }
     const worker = await mf.getWorker(name)
     return (path, init) => worker.fetch(origin + path, init)
@@ -204,30 +223,10 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
   const sender = async name => {
     const send = await request(name)
     return async (path, { method = "GET", body, token = "admin-token", headers = {} } = {}) => {
-      const id = trace ? ++traceId : undefined
-      if (id) traces.set(id, [])
-      const answer = async signal => {
-        const response = await send(path, { method, body: body && JSON.stringify(body), signal,
-          headers: { Authorization: "Bearer " + token, "Content-Type": "application/json",
-            ...(id && { "X-Core-Fixture-Trace": String(id) }), ...headers } })
-        const data = await response.json().catch(() => null)
-        return { status: response.status, retry: response.headers.get("Retry-After"), body: data }
-      }
-      if (!httpDispatch) return answer()
-      const label = method + " " + path.split("?")[0]
-      try {
-        return await withinFixtureDeadline(answer, 30_000, label + " timed out")
-      } catch (error) {
-        if (error?.name === "FixtureTimeout" && id) {
-          const stages = traces.get(id)?.join(" -> ") || "none"
-          const store = await withinFixtureDeadline(() => fixtureQuery("SELECT 1 AS ready"), 2000, "Database probe timed out")
-            .then(() => "ready", failure => failure.name === "FixtureTimeout" ? "timed out" : "failed")
-          throw new Error(`${label} timed out (${stages}, database ${store})`, { cause: error })
-        }
-        throw error
-      } finally {
-        if (id) traces.delete(id)
-      }
+      const response = await send(path, { method, body: body && JSON.stringify(body),
+        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", ...headers } })
+      const data = await response.json().catch(() => null)
+      return { status: response.status, retry: response.headers.get("Retry-After"), body: data }
     }
   }
   const object = await sender("object"), database = await sender("database"), unknown = await sender("unknown")

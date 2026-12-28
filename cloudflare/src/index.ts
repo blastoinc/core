@@ -95,7 +95,7 @@ const worker = {
     const cloud = cloudMode(env, request)
     if (cloud === "refuse") return new Response(null, { status: 404 })
     if (cloud === "managed") {
-      // Only the per-workspace safety gateway has a service binding and this secret.
+      // Only the per-workspace gateway has a service binding and this secret.
       // Drop it before dispatching to any product handler.
       const privateRequest = new Request(request)
       privateRequest.headers.delete("X-Blasto-Gateway")
