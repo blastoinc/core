@@ -617,6 +617,42 @@ export class Hub {
     }
     return rows()
   }
+  /**
+   * The renewal of this user's GitHub sign-ins in two halves, or undefined when none is due. `refresh`
+   * asks GitHub and neither reads nor saves state. `githubRenewed` saves what it answered.
+   */
+  async githubDue(origin: string) {
+    await this.load().catch(e => { if (isBlastoRuntimeError(e)) throw e })
+    const client = oauthClient(this.env, origin, "github", this.fleet.githubApp())
+    const due = Object.values<Account>(this.db.accounts ?? {})
+      .filter(a => a.provider === "github" && a.auth_mode === "oauth" && grantDue(a.credentials))
+    if (!client || !due.length) return
+    return { refresh: async (failed: (status: number) => void) => {
+      const renewed: { id: string, before: unknown, credentials: Data }[] = []
+      for (const a of due) {
+        const before = a.credentials.refresh_token
+        try {
+          if (await this.exchange(a, client, "before", 0, false, failed)) renewed.push({ id: a.id, before, credentials: a.credentials })
+        } catch (e) {
+          if (!(e instanceof ConnectorError)) throw e
+          // Keep the stored token. The GitHub call reports any failure.
+        }
+      }
+      return renewed
+    } }
+  }
+  async githubRenewed(renewed: { id: string, before: unknown, credentials: Data }[]) {
+    await this.load()
+    let changed = false
+    for (const { id, before, credentials } of renewed) {
+      const account = Object.values<Account>(this.db.accounts).find(a => a.id === id)
+      // The user signed in again or removed the account in the meantime.
+      if (!account || account.credentials.refresh_token !== before) continue
+      account.credentials = credentials
+      changed = true
+    }
+    if (changed) await this.save()
+  }
   private async load() {
     const saved = this.fleet.get(userKey("connectors", this.current))
     const secret = this.env.BLASTO_CONNECTOR_KEY
@@ -929,6 +965,12 @@ export class Hub {
   }
   /** Renew a sign-in when the policy says so for this stage of a request. Returns whether it changed. */
   private async renew(a: Account, client: ReturnType<typeof oauthClient>, stage: string, status = 0, retried = false) {
+    if (!await this.exchange(a, client, stage, status, retried)) return false
+    await this.save()
+    return true
+  }
+  /** The renewal without saving it. `failed` hears the status of a refusal, 0 when nobody answered. */
+  private async exchange(a: Account, client: ReturnType<typeof oauthClient>, stage: string, status: number, retried: boolean, failed?: (status: number) => void) {
     const c = a.credentials
     const next = (failed: boolean) => decide("connectorRefresh", { auth_mode: a.auth_mode, refresh_token: !!c.refresh_token,
       client: !!client, expires_at: typeof c.expires_at === "number" ? c.expires_at : null, now: Date.now() / 1000,
@@ -943,10 +985,10 @@ export class Hub {
       Object.assign(c, grant)
     } catch (e) {
       if (!(e instanceof GrantError)) throw e
+      failed?.(e.status)
       if (next(true) === "none") return false
       throw this.explain(a, new HttpError(e.status, {}, "refresh"))
     }
-    await this.save()
     return true
   }
   private explain(a: Account, e: HttpError, test = false) {

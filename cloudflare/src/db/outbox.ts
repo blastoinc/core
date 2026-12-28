@@ -2,7 +2,9 @@
 // written in the same atomic write as the change, so the work happens if the change was kept and
 // not otherwise. The work itself runs afterwards, outside any write.
 import { ask, decide, holds } from "../blasto-policy"
+import { Hub } from "../connectors"
 import { deliver, resolve } from "../email"
+import type { Fleet } from "../fleet"
 import type { Env } from "../index"
 import { withFleet } from "./request"
 import { openStore, type Statement, type Store } from "./store"
@@ -35,13 +37,43 @@ const work: { [T in Effect["topic"]]: (env: Env, payload: Extract<Effect, { topi
   // Read the accounts, ask the providers, then save what they answered for the accounts that did not
   // change in the meantime. The row's lease keeps a second renewal for the same user away meanwhile.
   async oauth(env, { origin, user }) {
-    const due = await withFleet(env, [], fleet => fleet.oauthDue(user), "outbox:oauth")
+    const { due, github } = await withFleet(env, [], async fleet =>
+      ({ due: fleet.oauthDue(user), github: await new Hub(fleet, env, user).githubDue(origin) }), "outbox:oauth")
     let again = false
-    if (await due.refresh(origin, status => { again ||= holds("outboxAgain", String(status)) }))
-      await withFleet(env, [], fleet => fleet.oauthRenewed(due, user), "outbox:oauth-save")
+    const failed = (status: number) => { again ||= holds("outboxAgain", String(status)) }
+    if (await due.refresh(origin, failed)) await withFleet(env, [], fleet => fleet.oauthRenewed(due, user), "outbox:oauth-save")
+    // Saved before the next provider is asked: a refresh token works once, so an answer must not be lost.
+    const renewed = await github?.refresh(failed) ?? []
+    if (renewed.length) await withFleet(env, [], fleet => new Hub(fleet, env, user).githubRenewed(renewed), "outbox:github-save")
     // What was renewed is saved and not due any more, so another try asks only for the rest.
     return !again
   },
+}
+
+/**
+ * Renew the tokens of the user that `owner` names before a request reads them, if one is about to
+ * run out. The user's row in the outbox keeps two requests from using one refresh token: the second
+ * waits for the first, for as long as the outboxWait rule allows, and then goes on with what is saved.
+ */
+export async function renewFirst(env: Env, origin: string, owner: (fleet: Fleet) => string | undefined) {
+  const user = await withFleet(env, [], async fleet => {
+    const user = owner(fleet)
+    return user && (fleet.oauthDue(user).waits(origin) || await new Hub(fleet, env, user).githubDue(origin)) ? user : undefined
+  }, "renew:due")
+  if (!user) return
+  const store = await openStore(env), key = "oauth:" + user, started = Date.now()
+  try {
+    await store.atomic([queued(store.dialect, { topic: "oauth", payload: { origin, user } }, key).statement])
+    for (let tried = false; !tried;) {
+      const [row] = await store.query("SELECT id FROM core_outbox WHERE dedupe_key=?", [key])
+      if (!row) return
+      await drain(env, [String(row.id)], () => { tried = true })
+      if (tried || decide("outboxWait", { waited: Date.now() - started }) !== "wait") return
+      await new Promise(resolve => setTimeout(resolve, 200))
+    }
+  } finally {
+    await store.close()
+  }
 }
 
 /**
@@ -49,7 +81,7 @@ const work: { [T in Effect["topic"]]: (env: Env, payload: Extract<Effect, { topi
  * outboxTake rule decides for each row, and outboxLease how long whoever takes it has. Work that
  * fails stays, and is taken again after its lease. After five tries it is marked dead and kept.
  */
-export async function drain(env: Env, ids?: string[]) {
+export async function drain(env: Env, ids?: string[], tried?: (id: string) => void) {
   const store = await openStore(env)
   try {
     const started = Date.now(), owner = crypto.randomUUID(), most = Number(ask("storeBatch", store.dialect))
@@ -76,6 +108,7 @@ export async function drain(env: Env, ids?: string[]) {
       const taken = await store.run("UPDATE core_outbox SET lease_owner=?, lease_until=?, attempts=attempts+1 " +
         "WHERE id=? AND status='pending' AND attempts=? AND (lease_until IS NULL OR lease_until<=?)", [owner, now + seconds * 1000, id, attempts, now])
       if (taken.changes !== 1) continue
+      tried?.(id)
       // Work that takes long keeps its row: the lease moves on until the work ends or this Worker is gone.
       let ok = false, kept: Promise<unknown> | undefined
       const keep = setInterval(() => {

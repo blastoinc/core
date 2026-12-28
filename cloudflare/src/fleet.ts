@@ -779,7 +779,7 @@ export class Fleet {
   oauthDue(current: string) {
     const vault = this.connections("", current), app = this.githubApp(), env = this.env
     return {
-      vault, before: new Map(vault.accounts.map(a => [a.id, a.oauth?.refresh_token])),
+      vault, waits: (origin: string) => vault.due(env, origin, app).length > 0, before: new Map(vault.accounts.map(a => [a.id, a.oauth?.refresh_token])),
       refresh: (origin: string, failed?: (status: number) => void) => vault.refresh(env, origin, app, failed),
     }
   }

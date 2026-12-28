@@ -14,8 +14,9 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
   const sent = [], mail = { fail: false }
   const renewals = [], provider = {}
   const outbound = async request => {
-    if (request.url === "https://api.linear.app/oauth/token") {
-      renewals.push(Object.fromEntries(new URLSearchParams(await request.text())))
+    if (["https://api.linear.app/oauth/token", "https://github.com/login/oauth/access_token"].includes(request.url)) {
+      if (request.url.includes("github")) renewals.push(await request.json())
+      else renewals.push(Object.fromEntries(new URLSearchParams(await request.text())))
       await provider.meanwhile?.()
       if (provider.status) return Response.json({ error: "refused" }, { status: provider.status })
       return Response.json({ access_token: "access-" + renewals.length, refresh_token: "refresh-" + renewals.length, expires_in: 3600 })
@@ -28,6 +29,7 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
   }
   const { ok } = await start(t, backend, { outbound, bindings: { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
     CLOUDFLARE_EMAIL_API_TOKEN: "mail-token", EMAIL_FROM: "core@example.test",
+    BLASTO_CONNECTOR_KEY: "test-encryption", BLASTO_OAUTH_GITHUB_CLIENT_ID: "github-client", BLASTO_OAUTH_GITHUB_CLIENT_SECRET: "github-secret",
     BLASTO_OAUTH_LINEAR_CLIENT_ID: "linear-client", BLASTO_OAUTH_LINEAR_CLIENT_SECRET: "linear-secret" } })
   for (const table of [...TABLES, "core_locks", "core_outbox"]) await ok("run", ["DELETE FROM " + table])
   const rows = () => ok("query", ["SELECT id, topic, dedupe_key, status, attempts, lease_until FROM core_outbox ORDER BY due_at, id", []])
@@ -143,6 +145,48 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
     assert.equal(await drain([await renew()]), 1)
     provider.status = undefined
     assert.deepEqual([await rows(), await saved()], [[], [["access-gone", "refresh-gone"]]])
+  })
+
+  await t.test("requests that need a user's tokens at once renew them once", async () => {
+    const before = renewals.length, last = () => String(renewals.length)
+    await stale("access-old", "refresh-old")
+    provider.meanwhile = () => new Promise(resolve => setTimeout(resolve, 600))
+    // Each returns when the renewal is saved, whoever did it.
+    const seen = await Promise.all([1, 2, 3].map(async () => (await ok("renewFirst", {}), saved())))
+    provider.meanwhile = undefined
+    assert.equal(renewals.length - before, 1)
+    assert.deepEqual(seen, Array(3).fill([["access-" + last(), "refresh-" + last()]]))
+    // Nothing is due any more, so nothing is queued or asked.
+    await ok("renewFirst", {})
+    assert.deepEqual([renewals.length - before, await rows()], [1, []])
+  })
+
+  await t.test("a request goes on with the saved token when the provider is down", async () => {
+    await stale("access-kept", "refresh-kept")
+    provider.status = 503
+    const began = Date.now()
+    await ok("renewFirst", {})
+    assert.ok(Date.now() - began < 4000, "it waited for its own failure")
+    provider.status = undefined
+    assert.deepEqual([await saved(), (await rows()).length], [[["access-kept", "refresh-kept"]], 1])
+    await free()
+    assert.equal(await drain(), 1)
+  })
+
+  await t.test("a GitHub sign-in is renewed the same way", async () => {
+    const github = async () => (await ok("githubSaved", {})).map(saved => [saved.access_token, saved.refresh_token])
+    const due = (access, refresh) => ok("githubSave", { credentials: { access_token: access, refresh_token: refresh, expires_at: 1 } })
+    await due("gh-old", "gh-refresh")
+    const before = renewals.length
+    await Promise.all([ok("renewFirst", {}), ok("renewFirst", {})])
+    assert.deepEqual(renewals.slice(before).map(sent => [sent.refresh_token, sent.client_id]), [["gh-refresh", "github-client"]])
+    assert.deepEqual(await github(), [["access-" + renewals.length, "refresh-" + renewals.length]])
+    // The user signs in again while GitHub answers.
+    await due("gh-2", "gh-refresh-2")
+    provider.meanwhile = () => due("theirs", "gh-theirs")
+    await ok("renewFirst", {})
+    provider.meanwhile = undefined
+    assert.deepEqual([await github(), await rows()], [[["theirs", "gh-theirs"]], []])
   })
 
   await t.test("a row taken late in a pass gets its whole lease", async () => {
