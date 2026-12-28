@@ -22,7 +22,7 @@ const coreCookie = response => cookies(response).find(cookie => cookie.startsWit
 
 function authRequests(send, from = origin) {
   return async (path, { method = "GET", body, form, headers = {}, status, signal } = {}) => {
-    const response = await send(path, { method, signal, redirect: "manual", headers: { Origin: from,
+    const response = await send(path, { method, signal: signal ?? AbortSignal.timeout(30_000), redirect: "manual", headers: { Origin: from,
       ...(body && { "Content-Type": "application/json" }), ...(form && { "Content-Type": "application/x-www-form-urlencoded" }), ...headers },
     body: body ? JSON.stringify(body) : form && new URLSearchParams(form).toString() })
     if (status !== undefined) assert.equal(response.status, status, method + " " + path.split("?")[0])
@@ -463,7 +463,8 @@ for (const [backend, skip] of backends) test("what a request keeps beside the st
   })
 })
 
-for (const [backend, skip] of backends) test("sign-in and account state stay consistent across database Workers, on " + backend, { skip }, async t => {
+for (const [backend, skip] of backends) test("sign-in and account state stay consistent across database Workers, on " + backend,
+    { skip, timeout: 120_000 }, async t => {
   const github = { id: "github-browser-test", secret: randomUUID(), user: "Sam" }
   let exchanges = 0, profileReads = 0, duringExchange
   const outbound = async request => {
@@ -488,14 +489,6 @@ for (const [backend, skip] of backends) test("sign-in and account state stay con
   const clientId = "local-vibe"
   const redirect = "https://vibe.test/auth/callback"
 
-  // Preserve a real browser session and a pending authorization code across the move.
-  assert.equal((await legacy("/.well-known/openid-configuration", { status: 200 })).data.issuer, origin)
-  const { response: setup } = await legacy("/auth/setup", { method: "POST", status: 200,
-    body: { username: "owner", password: ownerPassword, invite_code: "TEST", setup_token: "admin-token", github } })
-  const ownerBrowser = { Cookie: coreCookie(setup) }
-  await legacy("/api/users", { method: "POST", body: account, headers: admin, status: 200 })
-  const { data: client } = await legacy("/api/admin/sso/clients", { method: "POST", status: 200, headers: admin,
-    body: { client_id: clientId, app: "vibe", redirect_uris: [redirect] } })
   const login = async send => {
     const { response } = await send("/auth/login", { method: "POST", body: { username: account.username, password: account.password }, status: 200 })
     const cookie = coreCookie(response)
@@ -514,10 +507,28 @@ for (const [backend, skip] of backends) test("sign-in and account state stay con
     assert.ok(code)
     return { grant_type: "authorization_code", code, redirect_uri: redirect, code_verifier: verifier }
   }
-  const migratedSession = await login(legacy)
-  const migratedGrant = await authorize(legacy, migratedSession)
-  const move = await run("--skip-backup")
-  assert.equal(move.code, 0, move.lines.join("\n"))
+  let ownerBrowser, client, migratedSession, migratedGrant
+  await t.test("the original Worker creates the owner and an account", async () => {
+    assert.equal((await legacy("/.well-known/openid-configuration", { status: 200 })).data.issuer, origin)
+    const { response: setup } = await legacy("/auth/setup", { method: "POST", status: 200,
+      body: { username: "owner", password: ownerPassword, invite_code: "TEST", setup_token: "admin-token", github } })
+    ownerBrowser = { Cookie: coreCookie(setup) }
+    await legacy("/api/users", { method: "POST", body: account, headers: admin, status: 200 })
+  })
+  if (!ownerBrowser) return
+  await t.test("the original Worker issues a session and an authorization code", async () => {
+    ({ data: client } = await legacy("/api/admin/sso/clients", { method: "POST", status: 200, headers: admin,
+      body: { client_id: clientId, app: "vibe", redirect_uris: [redirect] } }))
+    migratedSession = await login(legacy)
+    migratedGrant = await authorize(legacy, migratedSession)
+  })
+  if (!migratedGrant) return
+  let move
+  await t.test("the forward copy verifies the legacy sign-in records", async () => {
+    move = await run("--skip-backup")
+    assert.equal(move.code, 0, move.lines.join("\n"))
+  })
+  if (move?.code !== 0) return
 
   const form = { client_id: clientId, client_secret: client.client_secret }
   const redeem = (send, grant, status) => send("/token", { method: "POST", form: { ...form, ...grant }, status })
