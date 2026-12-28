@@ -94,3 +94,26 @@ export function mailRoute(request: string): string {
     if (path === "/api/email/status") { return "status"; }
     return path === "/api/setup/walkthrough" ? "walkthrough" : "";
 }
+
+/// The next step of sending a message over SMTP, "more" when the reply goes on, or "" to stop. Evidence has the step that
+/// the server answers, the first four characters of one line of its reply, and whether more had already arrived ("early").
+/// It never has an address, a password or the message.
+export function mailStep(value: string): string {
+    const m = parsed(value);
+    const step = text(m, "/step");
+    const line = text(m, "/line");
+    const code = line.slice(0, 3);
+    const steps = ["greeting", "hello", "encrypt", "hello again", "sign in", "user", "password", "from", "to", "data", "message"];
+    const codes = ["220", "250", "220", "250", "334", "334", "235", "250", "250", "354", "250"];
+    const next = ["hello", "encrypt", "hello again", "sign in", "user", "password", "from", "to", "data", "message", "goodbye"];
+    for (let i = 0; i < steps.length; i++) {
+        if (steps[i] === step && codes[i] === code) {
+            // Every line of a reply but the last has a hyphen after its code.
+            if (line === code + "-") { return "more"; }
+            if (line !== code && line !== code + " ") { return ""; }
+            // Nothing may arrive before encryption starts, or it could be someone else speaking.
+            return step === "encrypt" && yes(m, "/early") ? "" : next[i];
+        }
+    }
+    return "";
+}
