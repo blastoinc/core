@@ -190,7 +190,8 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
   const request = async name => {
     if (httpDispatch && ["object", "database", "late"].includes(name)) {
       const endpoint = await mf.ready
-      return (path, init) => loopback(new URL("/" + name + path, endpoint), init)
+      return (path, init = {}) => loopback(new URL("/" + name + path, endpoint),
+        { ...init, signal: init.signal ?? AbortSignal.timeout(30_000) })
     }
     const worker = await mf.getWorker(name)
     return (path, init) => worker.fetch(origin + path, init)

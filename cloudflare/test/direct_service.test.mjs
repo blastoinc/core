@@ -531,18 +531,18 @@ for (const [backend, skip] of backends) test("VCS dispatches authorized provider
   assert.deepEqual(upstream, [["POST", "/2.0/repositories/octo/source/pipelines/%7Brun%7D/steps/%7Bstep%7D/start"]])
 })
 
-for (const [backend, skip] of backends) test("Connections OAuth spends its state before exchange on " + backend, { skip }, async t => {
+for (const [backend, skip] of backends) test("Connections OAuth spends its state before exchange on " + backend, { skip, timeout: 120_000 }, async t => {
   const base = "/api/connections/oauth/github/", user = "oauth-tenant", exchanges = []
-  let revoke
+  const provider = providerGate(t)
   const { object, database, run, sql, request } = await pair(t, backend, {
+    httpDispatch: true,
     extraBindings: { BLASTO_CONNECTOR_KEY: "connection-oauth-fixture", BLASTO_OAUTH_GITHUB_CLIENT_ID: "connection-oauth-client",
       BLASTO_OAUTH_GITHUB_CLIENT_SECRET: "connection-oauth-secret" },
     outbound: async request => {
       if (request.url !== "https://github.com/login/oauth/access_token") return
-      const data = await request.json()
-      const pending = await sql("SELECT original_key FROM core_secrets WHERE kind='connect' AND owner_user_id=?", [user])
-      exchanges.push({ data, spent: pending.length === 0 })
-      if (data.code === "revoked-user") await revoke()
+      const data = await request.json(), exchange = { data, spent: false }
+      exchanges.push(exchange)
+      await provider.arrive(exchange)
       return Response.json({ access_token: "fixture-oauth-grant-" + data.code, refresh_token: "fixture-oauth-renewal" })
     },
   })
@@ -567,6 +567,10 @@ for (const [backend, skip] of backends) test("Connections OAuth spends its state
     return send(base + "callback?" + new URLSearchParams({ state, code }), { method, redirect: "manual",
       headers: { Cookie: cookie, Origin: "https://core.test", ...headers } })
   }
+  const inspectSpent = async exchange => {
+    const pending = await sql("SELECT original_key FROM core_secrets WHERE kind='connect' AND owner_user_id=?", [user])
+    exchange.spent = pending.length === 0
+  }
   const checkExchange = (flow, result, code) => {
     assert.equal(result.spent, true)
     assert.equal(result.data.code, code)
@@ -585,7 +589,9 @@ for (const [backend, skip] of backends) test("Connections OAuth spends its state
   assert.equal((await callback(first, staged, "legacy-code", "POST", { Authorization: "Bearer admin-token" })).status, 403)
   assert.deepEqual(exchanges, [])
 
-  const replies = await Promise.all([callback(first, staged, "legacy-code"), callback(second, staged, "legacy-code")])
+  const replies = await provider.during(() => Promise.all([
+    callback(first, staged, "legacy-code"), callback(second, staged, "legacy-code"),
+  ]), inspectSpent)
   assert.deepEqual(replies.map(response => response.status).sort(), [302, 403])
   const success = replies.find(response => response.status === 302)
   assert.equal(success.headers.get("Location"), "/#settings")
@@ -596,13 +602,14 @@ for (const [backend, skip] of backends) test("Connections OAuth spends its state
   const renewed = await begin(first, "Started in database mode")
   const [flow] = await sql("SELECT value FROM core_secrets WHERE kind='connect' AND owner_user_id=?", [user])
   assert.match(JSON.parse(flow.value).client_digest, /^[0-9a-f]{64}$/)
-  revoke = async () => {
+  const revoked = await provider.during(() => callback(second, renewed, "revoked-user"), async exchange => {
+    await inspectSpent(exchange)
     const [row] = await sql("SELECT data FROM core_users WHERE id=?", [user])
     const data = JSON.parse(row.data)
     data.user.active = false
     await sql("UPDATE core_users SET active=0, data=?, revision=revision+1 WHERE id=?", [JSON.stringify(data), user])
-  }
-  assert.equal((await callback(second, renewed, "revoked-user")).status, 403)
+  })
+  assert.equal(revoked.status, 403)
   assert.equal((await callback(first, renewed, "revoked-user")).status, 403)
   assert.equal(exchanges.length, 2)
   checkExchange(renewed, exchanges[1], "revoked-user")
@@ -614,17 +621,17 @@ for (const [backend, skip] of backends) test("Connections OAuth spends its state
   assert.doesNotMatch(JSON.stringify(ciphertext), /fixture-oauth-grant|fixture-oauth-renewal/)
 })
 
-for (const [backend, skip] of backends) test("Hub OAuth spends the encrypted pending state on " + backend, { skip }, async t => {
+for (const [backend, skip] of backends) test("Hub OAuth spends the encrypted pending state on " + backend, { skip, timeout: 120_000 }, async t => {
   const base = "/api/connectors/oauth/github/", exchanges = []
-  const bearer = { Authorization: "Bearer admin-token" }
-  let replay, refused
+  const bearer = { Authorization: "Bearer admin-token" }, provider = providerGate(t)
   const { database, run, sql, request } = await pair(t, backend, {
+    httpDispatch: true,
     extraBindings: { BLASTO_CONNECTOR_KEY: "hub-oauth-fixture", BLASTO_OAUTH_GITHUB_CLIENT_ID: "hub-oauth-client",
       BLASTO_OAUTH_GITHUB_CLIENT_SECRET: "hub-oauth-secret" },
     outbound: async incoming => {
       if (incoming.url !== "https://github.com/login/oauth/access_token") return
       exchanges.push(await incoming.json())
-      if (exchanges.length === 1) refused = (await replay()).status
+      await provider.arrive()
       return Response.json({ access_token: "fixture-hub-exchange", refresh_token: "fixture-hub-refresh" })
     },
   })
@@ -643,12 +650,12 @@ for (const [backend, skip] of backends) test("Hub OAuth spends the encrypted pen
   const moved = await run("--skip-backup")
   assert.equal(moved.code, 0, moved.lines.join("\n"))
   const path = base + "callback?" + new URLSearchParams({ state: flow.state, code: "hub-code" })
-  replay = () => second(path, { method: "POST", headers: bearer, redirect: "manual" })
   assert.equal((await first(path, { redirect: "manual" })).status, 401)
-  const response = await first(path, { headers: bearer, redirect: "manual" })
+  const response = await provider.during(() => first(path, { headers: bearer, redirect: "manual" }), async () => {
+    assert.equal((await second(path, { method: "POST", headers: bearer, redirect: "manual" })).status, 400)
+  })
   assert.equal(response.status, 302)
   assert.equal(response.headers.get("Location"), "/?oauth=connected#settings")
-  assert.equal(refused, 400)
   assert.equal(exchanges.length, 1)
   assert.equal(exchanges[0].redirect_uri, "https://core.test" + base + "callback")
   assert.equal(createHash("sha256").update(exchanges[0].code_verifier).digest("base64url"), flow.challenge)
@@ -670,11 +677,11 @@ for (const [backend, skip] of backends) test("Hub OAuth spends the encrypted pen
   assert.equal(exchanges.length, 1)
 })
 
-for (const [backend, skip] of backends) test("Hub dispatch commits approval and serializes refresh on " + backend, { skip }, async t => {
-  const base = "/api/connectors/oauth/google/", refreshEntered = Promise.withResolvers(), releaseRefresh = Promise.withResolvers()
+for (const [backend, skip] of backends) test("Hub dispatch commits approval and serializes refresh on " + backend, { skip, timeout: 120_000 }, async t => {
+  const base = "/api/connectors/oauth/google/", provider = providerGate(t)
   const upstream = [], refreshes = [], revoked = []
-  let approvalId, usedApproval, replay, replayStatus
   const { object, database, late, run, sql } = await pair(t, backend, {
+    httpDispatch: true,
     extraBindings: { BLASTO_CONNECTOR_KEY: "hub-provider-fixture", BLASTO_OAUTH_GOOGLE_CLIENT_ID: "hub-provider-client",
       BLASTO_OAUTH_GOOGLE_CLIENT_SECRET: "hub-provider-secret" },
     outbound: async incoming => {
@@ -689,16 +696,13 @@ for (const [backend, skip] of backends) test("Hub dispatch commits approval and 
           return Response.json({ access_token: "hub-access-1", refresh_token: "hub-refresh-1", expires_in: 3600 })
         refreshes.push(form.get("refresh_token"))
         if (refreshes.length > 1) return Response.json({ error: "invalid_grant" }, { status: 400 })
-        refreshEntered.resolve()
-        await releaseRefresh.promise
+        await provider.arrive()
         return Response.json({ access_token: "hub-access-2", refresh_token: "hub-refresh-2", expires_in: 3600 })
       }
       if (url.origin !== "https://www.googleapis.com") return
       upstream.push([url.pathname, incoming.headers.get("Authorization")])
       if (url.pathname === "/oauth2/v2/userinfo") {
-        const [row] = await sql("SELECT data FROM core_trust WHERE user_id='owner'")
-        usedApproval = JSON.parse(row.data).approvals.find(value => value.id === approvalId)?.status
-        if (upstream.length === 1) replayStatus = (await replay()).status
+        await provider.arrive()
         return Response.json({ id: "account", name: "Fixture" })
       }
       return Response.json({ messages: [{ id: "letter" }] })
@@ -716,28 +720,24 @@ for (const [backend, skip] of backends) test("Hub dispatch commits approval and 
   const testPath = "/api/connectors/accounts/" + account.id + "/test"
   const { approval } = await expect(object, "/api/trust/evaluate", post({ action: "connector.invoke",
     payload: { method: "POST", path: testPath, body: {} } }))
-  approvalId = approval.id
+  const approvalId = approval.id
   await expect(object, "/api/trust/approvals/" + approvalId + "/approve", post())
   const moved = await run("--skip-backup")
   assert.equal(moved.code, 0, moved.lines.join("\n"))
 
-  replay = () => late(testPath, post({ approval_id: approvalId }))
-  const checked = await expect(database, testPath, post({ approval_id: approvalId }))
+  const checked = await provider.during(() => expect(database, testPath, post({ approval_id: approvalId })), async () => {
+    const [row] = await sql("SELECT data FROM core_trust WHERE user_id='owner'")
+    assert.equal(JSON.parse(row.data).approvals.find(value => value.id === approvalId)?.status, "consumed")
+    await expect(late, testPath, post({ approval_id: approvalId }), 409)
+  })
   assert.equal(checked.health, "ok")
-  assert.equal(usedApproval, "consumed")
-  assert.equal(replayStatus, 409)
   assert.deepEqual(upstream, [["/oauth2/v2/userinfo", "Bearer hub-access-1"]])
 
   const refresh = post({ account_id: account.id })
-  const first = database(base + "refresh", refresh)
-  try {
-    await Promise.race([refreshEntered.promise, first.then(answer => { throw Error(JSON.stringify(answer)) })])
+  const updated = await provider.during(() => database(base + "refresh", refresh), async () => {
     await expect(late, base + "refresh", refresh, 409)
     await expect(late, "/api/connectors/accounts/" + account.id, { method: "PATCH", body: { account_label: "Renamed fixture" } })
-  } finally {
-    releaseRefresh.resolve()
-  }
-  const updated = await first
+  })
   assert.equal(updated.status, 200)
   assert.doesNotMatch(JSON.stringify(updated.body), /hub-access|hub-refresh/)
   assert.deepEqual(refreshes, ["hub-refresh-1"])
