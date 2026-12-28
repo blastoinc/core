@@ -22,11 +22,12 @@ export async function runLoad(actions, { concurrency = 100, duration = 300_000 }
   await Promise.all(Array.from({ length: concurrency }, async (_, client) => {
     for (let round = 0; performance.now() < end; round++) {
       const action = stats[(client + round) % stats.length], start = performance.now()
-      let status
+      let status, valid = false
       try {
         const response = await action.request(client, round)
         status = response.status
-        await response.arrayBuffer()
+        const body = await response.arrayBuffer()
+        valid = action.allowed.includes(status) && (action.validate?.(body) ?? true)
       } catch {
         status = 0
       }
@@ -35,7 +36,7 @@ export async function runLoad(actions, { concurrency = 100, duration = 300_000 }
       action.count++
       action.statuses.set(status, (action.statuses.get(status) ?? 0) + 1)
       if (status >= 500 || status === 0) action.serverErrors++
-      if (!action.allowed.includes(status)) action.unexpected++
+      if (!valid) action.unexpected++
     }
   }))
   return Object.fromEntries(stats.map(action => [action.name, { count: action.count,
@@ -189,10 +190,13 @@ export async function exerciseDirectLoad({ send, object, database, run, sql, ori
   assert.equal(check.status, 200)
   assert.equal((await check.json()).active, true)
 
+  const decoder = new TextDecoder()
   return runLoad([
-    { name: "introspection", allowed: [200], request: introspect },
+    { name: "introspection", allowed: [200], request: introspect,
+      validate: body => JSON.parse(decoder.decode(body)).active === true },
     { name: "job", allowed: [200], request: (client, round) => direct("/api/jobs/" +
-      (round % 2 ? jobs[client % jobs.length].id : "load-archived-" + (client * 100 + round % 100)), { headers: admin }) },
+      (round % 2 ? jobs[client % jobs.length].id : "load-archived-" + (client * 100 + round % 100)),
+      { headers: admin, signal: AbortSignal.timeout(20_000) }) },
     { name: "heartbeat", allowed: [200], request: (client) => {
       const worker = workers[client]
       return direct(worker.path, json({}, worker.headers))
