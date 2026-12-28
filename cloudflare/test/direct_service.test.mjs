@@ -515,4 +515,13 @@ for (const [backend, skip] of backends) test("reverse source serves authenticate
 
   assert.equal((await call("POST", "unfreeze", undefined, database)).status, 200)
   assert.equal((await call("POST", "reverse-plan", bound, database)).status, 503)
+  // The synthetic thaw restarts the original alarm. Close it before the fixture's Hyperdrive proxy shuts down.
+  assert.equal((await call("POST", "freeze", undefined, object)).body.frozen, true)
+  let active
+  for (let i = 0; i < 50; i++) {
+    active = (await call("GET", "status", undefined, object)).body.in_flight
+    if (active === 0) break
+    await sleep(20)
+  }
+  assert.equal(active, 0)
 })
