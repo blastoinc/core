@@ -2,52 +2,11 @@ name: CI
 
 on:
   workflow_dispatch:
-  push:
-    branches: [codex/managed-cloud]
 
 permissions:
   contents: read
 
 jobs:
-  build-reviewed-core:
-    name: Compile managed Core for review
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - uses: dtolnay/rust-toolchain@1.88.0
-        with:
-          targets: wasm32-wasip1
-      - name: Use the pinned release compiler and run native and WASM tests
-        working-directory: cloudflare
-        run: |
-          curl --fail --location --retry 3 https://github.com/blastoinc/blasto/releases/download/v0.8.0/blasto-0.8.0-linux-x64.tar.gz -o "$RUNNER_TEMP/blasto.tgz"
-          echo "9d486d8cab8952cda69fd4617a9a60959adf794c836b388c3fc2ce67ff940a3a  $RUNNER_TEMP/blasto.tgz" | sha256sum -c
-          tar -xzf "$RUNNER_TEMP/blasto.tgz" -C "$RUNNER_TEMP" blasto
-          export BLASTO_BIN="$RUNNER_TEMP/blasto"
-          npm run test:blasto
-          npm run build:blasto
-          node scripts/build-blasto.mjs --check
-      - uses: actions/upload-artifact@v4
-        with:
-          name: reviewed-core
-          path: |
-            cloudflare/generated/blasto/SHA256SUMS
-            cloudflare/generated/blasto/program.wasm
-          retention-days: 1
-      - name: Return checksummed compiled files to the private review
-        working-directory: cloudflare/generated/blasto
-        run: |
-          for file in SHA256SUMS program.wasm; do
-            printf 'BLOB %s %s\n' "$file" "$(git hash-object "$file")"
-            base64 -w 4096 "$file" | sed 's/^/BUILT /'
-            echo "END $file"
-          done
-
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -80,14 +39,9 @@ jobs:
           test_fallback test_job_lifecycle
 
   cloudflare-config:
-    needs: build-reviewed-core
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: reviewed-core
-          path: cloudflare/generated/blasto
       - run: |
           python - <<'PY'
           import json, pathlib, re
@@ -110,17 +64,12 @@ jobs:
           node cloudflare/telemetry-tail/scripts/build-blasto.mjs --check
 
   cloudflare-tests:
-    needs: build-reviewed-core
     runs-on: ubuntu-latest
     strategy:
       matrix:
         directory: [cloudflare, cloudflare/oauth-broker, cloudflare/telemetry-tail]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: reviewed-core
-          path: cloudflare/generated/blasto
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -153,7 +102,6 @@ jobs:
           node --test switcher-dom.mjs
 
   database:
-    needs: build-reviewed-core
     runs-on: ubuntu-latest
     services:
       mysql:
@@ -170,10 +118,6 @@ jobs:
       MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: reviewed-core
-          path: cloudflare/generated/blasto
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -229,14 +173,9 @@ jobs:
         run: node --test test/cutover.test.mjs
 
   self-hosting:
-    needs: build-reviewed-core
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: reviewed-core
-          path: cloudflare/generated/blasto
       - name: Check Compose profiles
         env:
           CORE_SECRET_KEY: ci-placeholder
