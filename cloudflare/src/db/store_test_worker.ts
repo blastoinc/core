@@ -18,6 +18,7 @@ import type { Env } from "../index"
 import { fleetCalls, withFleet } from "./request"
 import { updateReviews } from "../review"
 import { hash } from "../auth"
+import { recoverWorkers } from "./recovery"
 
 type Row = Record<string, SqlValue>
 // A statement as the tests write it: plain SQL, or one of the portable builders.
@@ -63,6 +64,7 @@ async function called(fleet: any, calls: [string, ...unknown[]][], swallow = fal
 }
 
 const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => Promise<unknown>> = {
+  recoverWorkers: (store, now, env) => recoverWorkers(store, env as Env, now),
   // Methods of the fleet logic called one after another on the request's store, each its own piece of work.
   // Calls in one inner list are started together. A call that fails is answered with its message.
   async calls(store, { groups }, env) {
@@ -115,10 +117,12 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
     await consumeOutbox(input as unknown as MessageBatch<unknown>, bindings)
     return { acknowledged, retried, dead }
   },
-  async outboxPublish(_, { ids }, env) {
+  async outboxPublish(_, { ids, minute = false }, env) {
     const published: unknown[] = []
     const queue = { sendBatch: async (batch: Iterable<unknown>) => { published.push(...batch) } }
-    await publishOutbox({ ...env, CORE_JOBS: queue } as unknown as Env, ids)
+    const bindings = { ...env, CORE_JOBS: queue } as unknown as Env
+    if (minute) await scheduled({ cron: "* * * * *", scheduledTime: Date.now() } as ScheduledController, bindings)
+    else await publishOutbox(bindings, ids)
     return published
   },
   // What a request does before it reads a user's tokens.

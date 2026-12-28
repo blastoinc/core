@@ -20,9 +20,9 @@ type Found = Record<string, any>
 type Read = { table: string, columns?: string, where?: string, params?: SqlValue[], order?: string, extra?: boolean }
 type Synced = { worker: string | null, data: string }
 type Loaded = { doc: Record<string, any>, credentials: Map<string, unknown>, jobs: Map<string, Synced> }
-type Shape = { reads: Read[], build(found: Found[][], state: Loaded): void }
+type Shape = { reads: Read[], select?: (found: Found[][]) => Found[][], build(found: Found[][], state: Loaded): void }
 export type HeartbeatScope = { node: string, token: string }
-export type LeaseRecoveryScope = { nodes: string[], leases: string[] }
+export type LeaseRecoveryScope = { nodes: string[], jobs: [project: string, task: string][] }
 export type JobScope = { heartbeat?: HeartbeatScope, recovery?: LeaseRecoveryScope }
 export type Tools = {
   /** LICENSE_TENANT_ID, or "owner". */
@@ -72,9 +72,8 @@ async function shape(name: string, scope?: JobScope): Promise<Shape> {
   const leases = "node_id=? AND status='running'"
   const leaseParents = "(project_id,task_id) IN (SELECT project_id,task_id FROM core_jobs WHERE " + leases + ")"
   const membership = (column: string, values: string[]) => values.length ? column + " IN (" + marks(values.length) + ")" : "1=0"
-  const recoveryJobs = recovery ? "status='running' AND (" + membership("node_id", recovery.nodes) + " OR " +
-    membership("lease_id", recovery.leases) + ")" : ""
-  const recoveryParents = "(project_id,task_id) IN (SELECT project_id,task_id FROM core_jobs WHERE " + recoveryJobs + ")"
+  const recoveryKeys = !recovery ? "" : recovery.jobs.length
+    ? "(project_id,task_id) IN (" + recovery.jobs.map(() => "(?,?)").join(",") + ")" : "1=0"
   const field = (key: string) => (value: unknown, state: Loaded) => { state.doc[key] = value }
   const saved = (value: unknown, state: Loaded) => { state.credentials.set(id, value) }
   const single = (read: Read, column: string, put: (value: unknown, state: Loaded) => void): Shape =>
@@ -143,25 +142,32 @@ async function shape(name: string, scope?: JobScope): Promise<Shape> {
       }
       if (rows.length) state.doc.intake = intake
     } }
-    case "queues": return {
+    case "queues": {
       // Every project has a queue, even an empty one. The dependency rows only index what each job holds.
-      reads: [...(heartbeat ? [one("core_jobs", leases, [heartbeat.node], "project_id, created_at, task_id"),
-        one("core_job_events", leaseParents, [heartbeat.node], "project_id, task_id, event_key"),
-        one("core_job_dependencies", leaseParents, [heartbeat.node])] : recovery ? [
-        one("core_jobs", recoveryJobs, [...recovery.nodes, ...recovery.leases], "project_id, created_at, task_id"),
-        one("core_job_events", recoveryParents, [...recovery.nodes, ...recovery.leases], "project_id, task_id, event_key"),
-        one("core_job_dependencies", recoveryParents, [...recovery.nodes, ...recovery.leases]),
-      ] : [all("core_jobs", "project_id, created_at, task_id"),
-        all("core_job_events", "project_id, task_id, event_key"), all("core_job_dependencies")]),
-        { table: "core_projects", columns: "id", extra: true }],
-      build: ([jobs, events, , projects], state) => {
-        const queues: Record<string, Record<string, any>> = Object.fromEntries(projects.map(row => [row.id, {}]))
-        for (const row of jobs) (queues[row.project_id] ??= {})[row.task_id] = parse(row.data)
-        // An event whose job is gone belongs to nothing and is left out.
-        for (const row of events) if (queues[row.project_id]?.[row.task_id]) (queues[row.project_id][row.task_id].events ??= []).push(parse(row.data))
-        // With no project stored there is only the one a new fleet starts with, and its queue comes with it.
-        if (projects.length || jobs.length) state.doc.queues = queues
-      },
+      const condition = heartbeat ? leases : recovery ? "status='running' AND " + recoveryKeys : ""
+      const params = heartbeat ? [heartbeat.node] : recovery ? recovery.jobs.flat() : []
+      const parents = recovery ? recoveryKeys : heartbeat ? leaseParents : ""
+      const order = "project_id, created_at, task_id"
+      return {
+        reads: [
+          condition ? one("core_jobs", condition, params, order) : all("core_jobs", order),
+          parents ? one("core_job_events", parents, params, "project_id, task_id, event_key") : all("core_job_events", "project_id, task_id, event_key"),
+          parents ? one("core_job_dependencies", parents, params) : all("core_job_dependencies"),
+          { table: "core_projects", columns: "id", extra: true },
+        ],
+        select: recovery ? ([jobs, events, dependencies, projects]) => {
+          const key = (row: Found) => JSON.stringify([row.project_id, row.task_id])
+          const selected = new Set(jobs.map(key))
+          const belongs = (row: Found) => selected.has(key(row))
+          return [jobs, events.filter(belongs), dependencies.filter(belongs), projects]
+        } : undefined,
+        build: ([jobs, events, , projects], state) => {
+          const queues: Record<string, Record<string, any>> = Object.fromEntries(projects.map(row => [row.id, {}]))
+          for (const row of jobs) (queues[row.project_id] ??= {})[row.task_id] = parse(row.data)
+          for (const row of events) if (queues[row.project_id]?.[row.task_id]) (queues[row.project_id][row.task_id].events ??= []).push(parse(row.data))
+          if (projects.length || jobs.length) state.doc.queues = queues
+        },
+      }
     }
     case "workspaces": return { reads: [all("core_workspaces")], build: ([rows], state) => {
       const spaces: Record<string, unknown> = {}, homes: Record<string, unknown> = {}
@@ -257,6 +263,7 @@ export class Unit {
   private done = false
   private extra: Statement[] = []
   private missed = new Set<string>()
+  private heldWorkers = new Set<string>()
 
   private constructor(private store: Store, private tools: Tools) {}
 
@@ -314,7 +321,9 @@ export class Unit {
       const under = names[index].startsWith("under:"), whole = new Map<string, Found>()
       if (under) unit.prefixes.add(names[index].slice(6))
       else unit.stored.set(names[index], whole)
-      return item.reads.map(read => found[next++].rows.map(row => {
+      const loaded = item.reads.map(() => found[next++].rows)
+      const selected = item.select?.(loaded) ?? loaded
+      return item.reads.map((read, index) => selected[index].map(row => {
         // Under a prefix each key is a section of its own, as it is when loaded alone.
         const held = under ? unit.section("cred:" + row.original_key) : whole
         if (!read.extra) held.set(keyOf(read.table, row), { ...row })
@@ -390,6 +399,12 @@ export class Unit {
   hold(project: string) {
     if (!this.stored.has("doc:projects")) throw this.miss("doc:projects")
     this.counted.add(project)
+  }
+
+  /** Recovery that uses a worker's saved health must lose a race to its next heartbeat. */
+  holdWorker(id: string) {
+    if (!this.stored.has("doc:nodes")) throw this.miss("doc:nodes")
+    this.heldWorkers.add(id)
   }
 
   /**
@@ -521,7 +536,10 @@ export class Unit {
         })
       }
       this.lists(before, after, deletes, inserts, touch)
-      for (const item of unchanged) if (item.table === "core_projects" && this.counted.has(String(item.row.id))) touched.add(item)
+      for (const item of unchanged) {
+        if ((item.table === "core_projects" && this.counted.has(String(item.row.id))) ||
+            (item.table === "core_nodes" && this.heldWorkers.has(String(item.row.id)))) touched.add(item)
+      }
       // Parts, events and the like have no revision of their own. A change to one moves the revision of the row
       // it belongs to, so it fails if that row was changed or deleted in the meantime.
       for (const parent of touched) {
