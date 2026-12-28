@@ -1,6 +1,6 @@
 import { aiCaller, aiRoute, aiFailure, aiOpportunity, aiTurn } from "./ai_route.blasto";
 import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryEdge } from "./intake.blasto";
-import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, partialText, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
+import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, partialText, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, recoveryContinues, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 import { assetCache, assetSeen, authorize, accessHandles, chatSetting, theme, themeCookie } from "./access.blasto";
@@ -2654,6 +2654,9 @@ test(recoveryMode("{\"\":\"o3\",\"/forced\":\"f\",\"/drained\":\"f\",\"/revoked\
 test(recoveryMode("{\"\":\"o3\",\"/forced\":\"t\",\"/drained\":\"f\",\"/revoked\":\"f\"}") === "manual");
 test(recoveryMode("{\"\":\"o3\",\"/forced\":\"t\",\"/drained\":\"t\",\"/revoked\":\"f\"}") === "manual");
 test(recoveryMode("{\"\":\"o3\",\"/forced\":\"t\",\"/drained\":\"t\",\"/revoked\":\"t\"}") === "manual");
+test(recoveryContinues("{\"\":\"o1\",\"/revoked\":\"f\"}") === true);
+test(recoveryContinues("{\"\":\"o1\",\"/revoked\":\"t\"}") === false);
+test(recoveryContinues("{\"\":\"o0\"}") === false);
 test(recoverLease("{\"\":\"o4\",\"/mode\":\"s9:automatic\",\"/worker\":\"s1:n\",\"/status\":\"s7:running\",\"/node_id\":\"s1:n\"}") === "expire");
 test(recoverLease("{\"\":\"o4\",\"/mode\":\"s6:manual\",\"/worker\":\"s1:n\",\"/status\":\"s7:running\",\"/node_id\":\"s1:n\"}") === "release");
 test(recoverLease("{\"\":\"o4\",\"/mode\":\"s6:manual\",\"/worker\":\"s1:n\",\"/status\":\"s7:waiting\",\"/lost_by\":\"s1:n\"}") === "release");
@@ -2723,6 +2726,7 @@ function main(op: string, value: string): void {
     if (op === "lostLease") { console.log(lostLease(value)); }
     if (op === "ramHealth") { console.log(ramHealth(value)); }
     if (op === "recoveryMode") { console.log(recoveryMode(value)); }
+    if (op === "recoveryContinues") { console.log(recoveryContinues(value)); }
     if (op === "recoverLease") { console.log(recoverLease(value)); }
     if (op === "authorize") { console.log(authorize(value)); }
     if (op === "accessHandles") { console.log(accessHandles(value)); }

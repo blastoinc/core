@@ -195,17 +195,17 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
   await t.test("each row in a claimed batch gets its whole lease at dispatch", async () => {
     const slow = await queue(email("Slow fixture"), "k-slow")
     const after = await queue(email("After fixture"), "k-after")
-    const leases = []
+    const leases = [], started = Date.now()
     mail.meanwhile = async message => {
       const id = message.text.includes("Slow fixture") ? slow : after
       const row = (await rows()).find(candidate => candidate.id === id)
-      leases.push(Number(row.lease_until) - Date.now())
+      leases.push(Number(row.lease_until))
       await new Promise(resolve => setTimeout(resolve, 1500))
     }
     assert.equal(await drain(), 2)
     mail.meanwhile = undefined
     assert.equal(leases.length, 2)
-    assert.ok(leases.every(left => left > 59_000), String(leases))
+    assert.ok(leases.every(until => until >= started + 59_900), String(leases))
   })
 
   // The first extension comes after 20 seconds, so this one takes its time.

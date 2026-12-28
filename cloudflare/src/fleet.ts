@@ -1438,7 +1438,8 @@ export class Fleet {
       recoverOfflineWorkers(s, all, now, ttl, expire, release)
       // A bounded pass can leave leases for the next page. Keep the worker offline and eligible
       // for another pass until its last lease has been considered.
-      for (const { node, drained } of previous) if (node && !node.revoked) node.drained = drained
+      for (const { node, drained } of previous)
+        if (node && allows("recoveryContinues", { revoked: !!node.revoked })) node.drained = drained
       for (const j of all) if (leaseExpired(j.lease_expires_at, now)) expire(j, now)
       const after = JSON.stringify(s)
       if (after !== before) this.write(after)
