@@ -56,7 +56,7 @@ const renamed = `
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-async function pair(t, backend, { ttl = "5", admin, mail, extraBindings, outbound } = {}) {
+async function pair(t, backend, { ttl = "5", admin, mail, extraBindings, outbound, useHttp = false } = {}) {
   const mysql = backend === "mysql"
   const shared = name => ({
     name, modules: [...(mysql ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
@@ -78,16 +78,23 @@ async function pair(t, backend, { ttl = "5", admin, mail, extraBindings, outboun
   const bindings = { ...licenseEnv, ...extraBindings, CORE_API_TOKEN: "admin-token", BLASTO_DATABASE: mysql ? "hyperdrive_mysql" : "d1",
     CORE_MIGRATION_SECRET: secret, LEASE_TTL: ttl, ...(mail ? { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
       CLOUDFLARE_EMAIL_API_TOKEN: "mail-token", EMAIL_FROM: "core@example.test" } : {}) }
+  const router = { name: "setup-router", modules: true, serviceBindings: { OBJECT: "object", DATABASE: "database", LATE: "late" }, script: `
+    export default { fetch(request, env) {
+      const url = new URL(request.url), end = url.pathname.indexOf("/", 1)
+      const binding = env[url.pathname.slice(1, end).toUpperCase()]
+      return binding.fetch(new Request("https://core.test" + url.pathname.slice(end) + url.search, request))
+    } }` }
   const mf = new Miniflare({ workers: [
+    ...(useHttp ? [router] : []),
     { ...shared("object"), bindings, durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } },
     { ...shared("database"), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
       durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
     // Two more deployments like it, which get their first request late and so look at the database late.
-    ...["late", "stale"].map(name => ({ ...shared(name), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
+    ...(useHttp ? ["late"] : ["late", "stale"]).map(name => ({ ...shared(name), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
       durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } })),
     // A deployment that names a store Core does not know.
-    { ...shared("unknown"), bindings: { ...bindings, BLASTO_SERVE_FROM: "d1" },
-      durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
+    ...(useHttp ? [] : [{ ...shared("unknown"), bindings: { ...bindings, BLASTO_SERVE_FROM: "d1" },
+      durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } }]),
   ] })
   t.after(() => mf.dispose())
   let sql
@@ -103,6 +110,10 @@ async function pair(t, backend, { ttl = "5", admin, mail, extraBindings, outboun
     sql = async (text, params = []) => (await db.prepare(text).bind(...params).all()).results
   }
   const request = async name => {
+    if (useHttp) {
+      const endpoint = await mf.ready
+      return (path, init) => fetch(new URL("/" + name + path, endpoint), init)
+    }
     const worker = await mf.getWorker(name)
     return (path, init) => worker.fetch(origin + path, init)
   }
@@ -114,8 +125,8 @@ async function pair(t, backend, { ttl = "5", admin, mail, extraBindings, outboun
       return { status: response.status, retry: response.headers.get("Retry-After"), body: await response.json().catch(() => null) }
     }
   }
-  const object = await sender("object"), database = await sender("database"), unknown = await sender("unknown")
-  const late = await sender("late"), stale = await sender("stale")
+  const object = await sender("object"), database = await sender("database"), unknown = useHttp ? undefined : await sender("unknown")
+  const late = await sender("late"), stale = useHttp ? undefined : await sender("stale")
   const call = (method, step, body, send = object) =>
     send("/api/migration/" + step, { method, body: method === "POST" ? body ?? {} : undefined, headers: { "X-Blasto-Migration-Secret": secret } })
   const run = async (...args) => {
@@ -126,6 +137,57 @@ async function pair(t, backend, { ttl = "5", admin, mail, extraBindings, outboun
   const mark = async () => (await sql("SELECT v FROM core_meta WHERE k='moved'")).map(row => JSON.parse(row.v))
   return { object, database, unknown, late, stale, call, run, sql, tick, mark, request }
 }
+
+for (const [backend, skip] of backends) test("only one database Worker redeems the first-owner invite, on " + backend, { skip, timeout: 120_000 }, async t => {
+  let redemptions = 0
+  const { request, run, sql } = await pair(t, backend, {
+    // Loopback HTTP propagates the request's timeout across the fixture boundary.
+    useHttp: true,
+    extraBindings: { ADMIN_API_URL: "https://invites.test", BLASTO_INVITE_SERVICE_SECRET: "local-invite-fixture" },
+    outbound(call) {
+      if (call.url === "https://invites.test/api/v1/invites/redeem") {
+        redemptions++
+        return Response.json({ ok: true, data: { redeemed: true } })
+      }
+    },
+  })
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  await t.test("the empty fleet can be copied and verified", async () => {
+    const move = await run("--skip-backup")
+    assert.equal(move.code, 0, move.lines.join("\n"))
+  })
+  const first = authRequests(await request("database")), second = authRequests(await request("late"))
+  const setup = (send, username, ip) => send("/auth/setup", { method: "POST", signal: AbortSignal.timeout(30_000),
+    headers: { "CF-Connecting-IP": ip }, body: {
+      username, password: randomUUID(), invite_code: "FIRST", setup_token: "admin-token",
+    } })
+
+  // Exercise an admitted setup before its owner exists, independently of mock HTTP delivery order.
+  await t.test("a held claim blocks a second redemption before an owner exists", async () => {
+    const admitted = JSON.stringify("fixture-owner-attempt")
+    await sql("INSERT INTO core_auth_flows (kind,id,expires_at,data) VALUES ('owner-setup','owner',?,?)",
+      [Date.now() + 120_000, admitted])
+    try {
+      assert.equal((await setup(second, "held-owner", "192.0.2.1")).response.status, 409)
+      assert.equal(redemptions, 0)
+      assert.deepEqual(await sql("SELECT id FROM core_owner"), [])
+    } finally {
+      await sql("DELETE FROM core_auth_flows WHERE kind='owner-setup' AND id='owner' AND data=?", [admitted])
+    }
+  })
+
+  await t.test("two Workers install one owner and spend one invite", async () => {
+    const contenders = [[first, "first-owner", "192.0.2.2"], [second, "second-owner", "192.0.2.3"]]
+    const results = await Promise.all(contenders.map(async ([send, username, ip]) => ({ username, ...await setup(send, username, ip) })))
+    assert.deepEqual(results.map(({ response }) => response.status).sort(), [200, 409])
+    const winner = results.find(({ response }) => response.status === 200)
+    assert.ok(coreCookie(winner.response))
+    assert.equal(redemptions, 1)
+    const [owner] = await sql("SELECT data FROM core_owner WHERE id=1")
+    assert.equal(JSON.parse(owner.data).username, winner.username)
+    assert.deepEqual(await sql("SELECT id FROM core_auth_flows WHERE kind='owner-setup'"), [])
+  })
+})
 
 for (const [backend, skip] of backends) test("the Worker answers from the database once the move is checked, on " + backend, { skip }, async t => {
   const { object, database, unknown, late, stale, call, run, sql, tick, mark } = await pair(t, backend)
@@ -636,54 +698,5 @@ for (const [backend, skip] of backends) test("sign-in and account state stay con
     const { data: linkedSession } = results.find(({ response }) => response.status === 200)
     assert.equal(linkedSession.coreUrl, origin)
     assert.ok(linkedSession.tokens.accessToken)
-  })
-})
-
-for (const [backend, skip] of backends) test("only one database Worker redeems the first-owner invite, on " + backend, { skip, timeout: 120_000 }, async t => {
-  let redemptions = 0
-  const { request, run, sql } = await pair(t, backend, {
-    extraBindings: { ADMIN_API_URL: "https://invites.test", BLASTO_INVITE_SERVICE_SECRET: "local-invite-fixture" },
-    outbound(call) {
-      if (call.url === "https://invites.test/api/v1/invites/redeem") {
-        redemptions++
-        return Response.json({ ok: true, data: { redeemed: true } })
-      }
-    },
-  })
-  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
-  await t.test("the empty fleet can be copied and verified", async () => {
-    const move = await run("--skip-backup")
-    assert.equal(move.code, 0, move.lines.join("\n"))
-  })
-  const first = authRequests(await request("database")), second = authRequests(await request("late"))
-  const setup = (send, username, ip) => send("/auth/setup", { method: "POST", signal: AbortSignal.timeout(30_000),
-    headers: { "CF-Connecting-IP": ip }, body: {
-      username, password: randomUUID(), invite_code: "FIRST", setup_token: "admin-token",
-    } })
-
-  // Exercise an admitted setup before its owner exists, independently of mock HTTP delivery order.
-  await t.test("a held claim blocks a second redemption before an owner exists", async () => {
-    const admitted = JSON.stringify("fixture-owner-attempt")
-    await sql("INSERT INTO core_auth_flows (kind,id,expires_at,data) VALUES ('owner-setup','owner',?,?)",
-      [Date.now() + 120_000, admitted])
-    try {
-      assert.equal((await setup(second, "held-owner", "192.0.2.1")).response.status, 409)
-      assert.equal(redemptions, 0)
-      assert.deepEqual(await sql("SELECT id FROM core_owner"), [])
-    } finally {
-      await sql("DELETE FROM core_auth_flows WHERE kind='owner-setup' AND id='owner' AND data=?", [admitted])
-    }
-  })
-
-  await t.test("two Workers install one owner and spend one invite", async () => {
-    const contenders = [[first, "first-owner", "192.0.2.2"], [second, "second-owner", "192.0.2.3"]]
-    const results = await Promise.all(contenders.map(async ([send, username, ip]) => ({ username, ...await setup(send, username, ip) })))
-    assert.deepEqual(results.map(({ response }) => response.status).sort(), [200, 409])
-    const winner = results.find(({ response }) => response.status === 200)
-    assert.ok(coreCookie(winner.response))
-    assert.equal(redemptions, 1)
-    const [owner] = await sql("SELECT data FROM core_owner WHERE id=1")
-    assert.equal(JSON.parse(owner.data).username, winner.username)
-    assert.deepEqual(await sql("SELECT id FROM core_auth_flows WHERE kind='owner-setup'"), [])
   })
 })
