@@ -170,6 +170,13 @@ export function githubMatch(value: string): boolean {
     return q === "" || text(m, "/full_name").toLowerCase().includes(q);
 }
 
+/// Cache freshness and refresh ownership windows, in milliseconds.
+export function githubCacheWindow(use: string): string {
+    if (use === "fresh") { return "300000"; }
+    if (use === "lease") { return "60000"; }
+    return "";
+}
+
 /// The GitHub account action for a method and path suffix, or nothing.
 export function githubRoute(value: string): string {
     const m = parsed(value);
