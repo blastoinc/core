@@ -20,9 +20,9 @@ const bearer = token => ({ Authorization: "Bearer " + token })
 const cookies = response => response.headers.getSetCookie().map(cookie => cookie.split(";")[0])
 const coreCookie = response => cookies(response).find(cookie => cookie.startsWith("blasto_core="))
 
-function authRequests(send) {
+function authRequests(send, from = origin) {
   return async (path, { method = "GET", body, form, headers = {}, status, signal } = {}) => {
-    const response = await send(path, { method, signal, redirect: "manual", headers: { Origin: origin,
+    const response = await send(path, { method, signal, redirect: "manual", headers: { Origin: from,
       ...(body && { "Content-Type": "application/json" }), ...(form && { "Content-Type": "application/x-www-form-urlencoded" }), ...headers },
     body: body ? JSON.stringify(body) : form && new URLSearchParams(form).toString() })
     if (status !== undefined) assert.equal(response.status, status, method + " " + path.split("?")[0])
@@ -56,13 +56,32 @@ const renamed = `
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-async function pair(t, backend, { ttl = "5", admin, mail, extraBindings, outbound, useHttp = false } = {}) {
+function directWorker(name, backend) {
   const mysql = backend === "mysql"
-  const shared = name => ({
+  return {
     name, modules: [...(mysql ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
-    ...(name === "object" ? { routes: ["core.test/*"] } : {}),
     compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
     d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
+  }
+}
+
+async function fixtureSql(t, backend, mf, name) {
+  if (backend === "mysql") {
+    const { createConnection } = await import("mysql2/promise")
+    const connection = await createConnection(url)
+    t.after(() => connection.end())
+    for (const statement of schema("mysql")) await connection.query(statement)
+    return async (text, params = []) => (await connection.query(text, params))[0]
+  }
+  const db = await mf.getD1Database("DB", name)
+  for (const statement of schema("d1")) await db.prepare(statement).run()
+  return async (text, params = []) => (await db.prepare(text).bind(...params).all()).results
+}
+
+async function pair(t, backend, { ttl = "5", admin, mail, extraBindings, outbound } = {}) {
+  const shared = name => ({
+    ...directWorker(name, backend),
+    ...(name === "object" ? { routes: ["core.test/*"] } : {}),
     outboundService: async request => {
       const reply = await outbound?.(request)
       if (reply) return reply
@@ -75,45 +94,23 @@ async function pair(t, backend, { ttl = "5", admin, mail, extraBindings, outboun
     },
   })
   // A lease of five seconds: long enough for a slow machine to freeze Core first, and short enough to wait for.
-  const bindings = { ...licenseEnv, ...extraBindings, CORE_API_TOKEN: "admin-token", BLASTO_DATABASE: mysql ? "hyperdrive_mysql" : "d1",
+  const bindings = { ...licenseEnv, ...extraBindings, CORE_API_TOKEN: "admin-token", BLASTO_DATABASE: backend === "mysql" ? "hyperdrive_mysql" : "d1",
     CORE_MIGRATION_SECRET: secret, LEASE_TTL: ttl, ...(mail ? { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
       CLOUDFLARE_EMAIL_API_TOKEN: "mail-token", EMAIL_FROM: "core@example.test" } : {}) }
-  const router = { name: "setup-router", modules: true, serviceBindings: { OBJECT: "object", DATABASE: "database", LATE: "late" }, script: `
-    export default { fetch(request, env) {
-      const url = new URL(request.url), end = url.pathname.indexOf("/", 1)
-      const binding = env[url.pathname.slice(1, end).toUpperCase()]
-      return binding.fetch(new Request("https://core.test" + url.pathname.slice(end) + url.search, request))
-    } }` }
   const mf = new Miniflare({ workers: [
-    ...(useHttp ? [router] : []),
     { ...shared("object"), bindings, durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } },
     { ...shared("database"), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
       durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
     // Two more deployments like it, which get their first request late and so look at the database late.
-    ...(useHttp ? ["late"] : ["late", "stale"]).map(name => ({ ...shared(name), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
+    ...["late", "stale"].map(name => ({ ...shared(name), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
       durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } })),
     // A deployment that names a store Core does not know.
-    ...(useHttp ? [] : [{ ...shared("unknown"), bindings: { ...bindings, BLASTO_SERVE_FROM: "d1" },
-      durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } }]),
+    { ...shared("unknown"), bindings: { ...bindings, BLASTO_SERVE_FROM: "d1" },
+      durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
   ] })
   t.after(() => mf.dispose())
-  let sql
-  if (mysql) {
-    const { createConnection } = await import("mysql2/promise")
-    const connection = await createConnection(url)
-    t.after(() => connection.end())
-    for (const statement of schema("mysql")) await connection.query(statement)
-    sql = async (text, params = []) => (await connection.query(text, params))[0]
-  } else {
-    const db = await mf.getD1Database("DB", "object")
-    for (const statement of schema("d1")) await db.prepare(statement).run()
-    sql = async (text, params = []) => (await db.prepare(text).bind(...params).all()).results
-  }
+  const sql = await fixtureSql(t, backend, mf, "object")
   const request = async name => {
-    if (useHttp) {
-      const endpoint = await mf.ready
-      return (path, init) => fetch(new URL("/" + name + path, endpoint), init)
-    }
     const worker = await mf.getWorker(name)
     return (path, init) => worker.fetch(origin + path, init)
   }
@@ -125,8 +122,8 @@ async function pair(t, backend, { ttl = "5", admin, mail, extraBindings, outboun
       return { status: response.status, retry: response.headers.get("Retry-After"), body: await response.json().catch(() => null) }
     }
   }
-  const object = await sender("object"), database = await sender("database"), unknown = useHttp ? undefined : await sender("unknown")
-  const late = await sender("late"), stale = useHttp ? undefined : await sender("stale")
+  const object = await sender("object"), database = await sender("database"), unknown = await sender("unknown")
+  const late = await sender("late"), stale = await sender("stale")
   const call = (method, step, body, send = object) =>
     send("/api/migration/" + step, { method, body: method === "POST" ? body ?? {} : undefined, headers: { "X-Blasto-Migration-Secret": secret } })
   const run = async (...args) => {
@@ -140,23 +137,29 @@ async function pair(t, backend, { ttl = "5", admin, mail, extraBindings, outboun
 
 for (const [backend, skip] of backends) test("only one database Worker redeems the first-owner invite, on " + backend, { skip, timeout: 120_000 }, async t => {
   let redemptions = 0
-  const { request, run, sql } = await pair(t, backend, {
-    // Loopback HTTP propagates the request's timeout across the fixture boundary.
-    useHttp: true,
-    extraBindings: { ADMIN_API_URL: "https://invites.test", BLASTO_INVITE_SERVICE_SECRET: "local-invite-fixture" },
-    outbound(call) {
+  const bindings = { ...licenseEnv, CORE_API_TOKEN: "admin-token", BLASTO_SERVE_FROM: "database",
+    BLASTO_DATABASE: backend === "mysql" ? "hyperdrive_mysql" : "d1",
+    ADMIN_API_URL: "https://invites.test", BLASTO_INVITE_SERVICE_SECRET: "local-invite-fixture" }
+  const mf = new Miniflare({ workers: ["first", "second"].map(name => ({
+    ...directWorker(name, backend), bindings, routes: [name + ".core.test/*"],
+    async outboundService(call) {
       if (call.url === "https://invites.test/api/v1/invites/redeem") {
         redemptions++
         return Response.json({ ok: true, data: { redeemed: true } })
       }
+      return checkin(call) ?? Response.error()
     },
-  })
+  })) })
+  t.after(() => mf.dispose())
+  const sql = await fixtureSql(t, backend, mf, "first")
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
-  await t.test("the empty fleet can be copied and verified", async () => {
-    const move = await run("--skip-backup")
-    assert.equal(move.code, 0, move.lines.join("\n"))
-  })
-  const first = authRequests(await request("database")), second = authRequests(await request("late"))
+  // This fixture starts with the same verified mark as a checked move and serves without a legacy binding.
+  await sql("INSERT INTO core_meta (k,v) VALUES ('moved',?)", [JSON.stringify({ state: "verified" })])
+  const sender = name => {
+    const from = "https://" + name + ".core.test"
+    return authRequests((path, init) => mf.dispatchFetch(from + path, init), from)
+  }
+  const first = sender("first"), second = sender("second")
   const setup = (send, username, ip) => send("/auth/setup", { method: "POST", signal: AbortSignal.timeout(30_000),
     headers: { "CF-Connecting-IP": ip }, body: {
       username, password: randomUUID(), invite_code: "FIRST", setup_token: "admin-token",
@@ -168,7 +171,8 @@ for (const [backend, skip] of backends) test("only one database Worker redeems t
     await sql("INSERT INTO core_auth_flows (kind,id,expires_at,data) VALUES ('owner-setup','owner',?,?)",
       [Date.now() + 120_000, admitted])
     try {
-      assert.equal((await setup(second, "held-owner", "192.0.2.1")).response.status, 409)
+      const held = await setup(second, "held-owner", "192.0.2.1")
+      assert.equal(held.response.status, 409, JSON.stringify(held.data))
       assert.equal(redemptions, 0)
       assert.deepEqual(await sql("SELECT id FROM core_owner"), [])
     } finally {
@@ -179,7 +183,8 @@ for (const [backend, skip] of backends) test("only one database Worker redeems t
   await t.test("two Workers install one owner and spend one invite", async () => {
     const contenders = [[first, "first-owner", "192.0.2.2"], [second, "second-owner", "192.0.2.3"]]
     const results = await Promise.all(contenders.map(async ([send, username, ip]) => ({ username, ...await setup(send, username, ip) })))
-    assert.deepEqual(results.map(({ response }) => response.status).sort(), [200, 409])
+    assert.deepEqual(results.map(({ response }) => response.status).sort(), [200, 409],
+      JSON.stringify(results.map(({ data }) => data)))
     const winner = results.find(({ response }) => response.status === 200)
     assert.ok(coreCookie(winner.response))
     assert.equal(redemptions, 1)
