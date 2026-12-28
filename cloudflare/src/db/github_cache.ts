@@ -1,5 +1,5 @@
 import { hash } from "../auth"
-import { ask, decide } from "../blasto-policy"
+import { allows, ask, decide, MAX_ENTRIES } from "../blasto-policy"
 import { Conflict, insertIfAbsent, marks, StorageUnavailable, type SqlValue, type Statement, type Store } from "./store"
 
 export interface GitHubRepo {
@@ -102,11 +102,15 @@ export async function claimGitHubRepoRefresh(store: Store, scope: GitHubCacheSco
 export async function publishGitHubRepoRefresh(store: Store, lease: GitHubRepoLease, repos: readonly GitHubRepo[], clock = Date.now) {
   const params = key(lease.scope), [user, connection] = params, stage = connection + ":" + crypto.randomUUID()
   const rows = new Map<string, SqlValue[]>()
-  repos.forEach((repo, position) => {
-    const { full_name } = repo
-    if (typeof full_name !== "string" || !full_name || full_name.length > 255) throw new TypeError("invalid GitHub repository name")
-    rows.set(full_name, [user, stage, full_name, JSON.stringify({ position, repo: repoView(repo) })])
-  })
+  for (let start = 0; start < repos.length; start += MAX_ENTRIES) {
+    const batch = repos.slice(start, start + MAX_ENTRIES)
+    const lengths = batch.map(repo => typeof repo?.full_name === "string" ? repo.full_name.length : null)
+    if (!allows("githubCacheRecords", lengths)) throw new TypeError("invalid GitHub repository name")
+    batch.forEach((repo, index) => {
+      const { full_name } = repo
+      rows.set(full_name, [user, stage, full_name, JSON.stringify({ position: start + index, repo: repoView(repo) })])
+    })
+  }
   const most = Math.floor(Number(ask("storeValues", store.dialect)) / 4)
   const room = Number(ask("storeBatch", store.dialect)) - 2 // one check and its D1 guard
   if (!(most > 0 && room > 0)) throw new StorageUnavailable("no room to cache GitHub repositories")
