@@ -206,7 +206,7 @@ export async function syncHeartbeatWrites(store: Store, state: SyncWorkerState, 
   const incoming = new Map(write.jobs.map(job => [syncJobId(project, job.task_id), { ...job, owner_user_id: owner }]))
   const removed = [...state.jobs.values()].filter(row => row.worker_id === worker && row.project_id === project &&
     row.owner_user_id === owner && !incoming.has(row.id))
-  const changed: { original: JobRow, data: string }[] = [], added: string[][] = []
+  const changed: { original: JobRow, data: string }[] = [], added: string[][] = [], unchanged = new Map<string, JobRow>()
   for (const [id, job] of incoming) {
     if (!state.reported.has(id)) throw new RangeError("sync job was not read")
     const original = state.jobs.get(id), saved = JSON.stringify(job)
@@ -215,11 +215,16 @@ export async function syncHeartbeatWrites(store: Store, state: SyncWorkerState, 
       if (original.owner_user_id !== owner || original.project_id !== project) throw new Conflict("duplicate")
       if (original.worker_id !== worker || original.data !== saved)
         changed.push({ original, data: await storageText("core_sync_jobs", id, saved, chunks) })
+      else unchanged.set(id, original)
     }
   }
   const events = write.events.flatMap(event => {
     const id = syncJobId(project, event.task_id)
     return incoming.has(id) ? [[id, JSON.stringify(event)]] : []
+  })
+  const eventOnlyJobs = [...new Set(events.map(([id]) => id))].flatMap(id => {
+    const row = unchanged.get(id)
+    return row ? [row] : []
   })
   const ack = new Set(write.ack), commands = commandRows(write.commands ?? [])
   const remaining = commandReply([...state.commands.filter(row => !ack.has(row.id)), ...commands])
@@ -251,6 +256,12 @@ export async function syncHeartbeatWrites(store: Store, state: SyncWorkerState, 
       rows.map(() => "(id=? AND worker_id=? AND revision=?)").join(" OR ") + ")",
       params: [worker, ...rows.flatMap(row => [row.original.id, row.data]), project, owner,
         ...rows.flatMap(({ original }) => [original.id, original.worker_id, Number(original.revision)])], requireChanges: rows.length })
+  }
+  // Job detail reads the event history separately, so event-only updates must advance its fence too.
+  for (const rows of groups(eventOnlyJobs, Math.floor((values - 3) / 2))) {
+    statements.push({ sql: "UPDATE core_sync_jobs SET revision=revision+1 WHERE worker_id=? AND project_id=? AND owner_user_id=? AND (" +
+      rows.map(() => "(id=? AND revision=?)").join(" OR ") + ")",
+      params: [worker, project, owner, ...rows.flatMap(row => [row.id, Number(row.revision)])], requireChanges: rows.length })
   }
   statements.push(...inserts("core_sync_jobs", ["id", "project_id", "worker_id", "owner_user_id", "data"], added, values))
   const encodedEvents = await Promise.all(events.map(async ([id, value]) =>
