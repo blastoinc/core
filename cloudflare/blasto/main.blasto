@@ -24,7 +24,7 @@ import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordE
 import { stackRoute, stackAllowed, stackVersion, stackReport, stackConnected, stackAction, stackPending, stackAutomatic, releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
 import { workerNeeds, workerReport, syncJobStatus, syncReview, syncStorageJobs, syncSnapshotUnchanged, syncEventLimit, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
-import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubRepoPaging, githubMatch, githubCacheWindow, githubRoute, githubAppId, githubCreate, githubCreateStatus, githubRepoPageLink } from "./vcs.blasto";
+import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubRepoPaging, githubMatch, githubCacheWindow, githubCacheState, githubRoute, githubAppId, githubCreate, githubCreateStatus, githubRepoPageLink } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspaceCommandUpdate, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFrameLifetime, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute, mailStep } from "./mail.blasto";
@@ -1779,6 +1779,10 @@ test(githubMatch("{\"\":\"o2\",\"/full_name\":\"s13:blastoinc/core\",\"/q\":\"s0
 test(githubCacheWindow("fresh") === "300000");
 test(githubCacheWindow("lease") === "60000");
 test(githubCacheWindow("other") === "");
+test(githubCacheState("{\"\":\"o2\",\"/fetched_at\":\"z\",\"/now\":\"i500000\"}") === "cold");
+test(githubCacheState("{\"\":\"o2\",\"/fetched_at\":\"i200001\",\"/now\":\"i500000\"}") === "fresh");
+test(githubCacheState("{\"\":\"o2\",\"/fetched_at\":\"i200000\",\"/now\":\"i500000\"}") === "stale");
+test(githubCacheState("{\"\":\"o2\",\"/fetched_at\":\"i200000\",\"/now\":\"i500001\"}") === "stale");
 test(githubRoute("{\"\":\"o2\",\"/method\":\"s3:GET\",\"/action\":\"s5:repos\"}") === "list");
 test(githubRoute("{\"\":\"o2\",\"/method\":\"s4:POST\",\"/action\":\"s5:repos\"}") === "create");
 test(githubRoute("{\"\":\"o2\",\"/method\":\"s3:GET\",\"/action\":\"s6:status\"}") === "status");
@@ -3193,6 +3197,7 @@ function main(op: string, value: string): void {
     if (op === "githubRepoPageLink") { console.log(githubRepoPageLink(value).toString()); }
     if (op === "githubMatch") { console.log(githubMatch(value)); }
     if (op === "githubCacheWindow") { console.log(githubCacheWindow(value)); }
+    if (op === "githubCacheState") { console.log(githubCacheState(value)); }
     if (op === "githubRoute") { console.log(githubRoute(value)); }
     if (op === "githubAppId") { console.log(githubAppId(value)); }
     if (op === "githubCreate") { console.log(githubCreate(value)); }

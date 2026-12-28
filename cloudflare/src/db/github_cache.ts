@@ -1,5 +1,5 @@
 import { hash } from "../auth"
-import { ask } from "../blasto-policy"
+import { ask, decide } from "../blasto-policy"
 import { Conflict, insertIfAbsent, marks, StorageUnavailable, type SqlValue, type Statement, type Store } from "./store"
 
 export interface GitHubRepo {
@@ -70,7 +70,7 @@ export async function readGitHubRepoCache(store: Store, scope: GitHubCacheScope,
     throw new StorageUnavailable("unreadable GitHub repository cache")
   }
   return {
-    state: fetched === null ? "cold" : fetched > now - window("fresh") ? "fresh" : "stale",
+    state: decide("githubCacheState", { fetched_at: fetched, now }) as GitHubRepoCache["state"],
     repos: repos.sort((a, b) => a.position - b.position).map(({ repo }) => repo),
     generation: String(head?.generation ?? 0),
     leaseUntil: head?.lease_until == null ? null : Number(head.lease_until),

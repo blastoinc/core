@@ -178,11 +178,22 @@ export function githubMatch(value: string): boolean {
     return q === "" || text(m, "/full_name").toLowerCase().includes(q);
 }
 
+export function githubCacheFreshMs(): i64 { return 300000; }
+
 /// Cache freshness and refresh ownership windows, in milliseconds.
 export function githubCacheWindow(use: string): string {
-    if (use === "fresh") { return "300000"; }
+    if (use === "fresh") { return githubCacheFreshMs().toString(); }
     if (use === "lease") { return "60000"; }
     return "";
+}
+
+/// A saved snapshot remains readable after its freshness window closes.
+export function githubCacheState(value: string): string {
+    const m = parsed(value);
+    if (unset(m, "/fetched_at")) { return "cold"; }
+    if (isWhole(m, "/now") && isWhole(m, "/fetched_at") &&
+        whole(m, "/fetched_at", 0) > whole(m, "/now", 0) - githubCacheFreshMs()) { return "fresh"; }
+    return "stale";
 }
 
 /// The GitHub account action for a method and path suffix, or nothing.
