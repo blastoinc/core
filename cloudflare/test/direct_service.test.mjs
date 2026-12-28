@@ -30,13 +30,16 @@ const renamed = `
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-async function pair(t, backend, { ttl = "1", admin } = {}) {
+async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
   const mysql = backend === "mysql"
   const shared = name => ({
     name, modules: [...(mysql ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
     compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
     d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
-    outboundService: request => {
+    outboundService: async request => {
+      // The mail provider keeps what it was asked to send.
+      if (mail && request.url === "https://api.cloudflare.com/client/v4/accounts/acct/email/sending/send")
+        return (mail.push(await request.json()), Response.json({ success: true }))
       // Blasto Admin is down when a test says so, and counts who asked.
       if (admin?.down && request.url === "https://license.test/api/v1/licenses/checkin") return (admin.calls++, new Response("down", { status: 503 }))
       return checkin(request) ?? Response.error()
@@ -44,7 +47,8 @@ async function pair(t, backend, { ttl = "1", admin } = {}) {
   })
   // A lease of one second: a worker that stops reporting loses its job soon enough to test.
   const bindings = { ...licenseEnv, CORE_API_TOKEN: "admin-token", BLASTO_DATABASE: mysql ? "hyperdrive_mysql" : "d1",
-    CORE_MIGRATION_SECRET: secret, LEASE_TTL: ttl }
+    CORE_MIGRATION_SECRET: secret, LEASE_TTL: ttl, ...(mail ? { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
+      CLOUDFLARE_EMAIL_API_TOKEN: "mail-token", EMAIL_FROM: "core@example.test" } : {}) }
   const mf = new Miniflare({ workers: [
     { ...shared("object"), bindings, durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } },
     { ...shared("database"), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
@@ -92,7 +96,7 @@ async function pair(t, backend, { ttl = "1", admin } = {}) {
 
 for (const [backend, skip] of backends) test("the Worker answers from the database once the move is checked, on " + backend, { skip }, async t => {
   const { object, database, unknown, late, stale, call, run, sql, tick, mark } = await pair(t, backend)
-  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes"]) await sql("DELETE FROM " + table)
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
 
   // Before the move the Durable Object holds everything: a task, and a worker that took another one and went quiet.
   assert.equal((await object("/api/tasks/submit", { method: "POST", body: { id: "d-1", prompt: "Moved with the rest" } })).status, 200)
@@ -150,9 +154,13 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
   })
 
   await t.test("the clock gives back the job of a worker that went quiet", async () => {
-    assert.equal((await database("/api/jobs/" + taken)).body.status, "running")
+    // A reader sees a job whose lease ran out as given back already. What is stored changes with the clock.
+    const stored = async () => (await sql("SELECT status, lease_id FROM core_jobs WHERE task_id=?", [taken]))[0]
+    assert.equal((await stored()).status, "running")
     await sleep(1200)
+    assert.equal((await stored()).status, "running")
     await tick()
+    assert.deepEqual(await stored(), { status: "waiting", lease_id: null })
     const job = (await database("/api/jobs/" + taken)).body
     assert.notEqual(job.status, "running", JSON.stringify(job))
   })
@@ -183,7 +191,7 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
   await t.test("a route that has not moved is refused and changes nothing", async () => {
     const before = await sql("SELECT task_id, status, revision FROM core_jobs ORDER BY task_id")
     for (const [path, request] of [["/api/state", {}], ["/api/jobs/d-1?wait=5", {}], ["/api/jobs/d-1?after=x", {}], ["/", {}],
-      ["/api/nodes/d-new/claim", { method: "POST", body: {} }], ["/api/control", { method: "POST", body: { action: "pause" } }],
+      ["/api/nodes/secrets", { method: "POST", body: {} }], ["/api/nodes/d-new/revoke", { method: "POST", body: {} }], ["/api/control", { method: "POST", body: { action: "pause" } }],
       ["/auth/login", { method: "POST", body: {} }], ["/api/jobs/d-1", { method: "DELETE" }]])
       assert.deepEqual(await database(path, request), { status: 503, retry: "5", body: unavailable }, path)
     assert.deepEqual(await sql("SELECT task_id, status, revision FROM core_jobs ORDER BY task_id"), before)
@@ -217,9 +225,9 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
 })
 
 for (const [backend, skip] of backends) test("what a request keeps beside the state, on " + backend, { skip }, async t => {
-  const admin = { down: false, calls: 0 }
-  const { object, database, run, sql, tick } = await pair(t, backend, { ttl: "120", admin })
-  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes"]) await sql("DELETE FROM " + table)
+  const admin = { down: false, calls: 0 }, mail = []
+  const { object, database, run, sql, tick } = await pair(t, backend, { ttl: "120", admin, mail })
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
   for (const id of ["l-1", "l-2"]) assert.equal((await object("/api/tasks/submit", { method: "POST", body: { id, prompt: "Work on " + id } })).status, 200)
   const { token } = (await object("/api/nodes/tokens", { method: "POST", body: {} })).body
   assert.equal((await object("/api/nodes/register", { method: "POST", token, body: { node_id: "l-node", providers: ["codex"] } })).status, 200)
@@ -252,6 +260,55 @@ for (const [backend, skip] of backends) test("what a request keeps beside the st
     assert.equal((await database("/api/jobs/" + waiting)).body.partial, undefined)
     await tick()
     assert.deepEqual(await live(), [[taken, lease, "Still here"]])
+  })
+
+  await t.test("a worker finishes its job and takes the next one", async () => {
+    const outbox = () => sql("SELECT topic, dedupe_key FROM core_outbox")
+    // Work that follows a change starts right after it and is finished by the clock at the latest.
+    const settled = async () => {
+      for (let wait = 0; wait < 50 && (await outbox()).length; wait++) await (wait % 10 === 9 ? tick() : sleep(100))
+      return outbox()
+    }
+    const job = async id => (await sql("SELECT status, node_id, lease_id FROM core_jobs WHERE task_id=?", [id]))[0]
+    // The owner has an address, so Core tells them when a task is done.
+    await sql("INSERT INTO core_owner (id, data, revision) VALUES (1, ?, 0)", [JSON.stringify({ email: "owner@example.test" })])
+    const done = await database("/api/nodes/l-node/complete", { method: "POST", token, body: { lease_id: lease, status: "completed" } })
+    assert.deepEqual([done.status, done.body.ok], [200, true], JSON.stringify(done.body))
+    assert.equal((await job(taken)).status, "completed")
+    assert.deepEqual(await settled(), [])
+    assert.deepEqual(mail.map(message => message.to), [["owner@example.test"]])
+    assert.match(mail[0].text, /review a task \(completed\)/)
+    assert.equal((await database("/api/jobs/" + taken)).body.partial, undefined)
+    // The same answer a second time is refused and changes nothing.
+    const again = await database("/api/nodes/l-node/complete", { method: "POST", token, body: { lease_id: lease, status: "failed" } })
+    assert.notEqual(again.status, 200)
+    assert.equal((await job(taken)).status, "completed")
+    assert.deepEqual([await settled(), mail.length], [[], 1])
+
+    const next = await database("/api/nodes/l-node/claim", { method: "POST", token, body: {} })
+    assert.equal(next.status, 200, JSON.stringify(next.body))
+    assert.deepEqual([next.body.task?.task_id, next.body.task?.status, next.body.node_id], [waiting, "running", "l-node"], JSON.stringify(next.body))
+    assert.deepEqual(await job(waiting), { status: "running", node_id: "l-node", lease_id: next.body.lease_id })
+    // The renewal of the owner's OAuth tokens that follows a claim was queued with it. It is done right after, or by the clock.
+    assert.deepEqual(await settled(), [])
+    assert.equal(mail.length, 1)
+    // Nothing is left to take.
+    const none = await database("/api/nodes/l-node/claim", { method: "POST", token, body: {} })
+    assert.deepEqual([none.status, none.body.task ?? null], [200, null], JSON.stringify(none.body))
+    // A worker with another token takes and finishes nothing.
+    for (const step of ["claim", "complete"])
+      assert.equal((await database("/api/nodes/l-node/" + step, { method: "POST", token: "bt_wrong", body: { lease_id: next.body.lease_id, status: "completed" } })).status, 401)
+    assert.equal((await job(waiting)).status, "running")
+
+    // A job that ends with a question and a report: the reader sees both, and the owner is told.
+    const asked = await database("/api/nodes/l-node/complete", { method: "POST", token,
+      body: { lease_id: next.body.lease_id, status: "needs_human", human_question: "Which one?", report: "Two ways to do it.", patch: "diff --git a/a b/a\n" } })
+    assert.deepEqual([asked.status, asked.body.ok], [200, true], JSON.stringify(asked.body))
+    const read = (await database("/api/jobs/" + waiting)).body
+    assert.deepEqual([read.status, read.human_question, read.report, read.patch], ["needs_human", { question: "Which one?" }, "Two ways to do it.", "diff --git a/a b/a\n"], JSON.stringify(read))
+    assert.deepEqual(await settled(), [])
+    assert.equal(mail.length, 2)
+    assert.match(mail[1].text, /review a task \(needs_human\)/)
   })
 
   await t.test("a request asks Blasto Admin once while it is down", async () => {

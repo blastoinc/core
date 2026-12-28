@@ -768,9 +768,24 @@ export class Fleet {
   }
 
   private async renewOAuth(origin: string, current: string) {
-    const vault = this.connections("", current)
-    const before = new Map(vault.accounts.map(a => [a.id, a.oauth?.refresh_token]))
-    if (!(await vault.refresh(this.env, origin, this.githubApp()))) return
+    const due = this.oauthDue(current)
+    if (await due.refresh(origin)) await this.oauthRenewed(due, current)
+  }
+
+  /**
+   * The first half of a renewal: the accounts of `current` as they are saved now, and the call to
+   * the providers. `refresh` reads and saves no state, so it may run after this instance is gone.
+   */
+  oauthDue(current: string) {
+    const vault = this.connections("", current), app = this.githubApp(), env = this.env
+    return {
+      vault, before: new Map(vault.accounts.map(a => [a.id, a.oauth?.refresh_token])),
+      refresh: (origin: string, failed?: (status: number) => void) => vault.refresh(env, origin, app, failed),
+    }
+  }
+
+  /** The second half: save what the providers answered, for the accounts that did not change in the meantime. */
+  async oauthRenewed({ vault, before }: Pick<ReturnType<Fleet["oauthDue"]>, "vault" | "before">, current: string) {
     // Reload after the network calls so concurrent vault edits survive.
     const latest = this.connections("", current)
     for (const account of latest.accounts) {
@@ -2327,6 +2342,7 @@ export class Fleet {
           if (j.workspace_affinity) homes[j.workspace_affinity] = name
           const lease = { node_id: name, lease_id: crypto.randomUUID(), lease_expires_at: now + ttl }
           Object.assign(j, lease, { status: "running", events: [] })
+          if (projects[project]?.max_active_tasks) this.state.hold?.(project)
           const uid = j.owner_user_id ?? "owner"
           const { prompt_snippet } = this.connections("", uid).context(project, true)
           const task: Data = { ...j }

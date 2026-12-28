@@ -2,9 +2,11 @@
 import { Access } from "../access"
 import { decide } from "../blasto-policy"
 import { CoreService, type Host } from "../core_service"
+import { notifier } from "../email"
 import type { Fleet } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
+import { drain, queued, type Effect } from "./outbox"
 import { workOn } from "./request"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
 import { NotLoaded } from "./unit"
@@ -73,8 +75,9 @@ function only<T extends object>(given: object, later: (what: string) => never, w
  * The handler runs as one piece of work on the request's own state. If it reaches for state that
  * was not loaded, or loses a race at the write, it runs again, so everything it does besides
  * changing that state must be safe to repeat. That holds for the routes storeRoute lets through:
- * the license is checked once for the request, and the machine a worker registers on is written
- * with the registration. A part of Core that has not moved refuses its first use, the request
+ * the license is checked once for the request, the machine a worker registers on is written with
+ * the registration, and what reaches outside Core (an email, a renewal of OAuth tokens) is queued
+ * in the outbox with the change and done after it. A part of Core that has not moved refuses its first use, the request
  * answers 503 and nothing is written.
  */
 async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string): Promise<Response> {
@@ -90,11 +93,18 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     // One for the whole request, and one verdict: a second run does not ask Blasto Admin again.
     const licensing = new Licensing(env, storage, true)
     const heard = kind === "job" ? await liveText(store, path) : undefined
-    let changed = new Set<string>(), last: Fleet | undefined
+    let changed = new Set<string>(), last: Fleet | undefined, queue: string[] = []
+    const ticket = crypto.randomUUID()
     const response = await workOn(store, env, "route:" + kind, async (fleet, unit) => {
       refusal.error = undefined
       for (const [node, partials] of heard ?? []) fleet.hear(node, partials)
-      const projects = new Set<string>(), staged = new Map<string, unknown>()
+      const projects = new Set<string>(), staged = new Map<string, unknown>(), waiting: string[] = []
+      // Work for the outbox. Its row is written with what this run changes, and a run that is thrown away queues nothing.
+      const afterwards = (effect: Effect, key: string) => {
+        const { id, statement } = queued(store.dialect, effect, key)
+        unit.beside([statement])
+        waiting.push(id)
+      }
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
         ctx: only<DurableObjectState>({
@@ -111,14 +121,21 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         scheduleAlarm: async () => {},
         wakeSchedules: async () => {},
         broadcast: (project?: string) => { projects.add(project ?? "*") },
+        notify: notifier(env, () => {}, undefined, async (to, kind, message) =>
+          (afterwards({ topic: "email", payload: { to, kind, message } }, "email:" + ticket + ":" + waiting.length), true)),
+        // One renewal waits for a user at a time.
+        renewOAuth: (origin: string, user: string) => afterwards({ topic: "oauth", payload: { origin, user } }, "oauth:" + user),
       }, later, "host")
       const answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }))
       // The handler turned the refusal into an answer. What it changed before that is not kept.
       if (refusal.error) throw refusal.error
       changed = projects
+      queue = waiting
       last = fleet
       return answer
     })
+    // Start on the queued work now. What does not get done here is found by the clock.
+    if (queue.length) exec.waitUntil(drain(env, queue).catch(error => console.error("outbox", String(error))))
     // A heartbeat that is lost costs one update of the text, not the lease it renewed.
     if (kind === "heartbeat" && last) await keepLiveText(store, path, last).catch(error => console.error("live text", String(error)))
     // Readers that follow a project look for this mark. A mark that is lost costs them one update, not the change.

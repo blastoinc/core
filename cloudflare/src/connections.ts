@@ -2,7 +2,7 @@ import catalog from "../../blasto_node/catalog.json"
 import { allows, decide, holds, verdict } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import type { Env } from "./index"
-import { grantDue, refreshGrant, type Grant } from "./oauth"
+import { grantDue, GrantError, refreshGrant, type Grant } from "./oauth"
 
 type Data = Record<string, any>
 type Fields = Record<string, string>
@@ -275,7 +275,8 @@ export class Connections {
   }
 
   // Renew OAuth access tokens that expire within a minute when a refresh token exists.
-  async refresh(env: Env, origin: string, app?: Data) {
+  /** Renew the tokens that are due. `failed` hears the status of each refusal, 0 when the provider did not answer. */
+  async refresh(env: Env, origin: string, app?: Data, failed?: (status: number) => void) {
     let changed = false
     for (const a of this.accounts) {
       const g = a.oauth
@@ -290,6 +291,7 @@ export class Connections {
       } catch (e) {
         if (isBlastoRuntimeError(e)) throw e
         // Keep the stored token. The provider call reports any other failure.
+        failed?.(e instanceof GrantError ? e.status : 0)
       }
     }
     return changed

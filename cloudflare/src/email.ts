@@ -282,7 +282,11 @@ async function post(url: string, token: string, body: unknown) {
 
 export async function send(env: MailEnv, to: string, kind: keyof typeof subjects, message: string,
                            fleet?: { get(id: string): any, put(id: string, value: unknown): void }) {
-  const config = await resolve(env, fleet)
+  return deliver(env, await resolve(env, fleet), to, kind, message)
+}
+
+/** Send one message with a provider configuration that `resolve` answered. It reads no saved state. */
+export async function deliver(env: MailEnv, config: Record<string, any>, to: string, kind: keyof typeof subjects, message: string) {
   const payload = payloadFor(env, to, kind, message, config)
   if (!config.provider) {
     outbox.push({ ...payload, kind })
@@ -327,10 +331,11 @@ export async function send(env: MailEnv, to: string, kind: keyof typeof subjects
 
 export type Notify = (owner: MailState, kind: keyof typeof subjects, message: string, category?: string) => void
 export function notifier(env: MailEnv, defer: (promise: Promise<boolean>) => void,
-                         fleet?: { get(id: string): any, put(id: string, value: unknown): void }): Notify {
+                         fleet?: { get(id: string): any, put(id: string, value: unknown): void },
+                         sender = (to: string, kind: keyof typeof subjects, message: string) => send(env, to, kind, message, fleet)): Notify {
   return (owner, kind, message, category) => {
     if (owner.email && (!category || owner.preferences?.[category] !== false))
-      defer(send(env, owner.email, kind, message, fleet))
+      defer(sender(owner.email, kind, message))
   }
 }
 
