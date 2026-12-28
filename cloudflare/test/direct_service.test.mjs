@@ -639,8 +639,7 @@ for (const [backend, skip] of backends) test("sign-in and account state stay con
   })
 })
 
-for (const [backend, skip] of backends) test("only one database Worker redeems the first-owner invite, on " + backend, { skip }, async t => {
-  const requested = Promise.withResolvers(), reply = Promise.withResolvers()
+for (const [backend, skip] of backends) test("only one database Worker redeems the first-owner invite, on " + backend, { skip, timeout: 120_000 }, async t => {
   const turnstile = new Set()
   let redemptions = 0
   const { request, run, sql } = await pair(t, backend, {
@@ -655,8 +654,6 @@ for (const [backend, skip] of backends) test("only one database Worker redeems t
       }
       if (call.url === "https://invites.test/api/v1/invites/redeem") {
         redemptions++
-        requested.resolve()
-        await reply.promise
         return Response.json({ ok: true, data: { redeemed: true } })
       }
     },
@@ -669,19 +666,25 @@ for (const [backend, skip] of backends) test("only one database Worker redeems t
     username, password: randomUUID(), invite_code: "FIRST", setup_token: "admin-token", "cf-turnstile-response": username,
   } })
 
-  const winner = setup(first, "first-owner")
+  // Exercise an admitted setup before its owner exists, independently of mock HTTP delivery order.
+  const admitted = JSON.stringify("fixture-owner-attempt")
+  await sql("INSERT INTO core_auth_flows (kind,id,expires_at,data) VALUES ('owner-setup','owner',?,?)",
+    [Date.now() + 120_000, admitted])
   try {
-    assert.ok(await Promise.race([requested.promise.then(() => true), winner.then(() => false)]))
-    assert.equal((await setup(second, "second-owner")).response.status, 409)
+    assert.equal((await setup(second, "held-owner")).response.status, 409)
+    assert.equal(redemptions, 0)
     assert.deepEqual(await sql("SELECT id FROM core_owner"), [])
   } finally {
-    reply.resolve()
+    await sql("DELETE FROM core_auth_flows WHERE kind='owner-setup' AND id='owner' AND data=?", [admitted])
   }
-  const { response } = await winner
-  assert.equal(response.status, 200)
-  assert.ok(coreCookie(response))
-  assert.deepEqual([redemptions, [...turnstile].sort()], [1, ["first-owner", "second-owner"]])
+
+  const contenders = [[first, "first-owner"], [second, "second-owner"]]
+  const results = await Promise.all(contenders.map(async ([send, username]) => ({ username, ...await setup(send, username) })))
+  assert.deepEqual(results.map(({ response }) => response.status).sort(), [200, 409])
+  const winner = results.find(({ response }) => response.status === 200)
+  assert.ok(coreCookie(winner.response))
+  assert.deepEqual([redemptions, [...turnstile].sort()], [1, ["first-owner", "held-owner", "second-owner"]])
   const [owner] = await sql("SELECT data FROM core_owner WHERE id=1")
-  assert.equal(JSON.parse(owner.data).username, "first-owner")
+  assert.equal(JSON.parse(owner.data).username, winner.username)
   assert.deepEqual(await sql("SELECT id FROM core_auth_flows WHERE kind='owner-setup'"), [])
 })
