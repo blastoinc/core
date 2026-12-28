@@ -908,7 +908,7 @@ export class Fleet {
     return { target: "https://github.com/login/oauth/authorize?" + params, header: setCookie("gh_flow", state, 600) }
   }
 
-  async vcs(url: URL, method: string, body: Data, pid: string, lang: Language = "en", current = "owner") {
+  async vcs(url: URL, method: string, body: Data, pid: string, lang: Language = "en", current = "owner", effect?: vcs.VcsRequestEffect) {
     const fail = reject(lang)
     const project = this.read().s.projects[pid]
     valid(safe(pid) && project)
@@ -946,8 +946,8 @@ export class Fleet {
     const account = vault.vcs(pid, target.provider, d.account_id)
     if (!account) return fail(403)
     const token = account.env[target.provider.toUpperCase() + "_TOKEN"]
-    return json(vault.redact(await vcs.execute(target.provider, target.repo, token, method, path, d,
-      this.env.ORIGIN_API_URL)))
+    return json(vault.redact(await vcs.execute(target.provider, target.repo, token, method, path, d, this.env.ORIGIN_API_URL,
+      effect && ((request, send) => effect({ user: current, project: pid, account: account.id }, request, send)))))
   }
 
   async github(url: URL, request: Request, d: Data, admin: boolean, notify?: Notify, lang: Language = "en", current = "owner",

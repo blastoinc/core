@@ -8,6 +8,7 @@ import { notifier } from "../email"
 import type { Fleet } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
+import type { VcsRequestEffect } from "../vcs"
 import { githubRepoCacheKey, githubRepoOwnerInvalidation, readGitHubRepoCache } from "./github_cache"
 import { loadGitHubRepos, refreshGitHubRepos, repositoryCreated } from "./github_repos"
 import { drain, queued, renewFirst, type Effect } from "./outbox"
@@ -18,6 +19,7 @@ import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure
 import { NotLoaded } from "./unit"
 
 type Refusal = { error?: StorageUnavailable }
+type DeferredRequest = { effects: ReturnType<typeof requestEffects>; licensing?: Licensing }
 
 /** What the Durable Object keeps beside its tables and the handler still reads: the license record and the machine it was activated on. */
 function licenseKeys(store: Store, tenant: string, later: (what: string) => never) {
@@ -98,7 +100,7 @@ async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
  * answers 503 and nothing is written.
  */
 async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string,
-    effects?: ReturnType<typeof requestEffects>): Promise<Response> {
+    deferred?: DeferredRequest): Promise<Response> {
   const body = request.body ? await request.arrayBuffer() : undefined
   if (kind === "secrets") await renewSecrets(request, env, body)
   const store = await openStore(env)
@@ -110,7 +112,9 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     const keys = licenseKeys(store, env.LICENSE_TENANT_ID?.trim() || "owner", later), path = new URL(request.url).pathname
     const storage = only<DurableObjectStorage>({ get: (key: string) => keys.get(key), put: (key: string, value: unknown) => keys.put(key, value) }, later, "storage")
     // One for the whole request, and one verdict: a second run does not ask Blasto Admin again.
-    const licensing = new Licensing(env, storage, true)
+    const licensing = deferred?.licensing ?? new Licensing(env, storage, true)
+    if (deferred) deferred.licensing = licensing
+    const effects = deferred?.effects
     const heard = kind === "job" ? await liveText(store, path) : undefined
     let changed = new Set<string>(), last: Fleet | undefined, queue: string[] = []
     const github = { refresh: undefined as (() => Promise<unknown>) | undefined }
@@ -156,6 +160,8 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         },
       })
       const hub = connectorSettings || kind === "secrets" || kind === "github-repos" ? new Hub(fleet, env) : undefined
+      const vcsDispatch: VcsRequestEffect = async (scope, providerRequest, perform) =>
+        effects!.run("vcs-provider", await hash(JSON.stringify([scope, providerRequest])), perform)
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
         ctx: only<DurableObjectState>({
@@ -179,8 +185,10 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
           ...(connectorSettings ? { handle: hub.handle.bind(hub) } : {}),
         }, later, "hub") } : {}),
         ...(kind === "github-repos" ? { githubRepos: repos } : {}),
+        ...(kind === "vcs" ? { vcsDispatch } : {}),
         renewOAuth: (origin: string, user: string) => {
           if (kind === "github-repos") return effects!.run("github-renew", user, () => renewFirst(env, origin, () => user))
+          if (kind === "vcs") return effects!.run("vcs-renew", user, () => renewFirst(env, origin, () => user))
           if (kind !== "secrets" && !connectorSettings)
             afterwards({ topic: "oauth", payload: { origin, user } }, "oauth:" + user)
         },
@@ -227,9 +235,9 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   if (down) return storageFailure(down)
   if (kind === "later" || kind === "move") return storageFailure(new StorageUnavailable(request.method + " " + url.pathname + " is not answered from the database yet"))
   try {
-    if (kind === "github-repos") {
-      const effects = requestEffects()
-      return await effects.respond(() => respond(request.clone(), env, exec, kind, effects))
+    if (kind === "github-repos" || kind === "vcs") {
+      const deferred: DeferredRequest = { effects: requestEffects() }
+      return await deferred.effects.respond(() => respond(request.clone(), env, exec, kind, deferred))
     }
     return await respond(request, env, exec, kind)
   } catch (error) {

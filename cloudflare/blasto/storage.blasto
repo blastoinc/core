@@ -231,6 +231,7 @@ export function storeRoute(value: string): string {
     const group = parts[2] ?? "";
     const name = parts[3] ?? "";
     if (name === "") { return "later"; }
+    if (group === "vcs" && ["prs", "actions"].includes(name) && ["GET", "POST"].includes(method)) { return "vcs"; }
     if (group === "migration") { return parts.length === 4 ? "move" : "later"; }
     if (method === "GET") {
         return group === "jobs" && parts.length === 4 && !yes(m, "/waits") ? "job" : "later";

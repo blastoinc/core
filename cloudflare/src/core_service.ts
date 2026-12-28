@@ -41,6 +41,7 @@ import { ensureReview, type ReviewJob } from "./review"
 import { Conflict, StorageUnavailable, storageFailure } from "./db/store"
 import { RequestEffectChanged, isRequestEffectPause } from "./db/request_effects"
 import type { GitHubRepoHooks } from "./github_repos"
+import type { VcsRequestEffect } from "./vcs"
 
 export interface Job extends ReviewJob {
   task_id: string
@@ -122,6 +123,7 @@ export interface Host {
   /** The storage host can renew after its commit, or use the saved tokens for a settings request. */
   renewOAuth?: (origin: string, user: string) => Promise<void> | void
   githubRepos?: (user: string) => GitHubRepoHooks
+  vcsDispatch?: VcsRequestEffect
 }
 
 /** Core's request handling: sign-in, permissions and every route. It keeps nothing between requests. */
@@ -489,7 +491,8 @@ export class CoreService {
       const renewOAuth = (user: string) => this.host.renewOAuth ? this.host.renewOAuth(url.origin, user) : this.host.fleet.refreshOAuth(url.origin, user)
       if (path.startsWith("/api/vcs/")) {
         if (post) await renewOAuth(current)
-        return await this.host.fleet.vcs(url, request.method, body, pid, lang, current)
+        const dispatch = "vcsDispatch" in this.host ? this.host.vcsDispatch : undefined
+        return await this.host.fleet.vcs(url, request.method, body, pid, lang, current, dispatch)
       }
       if (path.startsWith("/api/github/") || path.startsWith("/auth/github/")) {
         const api = admin && path.startsWith("/api/github/")

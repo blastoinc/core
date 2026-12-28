@@ -263,6 +263,70 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
   })
 })
 
+for (const [backend, skip] of backends) test("VCS dispatches authorized provider operations once on " + backend, { skip }, async t => {
+  const upstream = []
+  let duringProvider, fail = false
+  const { object, database, late, run, sql } = await pair(t, backend, {
+    extraBindings: { BLASTO_CONNECTOR_KEY: "vcs-fixture-key" },
+    outbound: async request => {
+      const url = new URL(request.url)
+      if (!["api.github.com", "api.bitbucket.org"].includes(url.hostname)) return
+      upstream.push([request.method, url.pathname])
+      const change = duringProvider
+      duringProvider = undefined
+      if (change) await change()
+      if (fail) return Response.json({ error: "provider detail" }, { status: 503 })
+      if (url.hostname === "api.bitbucket.org") return Response.json({ status: "started" })
+      if (request.method === "GET") return Response.json([{ number: 71, title: "Saved pull request" }])
+      return Response.json({ number: 72, title: (await request.json()).title, echo: request.headers.get("Authorization") })
+    },
+  })
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const post = body => ({ method: "POST", body })
+  async function check(send, path, input, status = 200) {
+    const answer = await send(path, input)
+    assert.equal(answer.status, status, path)
+    return answer.body
+  }
+  const repo = "octo/source", project = "vcs-project"
+  await check(object, "/api/projects", post({ id: project, name: "Source control", repos: [repo] }))
+  const saved = await check(object, "/api/connections", post({ provider: "github", token: "vcs-github-test-value", projects: [project] }))
+  await check(object, "/api/connections", post({ provider: "bitbucket", token: "vcs-bitbucket-test-value", projects: [project] }))
+  await check(object, "/api/vcs/bindings", post({ project, product: "vibe", repo }))
+  const move = await run("--skip-backup")
+  assert.equal(move.code, 0, move.lines.join("\n"))
+
+  const pulls = `/api/vcs/prs?project=${project}&product=vibe`
+  assert.deepEqual(await check(database, pulls), [{ number: 71, title: "Saved pull request" }])
+  assert.deepEqual(upstream.splice(0), [["GET", "/repos/octo/source/pulls"]])
+
+  const proposal = { title: "Add a test", head: "change", base: "main" }
+  const created = await check(database, pulls, post(proposal))
+  assert.deepEqual([created.number, created.title], [72, proposal.title])
+  assert.doesNotMatch(JSON.stringify(created), /vcs-github-test-value/)
+  assert.deepEqual(upstream.splice(0), [["POST", "/repos/octo/source/pulls"]])
+  await check(database, pulls + "&repo=octo/forbidden", post(proposal), 400)
+  await check(database, pulls, { ...post(proposal), token: "wrong-token" }, 401)
+  await check(database, pulls + "&repo=octo/source", { ...post(proposal), headers: { "X-Blasto-User-Id": "other-vcs-user" } }, 403)
+  await check(database, pulls, post({ title: "Missing branches" }), 400)
+  assert.deepEqual(upstream, [])
+
+  // The selected account changes between dispatch and the replay of provider outcome.
+  duringProvider = () => check(late, "/api/connections/" + saved.id, { method: "PATCH", body: { token: "vcs-replacement-key" } })
+  await check(database, pulls, post(proposal), 409)
+  assert.deepEqual(upstream.splice(0), [["POST", "/repos/octo/source/pulls"]])
+
+  fail = true
+  const failed = await check(database, pulls, post(proposal), 400)
+  assert.doesNotMatch(JSON.stringify(failed), /provider detail/)
+  assert.deepEqual(upstream.splice(0), [["POST", "/repos/octo/source/pulls"]])
+  fail = false
+
+  const pipeline = "/api/vcs/actions/%7Brun%7D/steps/%7Bstep%7D/trigger"
+  assert.deepEqual(await check(database, pipeline, post({ project, repo, provider: "bitbucket" })), { status: "started" })
+  assert.deepEqual(upstream, [["POST", "/2.0/repositories/octo/source/pipelines/%7Brun%7D/steps/%7Bstep%7D/start"]])
+})
+
 for (const [backend, skip] of backends) test("connector settings use the selected database on " + backend, { skip }, async t => {
   const upstream = [], github = { access_token: "github-settings-token", refresh_token: "github-settings-refresh", expires_in: 30 }
   const { object, database, late, run, sql } = await pair(t, backend, {
