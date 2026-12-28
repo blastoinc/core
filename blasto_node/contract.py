@@ -101,6 +101,7 @@ class Capabilities(TypedDict):
     multi_provider_email: bool
     password_reset: bool
     email_verification: bool
+    job_wait: bool
     invite_only_signup: bool
     invite_codes: bool
 
@@ -140,4 +141,4 @@ def metadata() -> Metadata:
         remote_credential_fill=True, remote_webauthn_bridge=True,
         invite_only_signup=True, invite_codes=True,
         sso_broker=True, guided_setup=True, cloudflare_email=True, multi_provider_email=True,
-        password_reset=True, email_verification=True))
+        password_reset=True, email_verification=True, job_wait=True))
