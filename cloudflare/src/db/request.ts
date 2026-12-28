@@ -4,8 +4,9 @@ import { Fleet } from "../fleet"
 import { unitState } from "../fleet_state"
 import type { Env } from "../index"
 import { seal, unseal } from "../vault"
+import { decide } from "../blasto-policy"
 import { Conflict, openStore, retrying, type Store } from "./store"
-import { Unit, type Tools } from "./unit"
+import { NotLoaded, Unit, type Tools } from "./unit"
 
 /**
  * What a request's state needs from the service. File server secrets are encrypted the way Fleet
@@ -47,18 +48,35 @@ export function serviceTools(env: Env, store: Store): Tools {
 /**
  * Run the fleet logic for one request. Its state is the named sections, loaded from the database,
  * and what it changed is committed when the work returns. A failure of the work commits nothing.
- * A lost race loads the state again and runs the work again, as the storeRetry rule allows, so
- * the work must change nothing but the state it is given.
+ *
+ * The work runs again in two cases, so it must change nothing but the state it is given. When it
+ * reaches for a section it was not given, nothing is written, that section is loaded too and the
+ * work starts over, as the storeWiden rule allows. `sections` is then only what the caller knows
+ * the work needs, and may be empty. And a lost race loads the state again, as storeRetry allows.
  */
 export async function withFleet<T>(env: Env, sections: string[], work: (fleet: Fleet, unit: Unit) => T | Promise<T>): Promise<T> {
   const store = await openStore(env)
   try {
-    const tools = serviceTools(env, store)
+    const tools = serviceTools(env, store), names = new Set(sections)
     return await retrying(async () => {
-      const unit = await Unit.open(store, sections, tools)
-      const value = await work(Fleet.on(env, unitState(unit)), unit)
-      await unit.commit()
-      return value
+      for (let round = 1; ; round++) {
+        const unit = await Unit.open(store, names, tools)
+        let value: T | undefined, failed: { error: unknown } | undefined
+        try {
+          value = await work(Fleet.on(env, unitState(unit)), unit)
+        } catch (error) {
+          failed = { error }
+        }
+        // The work may have caught the refusal itself and carried on as if the state were empty.
+        const section = unit.missing
+        if (section === undefined) {
+          if (failed) throw failed.error
+          await unit.commit()
+          return value as T
+        }
+        if (decide("storeWiden", { known: names.has(section), round }) !== "again") throw failed?.error ?? new NotLoaded(section)
+        names.add(section)
+      }
     })
   } finally {
     await store.close()

@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom } from "./storage.blasto";
+import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -836,6 +836,14 @@ test(storeValues("d1") === "100");
 test(storeValues("mysql") === "100");
 test(storeValues("postgres") === "0");
 test(storeValues("") === "0");
+test(storeWiden("{\"\":\"o2\",\"/known\":\"f\",\"/round\":\"i1\"}") === "again");
+test(storeWiden("{\"\":\"o2\",\"/known\":\"f\",\"/round\":\"i31\"}") === "again");
+test(storeWiden("{\"\":\"o2\",\"/known\":\"f\",\"/round\":\"i32\"}") === "stop");
+test(storeWiden("{\"\":\"o2\",\"/known\":\"f\",\"/round\":\"i0\"}") === "stop");
+test(storeWiden("{\"\":\"o2\",\"/known\":\"t\",\"/round\":\"i1\"}") === "stop");
+test(storeWiden("{\"\":\"o1\",\"/round\":\"i1\"}") === "stop");
+test(storeWiden("{\"\":\"o1\",\"/known\":\"f\"}") === "stop");
+test(storeWiden("{\"\":\"o0\"}") === "stop");
 test(storeAdmit("{\"\":\"o3\",\"/dialect\":\"s2:d1\",\"/statements\":\"i1\",\"/params\":\"i0\"}") === "");
 test(storeAdmit("{\"\":\"o3\",\"/dialect\":\"s2:d1\",\"/statements\":\"i100\",\"/params\":\"i100\"}") === "");
 test(storeAdmit("{\"\":\"o3\",\"/dialect\":\"s2:d1\",\"/statements\":\"i101\",\"/params\":\"i1\"}") === "statements");
@@ -2326,6 +2334,7 @@ function main(op: string, value: string): void {
     if (op === "storeOnce") { console.log(storeOnce(value)); }
     if (op === "storeBatch") { console.log(storeBatch(value)); }
     if (op === "storeValues") { console.log(storeValues(value)); }
+    if (op === "storeWiden") { console.log(storeWiden(value)); }
     if (op === "cutoverFrom") { console.log(cutoverFrom(value)); }
     if (op === "turnstileMode") { console.log(turnstileMode(value)); }
     if (op === "turnstilePath") { console.log(turnstilePath(value)); }

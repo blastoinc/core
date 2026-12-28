@@ -227,8 +227,16 @@ export class Unit {
   private locks = new Map<string, number>()
   private changed = false
   private done = false
+  private missed?: string
 
   private constructor(private store: Store, private tools: Tools) {}
+
+  /** The first section the work reached for and was not given. The work may have caught the refusal and gone on. */
+  get missing() { return this.missed }
+  private miss(section: string) {
+    this.missed ??= section
+    return new NotLoaded(section)
+  }
 
   /** Load `sections` in one read. A section with nothing stored reads as empty, not as missing. */
   static async open(store: Store, sections: Iterable<string>, tools: Tools) {
@@ -330,7 +338,7 @@ export class Unit {
 
   /** The saved values whose key starts with `name` and a colon, in key order. `own` adds the key `name` itself. */
   list(name: string, own = false) {
-    if (![...this.prefixes].some(loaded => loaded === name || name.startsWith(loaded + ":"))) throw new NotLoaded("under:" + name)
+    if (![...this.prefixes].some(loaded => loaded === name || name.startsWith(loaded + ":"))) throw this.miss("under:" + name)
     return [...this.credentials].filter(([id, value]) => value !== null && value !== undefined && (id.startsWith(name + ":") || own && id === name))
       .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([id, value]) => ({ id, value: structuredClone(value) }))
   }
@@ -358,7 +366,7 @@ export class Unit {
   /** Wrap a parsed fleet document so that a field whose section was not loaded is refused, not read as empty. */
   guarded<T extends Record<string, any>>(doc: T): T {
     const check = (name: string | symbol) => {
-      if (typeof name === "string" && !this.stored.has(docSection(name)) && homeOf("doc " + name)) throw new NotLoaded(docSection(name))
+      if (typeof name === "string" && !this.stored.has(docSection(name)) && homeOf("doc " + name)) throw this.miss(docSection(name))
     }
     return new Proxy(doc, {
       get: (target, name, receiver) => (check(name), Reflect.get(target, name, receiver)),
@@ -370,12 +378,12 @@ export class Unit {
 
   /** A credentials value, or null when nothing is saved under the key. */
   get(id: string): any {
-    if (!this.holds(id)) throw new NotLoaded("cred:" + id)
+    if (!this.holds(id)) throw this.miss("cred:" + id)
     const value = this.credentials.get(id)
     return value === undefined || value === null ? null : structuredClone(value)
   }
   put(id: string, value: unknown) {
-    if (!this.holds(id)) throw new NotLoaded("cred:" + id)
+    if (!this.holds(id)) throw this.miss("cred:" + id)
     this.credentials.set(id, value === undefined ? null : structuredClone(value))
     this.changed = true
   }
@@ -399,7 +407,7 @@ export class Unit {
     for (const item of rows) {
       if (item.section === "base") continue
       const mine = wanted.get(item.section)
-      if (!mine) throw new NotLoaded(item.section)
+      if (!mine) throw this.miss(item.section)
       // A list row has no lasting key, so it is filed by its place.
       mine.set(LISTS[item.table] ? item.table + "\0\0" + mine.size : keyOf(item.table, item.row), item)
     }

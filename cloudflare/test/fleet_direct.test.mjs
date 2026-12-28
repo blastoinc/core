@@ -93,9 +93,29 @@ for (const [backend, skip] of backends) test("the fleet logic on request-scoped 
     const after = await node("n1")
     assert.deepEqual([after.retry_at, after.raced], [12, true])
     // Work that fails commits nothing.
-    const failed = await call("request", { sections: ["doc:nodes"], set: [[["nodes", "n1", "retry_at"], 13]], calls: [["projects"]] })
-    assert.deepEqual([failed.error, failed.section], ["not_loaded", "doc:projects"])
+    const failed = await call("request", { sections: ["doc:nodes"], set: [[["nodes", "n1", "retry_at"], 13]], fail: true })
+    assert.deepEqual([failed.status, failed.error], [400, "range"])
     assert.equal((await node("n1")).retry_at, 12)
+  })
+
+  await t.test("a request loads the state its work reaches for", async () => {
+    const request = input => ok("request", input)
+    // Nothing is named. The work asks for projects, then the owner, then a setting, and runs once more each time.
+    const read = await request({ sections: [], calls: [["projects"], ["get", "owner"], ["get", "preferred_language"]] })
+    assert.equal(read.tries, 4)
+    // An earlier test added the project "fresh".
+    const projects = { ...input.doc.projects, fresh: read.results[0].fresh }
+    assert.deepEqual(read.results, [projects, input.credentials.owner, input.credentials.preferred_language])
+    // What is named is loaded at once.
+    assert.equal((await request({ sections: ["doc:projects"], calls: [["projects"]] })).tries, 1)
+    // A change made before the work reached further is made once, not once for each run.
+    const grown = await request({ sections: [], set: [[["nodes", "n1", "retry_at"], 14]], calls: [["projects"]] })
+    assert.equal(grown.tries, 3)
+    assert.equal((await node("n1")).retry_at, 14)
+    // Work that catches the refusal and goes on is still run again with the state, and never commits a half answer.
+    const caught = await request({ sections: [], set: [[["nodes", "n1", "retry_at"], 15]], calls: [["projects"]], swallow: true })
+    assert.deepEqual(caught.results, [projects])
+    assert.equal((await node("n1")).retry_at, 15)
   })
 
   await t.test("a request encrypts file server secrets as the fleet logic does", async () => {

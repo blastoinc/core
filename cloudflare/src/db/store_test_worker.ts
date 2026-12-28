@@ -41,14 +41,15 @@ const revive = (value: any) => value && typeof value === "object" && Array.isArr
 const plain = async (value: any) => value instanceof Response ? { status: value.status, body: await value.json() }
   : value instanceof Map ? { $map: [...value] } : value ?? null
 
-// Call methods of the fleet logic by name. A call that throws is answered with its message.
-async function called(fleet: any, calls: [string, ...unknown[]][]) {
+// Call methods of the fleet logic by name. A call that throws is answered with its message. `swallow`
+// is work that catches the refusal of state it was not given, and goes on.
+async function called(fleet: any, calls: [string, ...unknown[]][], swallow = false) {
   const results = []
   for (const [method, ...args] of calls) {
     try {
       results.push(await plain(await fleet[method](...args.map(revive))))
     } catch (error) {
-      if (error instanceof NotLoaded) throw error
+      if (error instanceof NotLoaded && !swallow) throw error
       results.push({ threw: String((error as Error)?.message ?? error) })
     }
   }
@@ -58,7 +59,8 @@ async function called(fleet: any, calls: [string, ...unknown[]][]) {
 const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => Promise<unknown>> = {
   // A whole request as the service runs it: its own store, state, encryption and retries. `set` writes
   // paths of the fleet document. `between` is another request that commits during the first try.
-  async request(_, { sections, calls = [], set = [], between, env: extra = {} }, env) {
+  // `fail` is work that fails after it made its changes.
+  async request(_, { sections, calls = [], set = [], between, env: extra = {}, swallow, fail }, env) {
     const all = { ...env, ...extra } as Env
     let tries = 0
     const results = await withFleet(all, sections, async (fleet, unit) => {
@@ -70,7 +72,9 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
         at[path[path.length - 1]] = value
       }
       if (set.length) unit.doc = JSON.stringify(doc)
-      return called(fleet, calls)
+      const answers = await called(fleet, calls, swallow)
+      if (fail) throw new RangeError("the work failed")
+      return answers
     })
     return { results, tries }
   },

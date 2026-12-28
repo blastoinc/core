@@ -181,6 +181,17 @@ export function storeBatch(dialect: string): string {
     return dialect === "d1" || dialect === "mysql" ? mostStatements().toString() : "0";
 }
 
+/// Whether a request that reached for state it had not loaded may load it and run again. `/round`
+/// counts the runs so far, and `/known` says whether that state was already asked for. A request
+/// gets 32 runs, and a section that was loaded and is still refused ends it. Answers "again" or
+/// "stop". Missing facts stop.
+export function storeWiden(value: string): string {
+    const m = parsed(value);
+    if (!isFlag(m, "/known") || yes(m, "/known")) { return "stop"; }
+    const round = whole(m, "/round", 33);
+    return round >= 1 && round < 32 ? "again" : "stop";
+}
+
 /// What the Durable Object does with a call while Core's data moves to the database. `/kind` is
 /// "request", or "alarm" or "wait" for work the Durable Object starts itself. `/configured` is the
 /// length of the migration secret and `/match` whether the caller presented it. Answers "pass",
