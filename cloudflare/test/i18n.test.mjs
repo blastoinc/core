@@ -20,6 +20,9 @@ test("catalog and template parity", () => {
     assert.ok(en[key].trim() && es[key].trim(), key)
     assert.deepEqual(placeholders(en[key]), placeholders(es[key]), key)
   }
+  // A saved key without a label would show its raw name, such as SHOP_URL.
+  const services = JSON.parse(readFileSync("../blasto_node/catalog.json", "utf8"))
+  for (const key of services.flatMap(item => item.env_vars)) assert.ok(en["key_" + key] || /_(TOKEN|KEY)$/.test(key), key)
   assert.match(api.loginPage, /id="loginError"/)
   assert.match(api.loginPage, /role="alert"/)
   assert.match(api.loginPage, /aria-live="assertive"/)
