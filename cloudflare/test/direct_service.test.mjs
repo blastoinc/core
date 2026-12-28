@@ -127,7 +127,7 @@ for (const [backend, skip] of backends) test("direct migration load on " + backe
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox", "core_job_archive"])
     await fixture.sql("DELETE FROM " + table)
   const result = await exerciseDirectLoad(fixture)
-  t.diagnostic(JSON.stringify(result))
+  console.log(backend + " mixed load results " + JSON.stringify(result))
   assertDirectLoad(result)
 })
 
