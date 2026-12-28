@@ -928,7 +928,7 @@ class Hub:
         style = o.get("style")
         basic = style in ("basic", "basic_form")
         if not basic:
-            payload.update(client_id=key)
+            payload[o.get("client", "client_id")] = key  # TikTok calls it a client key.
             if secret:
                 payload.update(client_secret=secret)
         try:
@@ -1269,8 +1269,8 @@ class Hub:
                 params.update(return_url=callback, client_state=state)
             else:
                 url = o["authorize"]
+                params[o.get("client", "client_id")] = key
                 params.update(
-                    client_id=key,
                     response_type="code",
                     state=state,
                     redirect_uri=callback,

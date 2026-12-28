@@ -79,6 +79,23 @@ Use `account_id` in query parameters for reads and JSON for writes. Repeat reque
 | Files & Design | Grant file metadata access to Dropbox and Box. Verify Figma using the profile action. Calendly and Airtable, listed under their own categories, use the same action. Cloudinary and Mux take a key and its secret. |
 | Hosting & Cloud | Register the matching Cloudflare, Vercel, Azure, Google Cloud, DigitalOcean, Netlify or Supabase app and verify resource visibility. bunny.net takes the API key of the account, not the password of a storage zone. |
 
+These services also have a sign-in page:
+
+| Service | Before people can sign in |
+|---|---|
+| X | Turn on OAuth 2.0 user authentication for the app. |
+| Meta | Add Facebook Login. Meta gives no refresh token, so people sign in again when the access ends. |
+| LinkedIn | Add **Sign In with LinkedIn using OpenID Connect**. Most apps get no refresh token. |
+| TikTok | Add Login Kit for the web. TikTok calls the client ID a client key. Save it as `BLASTO_OAUTH_TIKTOK_CLIENT_ID`. |
+| Reddit | Create an app of the type web app. |
+| Spotify | Create an app that uses the Web API. |
+| YouTube | Turn on the YouTube Data API. Use the slug `youtube`, apart from `google`. Core asks only to read the channel. |
+| DocuSign | Move the app to production. Demo accounts do not work. |
+| Xero | Create a web app. |
+| Coinbase | Coinbase gives sign-in apps only to approved partners. |
+
+Core asks for the smallest useful access. Most of these sign-ins only read a profile. DocuSign has no read-only choice: its `signature` scope also lets an app send documents.
+
 ### Service details
 
 `GET /api/connectors/providers` lists the `fields` of each service that needs more than one value, with `secret`, `optional`, `alternative`, `multiline`, `options` and `placeholder` where they apply. Send secret fields inside `credentials` and the others inside `settings` when you create or edit the account. An empty value removes a saved one. Core returns `settings`, and the names of saved secrets as `credential_fields`, but never a secret value. Services without `fields` take one `token`, such as Square, Shippo, EasyPost, bunny.net, Clerk, OpenWeather, Mapbox and Google Maps.

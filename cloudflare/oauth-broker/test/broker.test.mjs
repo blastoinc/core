@@ -74,7 +74,9 @@ test("every catalog provider returns cancel to the signed Core callback", async 
       }),
     )
     assert.equal(started.status, 302, item.provider)
-    const state = new URL(started.headers.get("location")).searchParams.get("state")
+    const asked = new URL(started.headers.get("location")).searchParams, state = asked.get("state")
+    // TikTok calls the client ID a client key.
+    assert.deepEqual([asked.get("client_id"), asked.get("client_key")], item.provider === "tiktok" ? [null, "client"] : ["client", null])
     const cancelled = await run("callback/" + item.provider + "?error=access_denied&state=" + state)
     assert.equal(cancelled.status, 302, item.provider)
     const dest = new URL(cancelled.headers.get("location"))
