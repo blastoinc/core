@@ -57,17 +57,20 @@ async function pair(t, backend, { ttl = "5", admin, mail, extraBindings = {}, lo
       const binding = url.pathname.slice(1, end) === "database" ? env.DATABASE : env.OBJECT
       return binding.fetch(new Request("https://core.test" + url.pathname.slice(end) + url.search, request))
     } }` }
-  const mf = new Miniflare({ workers: [
-    ...(loadRouter ? [router] : []),
-    { ...shared("object"), bindings, durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } },
-    { ...shared("database"), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
-      durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
+  const alternates = loadRouter ? [] : [
     // Two more deployments like it, which get their first request late and so look at the database late.
     ...["late", "stale"].map(name => ({ ...shared(name), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
       durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } })),
     // A deployment that names a store Core does not know.
     { ...shared("unknown"), bindings: { ...bindings, BLASTO_SERVE_FROM: "d1" },
       durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
+  ]
+  const mf = new Miniflare({ workers: [
+    ...(loadRouter ? [router] : []),
+    { ...shared("object"), bindings, durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } },
+    { ...shared("database"), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
+      durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
+    ...alternates,
   ] })
   t.after(() => mf.dispose())
   let sql
@@ -103,8 +106,8 @@ async function pair(t, backend, { ttl = "5", admin, mail, extraBindings = {}, lo
         ...(loadRouter && response.status >= 500 && !parsed ? { detail: text.slice(0, 1024) } : {}) }
     }
   }
-  const object = await sender("object"), database = await sender("database"), unknown = await sender("unknown")
-  const late = await sender("late"), stale = await sender("stale")
+  const object = await sender("object"), database = await sender("database")
+  const [unknown, late, stale] = loadRouter ? [] : await Promise.all(["unknown", "late", "stale"].map(sender))
   const call = (method, step, body, send = object) =>
     send("/api/migration/" + step, { method, body: method === "POST" ? body ?? {} : undefined, headers: { "X-Blasto-Migration-Secret": secret } })
   const run = async (...args) => {

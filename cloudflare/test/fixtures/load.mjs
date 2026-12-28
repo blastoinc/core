@@ -56,16 +56,19 @@ export function assertDirectLoad(result) {
   assert.ok(result.job.p95Ms < 300, detail)
 }
 
-export async function exerciseConcurrentClaims({ object, database, run, sql }) {
+export async function exerciseConcurrentClaims({ object, database, run, sql }, progress = () => {}) {
   const project = "load-claims", cap = 12
+  progress("seeding the project and 200 jobs")
   const created = await object("/api/projects", { method: "POST", body: { id: project, name: "Load fixture",
     repos: ["example/fixture"], max_active_tasks: cap } })
   assert.equal(created.status, 200, "fixture project registration " + JSON.stringify(created.body))
   const jobs = Array.from({ length: 200 }, (_, index) => ({ id: "claim-fixture-" + index, prompt: "Complete the fixture work" }))
   for (let start = 0; start < jobs.length; start += 25)
     assert.equal((await object("/api/tasks/submit?project=" + project, { method: "POST", body: { tasks: jobs.slice(start, start + 25) } })).status, 200)
+  progress("copying and verifying the legacy store")
   const move = await run("--skip-backup")
   assert.equal(move.code, 0, move.lines.join("\n"))
+  progress("copy verified, registering workers")
   const workers = []
   for (let index = 0; index < 50; index++) {
     const id = "claim-node-" + index
@@ -76,7 +79,9 @@ export async function exerciseConcurrentClaims({ object, database, run, sql }) {
       body: { node_id: id, providers: ["codex"], max_concurrency: 1 } })
     assert.equal(registered.status, 200)
     workers.push({ id, token })
+    if (workers.length % 10 === 0) progress("registered " + workers.length + " of 50 workers")
   }
+  progress("starting concurrent claims")
   const call = ({ id, token }, action, body = {}) => database("/api/nodes/" + id + "/" + action, { method: "POST", token, body })
   const done = new Set()
   while (done.size < jobs.length) {
@@ -103,24 +108,29 @@ export async function exerciseConcurrentClaims({ object, database, run, sql }) {
       }
       assert.equal(result.status, 200, "complete a claimed fixture job")
     }))
+    if (Math.floor(done.size / 50) > Math.floor((done.size - leases.length) / 50))
+      progress("completed " + done.size + " of " + jobs.length + " jobs")
   }
   assert.deepEqual([...done].sort(), jobs.map(job => job.id).sort())
 }
 
 /** Prepare synthetic legacy data and exercise the deployed routes in a local two-store fixture. */
-export async function exerciseDirectLoad({ send, object, database, run, sql, origin }) {
+export async function exerciseDirectLoad({ send, object, database, run, sql, origin }, progress = () => {}) {
   const json = (body, headers = {}) => ({ method: "POST", headers: { Origin: origin, "Content-Type": "application/json", ...headers },
     body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) })
   const admin = { Authorization: "Bearer admin-token" }
   const legacy = await send("object"), direct = await send("database")
+  progress("setting up the legacy session and application")
   const account = { id: "load-app-user", username: "load-app-user", email: "load-app@example.test", password: randomUUID(), vibe_role: "developer" }
   const setup = await legacy("/auth/setup", json({ username: "owner", password: randomUUID(), invite_code: "LOAD", setup_token: "admin-token" }))
+  await setup.arrayBuffer()
   assert.equal(setup.status, 200, "fixture owner setup")
   assert.equal((await object("/api/users", { method: "POST", body: account })).status, 200)
   const clientId = "load-vibe", redirect = "https://vibe.test/auth/callback"
   const client = await object("/api/admin/sso/clients", { method: "POST", body: { client_id: clientId, app: "vibe", redirect_uris: [redirect] } })
   assert.equal(client.status, 200, "fixture client registration")
   const loggedIn = await legacy("/auth/login", json({ username: account.username, password: account.password }))
+  await loggedIn.arrayBuffer()
   assert.equal(loggedIn.status, 200)
   const cookie = loggedIn.headers.getSetCookie().find(value => value.startsWith("blasto_core="))?.split(";")[0]
   assert.ok(cookie, "fixture session cookie")
@@ -128,21 +138,27 @@ export async function exerciseDirectLoad({ send, object, database, run, sql, ori
     prompt: "Record the synthetic load test run. ".repeat(2350) + index }))
   assert.ok(Buffer.byteLength(JSON.stringify(jobs)) >= 5.44 * 1024 * 1024)
   // Legacy writes replace the whole fleet document. Use bounded batches to construct the same fixture.
+  progress("seeding " + jobs.length + " large legacy jobs")
   for (let start = 0; start < jobs.length; start += 8)
     assert.equal((await object("/api/tasks/submit", { method: "POST", body: { tasks: jobs.slice(start, start + 8) } })).status, 200)
+  progress("copying and verifying the legacy store")
   const moved = await run("--skip-backup")
   assert.equal(moved.code, 0, moved.lines.join("\n"))
 
+  progress("copy verified, seeding archive rows")
   const archivedAt = Date.now() - 12 * 86_400_000
   for (let start = 0; start < 10_000; start += 16) {
     const ids = Array.from({ length: Math.min(16, 10_000 - start) }, (_, offset) => "load-archived-" + (start + offset))
     await sql("INSERT INTO core_job_archive (project_id,task_id,tenant_id,owner_user_id,status,created_at,updated_at,finished_at,data,archived_at) VALUES " +
       ids.map(() => "('default',?,'owner','owner','completed',?,?,?,?,?)").join(","),
     ids.flatMap(id => [id, archivedAt, archivedAt, archivedAt, JSON.stringify({ task_id: id, status: "completed", owner_user_id: "owner" }), archivedAt]))
+    const seeded = start + ids.length
+    if (seeded % 2000 === 0) progress("seeded " + seeded + " of 10000 archive rows")
   }
   const [archived] = await sql("SELECT COUNT(*) AS n FROM core_job_archive")
   assert.equal(Number(archived.n), 10_000)
 
+  progress("registering workers")
   const workers = []
   for (let index = 0; index < 100; index++) {
     const node = "load-node-" + index
@@ -151,10 +167,12 @@ export async function exerciseDirectLoad({ send, object, database, run, sql, ori
     const token = minted.body.token
     assert.equal((await database("/api/nodes/register", { method: "POST", token, body: { node_id: node, providers: ["codex"] } })).status, 200)
     workers.push({ path: "/api/nodes/" + node + "/heartbeat", headers: { Authorization: "Bearer " + token } })
+    if (workers.length % 25 === 0) progress("registered " + workers.length + " of 100 workers")
   }
   const telemetryUser = client => ({ ...admin, "X-Blasto-User-Id": "load-telemetry-" + client })
   const event = (client, round) => ({ message: "Synthetic fault " + client + "/" + round, exception_class: "LoadError", status_code: 503 })
   const telemetry = (client, events) => direct("/api/intake/telemetry", json({ events }, telemetryUser(client)))
+  progress("checking initial telemetry batches")
   for (let batch = 0; batch < 8; batch++) {
     const response = await telemetry("isolation-" + (batch % 2), Array.from({ length: 25 }, (_, index) => event(batch, index)))
     assert.equal(response.status, 200, "separate users can each send telemetry batches")
@@ -162,10 +180,12 @@ export async function exerciseDirectLoad({ send, object, database, run, sql, ori
   }
 
   // The copied session survives setup, but a code lasts one minute and the access token lasts five.
+  progress("checking token exchange and introspection with the migrated session")
   const verifier = randomBytes(32).toString("base64url")
   const query = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: redirect, scope: "openid", state: "load",
     code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256" })
   const authorized = await direct("/authorize?" + query, { redirect: "manual", headers: { Cookie: cookie } })
+  await authorized.arrayBuffer()
   assert.equal(authorized.status, 302)
   const code = new URL(authorized.headers.get("Location")).searchParams.get("code")
   assert.ok(code)
@@ -192,6 +212,7 @@ export async function exerciseDirectLoad({ send, object, database, run, sql, ori
   assert.equal(check.status, 200)
   assert.equal((await check.json()).active, true)
 
+  progress("starting the five-minute workload with 100 clients")
   const decoder = new TextDecoder()
   return runLoad([
     { name: "introspection", allowed: [200], request: introspect,
