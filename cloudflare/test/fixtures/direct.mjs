@@ -61,12 +61,13 @@ async function migrateMySQL() {
 /**
  * Start the test Worker on one database. `call(op, input)` answers `{ status, result, error, fault, retryAfter }`.
  * `ok(op, input)` asserts success and returns the result. `hyperdrive: null` and `d1: false` leave a binding out.
+ * `outbound` answers the requests the Worker sends out.
  */
-export async function start(t, backend, { bindings = {}, hyperdrive = url, d1 = true } = {}) {
+export async function start(t, backend, { bindings = {}, hyperdrive = url, d1 = true, outbound } = {}) {
   if (backend === "mysql") await migrateMySQL()
   const selected = { BLASTO_DATABASE: backend === "mysql" ? "hyperdrive_mysql" : "d1", ...bindings }
   if (selected.BLASTO_DATABASE === undefined) delete selected.BLASTO_DATABASE
-  const mf = new Miniflare({ script: script(), compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"], bindings: selected,
+  const mf = new Miniflare({ script: script(), compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"], bindings: selected, outboundService: outbound,
     ...(d1 ? { d1Databases: ["DB"] } : {}), ...(hyperdrive ? { hyperdrives: { HYPERDRIVE: hyperdrive } } : {}) })
   t.after(() => mf.dispose())
   if (backend === "d1" && d1) {

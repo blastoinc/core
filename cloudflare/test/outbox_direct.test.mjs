@@ -1,0 +1,170 @@
+// The outbox: work that follows a change and reaches outside Core. It reads the saved state, so on
+// MySQL it runs on its own, with the tables empty.
+import assert from "node:assert/strict"
+import test from "node:test"
+import { Response } from "miniflare"
+import { backends, start } from "./fixtures/direct.mjs"
+import { TABLES } from "./fixtures/legacy_source.mjs"
+
+const address = "dana@example.test"
+const email = message => ({ topic: "email", payload: { to: address, kind: "notification", message } })
+
+for (const [backend, skip] of backends) test("work that follows a change, on " + backend, { skip }, async t => {
+  // The mail provider is Cloudflare's API, answered here.
+  const sent = [], mail = { fail: false }
+  const renewals = [], provider = {}
+  const outbound = async request => {
+    if (request.url === "https://api.linear.app/oauth/token") {
+      renewals.push(Object.fromEntries(new URLSearchParams(await request.text())))
+      await provider.meanwhile?.()
+      if (provider.status) return Response.json({ error: "refused" }, { status: provider.status })
+      return Response.json({ access_token: "access-" + renewals.length, refresh_token: "refresh-" + renewals.length, expires_in: 3600 })
+    }
+    if (request.url !== "https://api.cloudflare.com/client/v4/accounts/acct/email/sending/send") return Response.error()
+    await mail.meanwhile?.()
+    if (mail.fail) return Response.json({ success: false }, { status: 500 })
+    sent.push(await request.json())
+    return Response.json({ success: true })
+  }
+  const { ok } = await start(t, backend, { outbound, bindings: { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
+    CLOUDFLARE_EMAIL_API_TOKEN: "mail-token", EMAIL_FROM: "core@example.test",
+    BLASTO_OAUTH_LINEAR_CLIENT_ID: "linear-client", BLASTO_OAUTH_LINEAR_CLIENT_SECRET: "linear-secret" } })
+  for (const table of [...TABLES, "core_locks", "core_outbox"]) await ok("run", ["DELETE FROM " + table])
+  const rows = () => ok("query", ["SELECT id, topic, dedupe_key, status, attempts, lease_until FROM core_outbox ORDER BY due_at, id", []])
+  const queue = (effect, key) => ok("outboxQueue", { effect, key })
+  const drain = ids => ok("outboxDrain", { ids })
+  const free = () => ok("run", ["UPDATE core_outbox SET lease_until=1 WHERE lease_until IS NOT NULL"])
+
+  await t.test("an email is sent, and its row is gone", async () => {
+    const id = await queue(email("Review the task"), "k-1")
+    assert.deepEqual((await rows()).map(row => [row.id, row.topic, row.status, Number(row.attempts)]), [[id, "email", "pending", 0]])
+    assert.equal(sent.length, 0)
+    assert.equal(await drain([id]), 1)
+    assert.deepEqual(sent.map(message => [message.to, message.from.address]), [[[address], "core@example.test"]])
+    assert.match(sent[0].text, /Review the task/)
+    assert.deepEqual(await rows(), [])
+    // Nothing waits, so nothing is done.
+    assert.equal(await drain(), 0)
+  })
+
+  await t.test("the same work is queued once while it waits", async () => {
+    const first = await queue(email("Once"), "k-2"), second = await queue(email("Once"), "k-2")
+    assert.deepEqual((await rows()).map(row => row.id), [first])
+    assert.equal(await drain([second]), 0)
+    // Without names, the pass takes what is due.
+    assert.equal(await drain(), 1)
+    assert.equal(sent.length, 2)
+  })
+
+  await t.test("work that fails stays, and is taken again after its lease", async () => {
+    mail.fail = true
+    const id = await queue(email("Later"), "k-3"), before = Date.now()
+    assert.equal(await drain([id]), 0)
+    const [held] = await rows()
+    assert.deepEqual([held.status, Number(held.attempts)], ["pending", 1])
+    assert.ok(Number(held.lease_until) >= before + 59_000 && Number(held.lease_until) <= Date.now() + 60_000, String(held.lease_until))
+    // While the lease runs nobody else takes it, whether Blasto's mail provider works again or not.
+    mail.fail = false
+    assert.equal(await drain(), 0)
+    assert.equal(Number((await rows())[0].attempts), 1)
+    await free()
+    assert.equal(await drain(), 1)
+    assert.deepEqual([sent.length, await rows()], [3, []])
+  })
+
+  await t.test("of two that take the same work, one does it", async () => {
+    const id = await queue(email("Only once"), "k-4")
+    const done = await Promise.all([drain([id]), drain([id]), drain()])
+    assert.equal(done.reduce((sum, count) => sum + count, 0), 1)
+    assert.deepEqual([sent.length, await rows()], [4, []])
+  })
+
+  await t.test("after five tries it is given up, and can be queued again", async () => {
+    mail.fail = true
+    const id = await queue(email("Never"), "k-5")
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      assert.equal(await drain(), 0)
+      assert.deepEqual((await rows()).map(row => [row.status, Number(row.attempts)]), [["pending", attempt]])
+      await free()
+    }
+    assert.equal(await drain(), 0)
+    assert.deepEqual((await rows()).map(row => [row.status, Number(row.attempts), row.dedupe_key]), [["dead", 5, "dead:" + id]])
+    // It is not tried again, and the provider was asked five times.
+    mail.fail = false
+    assert.equal(await drain([id]), 0)
+    assert.equal(sent.length, 4)
+    const again = await queue(email("Never"), "k-5")
+    assert.equal(await drain([again]), 1)
+    assert.deepEqual([sent.length, (await rows()).map(row => row.status)], [5, ["dead"]])
+    await ok("run", ["DELETE FROM core_outbox"])
+  })
+
+  await t.test("work of a kind Core does not know is left alone", async () => {
+    await ok("run", ["INSERT INTO core_outbox (id, topic, dedupe_key, status, due_at, attempts, payload) VALUES ('x-1', 'telemetry', 'x-1', 'pending', 1, 0, '{}')"])
+    assert.equal(await drain(), 0)
+    assert.deepEqual((await rows()).map(row => [row.id, Number(row.attempts), row.lease_until]), [["x-1", 0, null]])
+    await ok("run", ["DELETE FROM core_outbox"])
+  })
+
+  const renew = () => queue({ topic: "oauth", payload: { origin: "https://core.test", user: "owner" } }, "oauth:owner")
+  const saved = async () => (await ok("oauthSaved", {})).map(account => [account.env.LINEAR_API_KEY, account.oauth.refresh_token])
+  const stale = (access, refresh) => ok("oauthSave", { provider: "linear", grant: { access_token: access, refresh_token: refresh, expires_at: 1 } })
+
+  await t.test("a renewal with no account to renew is done", async () => {
+    assert.equal(await drain([await renew()]), 1)
+    assert.deepEqual([await rows(), renewals], [[], []])
+  })
+
+  await t.test("a token that is due is renewed at its provider and saved", async () => {
+    await stale("access-0", "refresh-0")
+    assert.deepEqual(await saved(), [["access-0", "refresh-0"]])
+    assert.equal(await drain([await renew()]), 1)
+    assert.deepEqual(renewals.map(sent => [sent.grant_type, sent.refresh_token, sent.client_id]), [["refresh_token", "refresh-0", "linear-client"]])
+    assert.deepEqual(await saved(), [["access-1", "refresh-1"]])
+    // It is not due any more, so the provider is not asked again.
+    assert.equal(await drain([await renew()]), 1)
+    assert.deepEqual([renewals.length, await rows()], [1, []])
+  })
+
+  await t.test("a renewal is tried again when the provider is down, and not when it refuses", async () => {
+    const before = renewals.length
+    await stale("access-old", "refresh-old")
+    provider.status = 503
+    assert.equal(await drain([await renew()]), 0)
+    assert.deepEqual((await rows()).map(row => [row.status, Number(row.attempts)]), [["pending", 1]])
+    provider.status = undefined
+    await free()
+    assert.equal(await drain(), 1)
+    assert.deepEqual([renewals.length - before, await rows()], [2, []])
+    assert.deepEqual(await saved(), [["access-" + renewals.length, "refresh-" + renewals.length]])
+    // The user has to sign in again, so asking once more would not help.
+    await stale("access-gone", "refresh-gone")
+    provider.status = 400
+    assert.equal(await drain([await renew()]), 1)
+    provider.status = undefined
+    assert.deepEqual([await rows(), await saved()], [[], [["access-gone", "refresh-gone"]]])
+  })
+
+  await t.test("a row taken late in a pass gets its whole lease", async () => {
+    await queue(email("Slow"), "k-slow")
+    await queue(email("After"), "k-after")
+    const leases = []
+    mail.meanwhile = async () => {
+      leases.push(...(await rows()).filter(row => row.lease_until != null).map(row => Number(row.lease_until) - Date.now()))
+      await new Promise(resolve => setTimeout(resolve, 1500))
+    }
+    assert.equal(await drain(), 2)
+    mail.meanwhile = undefined
+    assert.equal(leases.length, 2)
+    assert.ok(leases.every(left => left > 59_000), String(leases))
+  })
+
+  await t.test("an account that changed while its provider was asked keeps the change", async () => {
+    await stale("access-1", "refresh-1")
+    // The account is connected anew while the provider answers the renewal.
+    provider.meanwhile = () => stale("theirs", "refresh-theirs")
+    assert.equal(await drain([await renew()]), 1)
+    provider.meanwhile = undefined
+    assert.deepEqual(await saved(), [["theirs", "refresh-theirs"]])
+  })
+})

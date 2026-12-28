@@ -30,6 +30,26 @@ for (const [backend, skip] of backends) test("API calls on the direct store, " +
       assert.equal((await rows("SELECT COUNT(*) AS n FROM " + table))[0].n, 0, table)
   })
 
+  await t.test("two users' workers that claim at once keep to the project's limit", async () => {
+    await api("/api/projects", { id: "one", name: "One", repos: ["blastoinc/one"], max_active_tasks: 1 })
+    const claims = []
+    for (const user of ["ada", "bo"]) {
+      const make = async (url, body, token) => {
+        const answer = await ok("route", { url, method: "POST", body, token, current: user })
+        assert.equal(answer.status, 200, url + " " + JSON.stringify(answer.body))
+        return answer.body
+      }
+      const { token } = await make("/api/nodes/tokens", {})
+      await make("/api/nodes/register", { node_id: "n-" + user, providers: ["codex"] }, token)
+      await make("/api/tasks/submit?project=one", { id: "of-" + user, project: "one", prompt: "work" })
+      claims.push({ url: "/api/nodes/n-" + user + "/claim", method: "POST", body: {}, token, current: user })
+    }
+    const answer = await ok("route", { ...claims[0], between: claims[1] })
+    assert.deepEqual((await rows("SELECT task_id FROM core_jobs WHERE project_id='one' AND status='running'")).map(row => row.task_id), ["of-bo"])
+    assert.deepEqual([answer.status, answer.body.task], [200, null])
+    for (const table of [...TABLES, "core_locks"]) await ok("run", ["DELETE FROM " + table])
+  })
+
   await t.test("a job goes from submitted to completed", async () => {
     const { token } = await api("/api/nodes/tokens", {})
     assert.deepEqual(await api("/api/nodes/register", { node_id: "n1", providers: ["codex"] }, token), { ok: true, config_version: 1 })

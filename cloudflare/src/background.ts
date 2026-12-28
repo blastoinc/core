@@ -1,10 +1,11 @@
 // What Core does by the clock once the database holds its data. Until then the Durable Object's alarm does it.
 import type { Env } from "./index"
+import { drain } from "./db/outbox"
 import { withFleet } from "./db/request"
 import { serves } from "./db/serve"
 import { openStore, StorageUnavailable } from "./db/store"
 
-/** Every minute: give back the jobs of workers that stopped reporting, and drop memory import previews that expired and live text nobody writes any more. */
+/** Every minute: give back the jobs of workers that stopped reporting, drop memory import previews that expired and live text nobody writes any more, and do the outbox work that waits. */
 export async function scheduled(_: ScheduledController, env: Env) {
   // A database that may not be served yet is left alone, as for a request. The requests say so with 503.
   const mode = await serves(env).catch(error => {
@@ -23,4 +24,6 @@ export async function scheduled(_: ScheduledController, env: Env) {
   } finally {
     await store.close()
   }
+  // Last, since it waits on other services: the email and token renewals that are due.
+  await drain(env)
 }
