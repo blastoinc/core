@@ -214,61 +214,82 @@ function mime(payload: Payload) {
     "\r\n--blasto\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n" + payload.html + "\r\n--blasto--"
 }
 
-function b64url(value: string) {
-  return btoa(unescape(encodeURIComponent(value))).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")
+function base64(value: string) {
+  return btoa(unescape(encodeURIComponent(value)))
 }
 
-async function smtpDeliver(config: Record<string, any>, payload: Payload) {
+function b64url(value: string) {
+  return base64(value).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")
+}
+
+type Wire = { readable: ReadableStream<Uint8Array>, writable: WritableStream<Uint8Array>, startTls(): Wire, close(): Promise<void> }
+type Connect = (address: { hostname: string, port: number }, options: { secureTransport: "starttls", allowHalfOpen: boolean }) => Wire
+
+export async function smtpDeliver(config: Record<string, any>, payload: Payload, connect?: Connect) {
   const spec = config.provider === "apple" ? catalogEntry("apple")?.endpoints?.smtp || "smtp.mail.me.com:587" :
     config.provider === "gmail" ? catalogEntry("google")?.endpoints?.smtp || "smtp.gmail.com:587" :
     config.provider === "microsoft" ? catalogEntry("microsoft")?.endpoints?.smtp || "smtp.office365.com:587" :
     String(config.smtp_host) + ":" + String(config.smtp_port || 587)
   const [hostname, portText] = spec.split(":")
   const port = Number(portText || 587)
-  const { connect } = await (new Function("return import('cloudflare:sockets')")() as Promise<{
-    connect: (address: { hostname: string, port: number }, options: { secureTransport: string, allowHalfOpen: boolean }) => any
-  }>)
+  // Only a Worker has these sockets.
+  connect ??= (await import("cloudflare:sockets").catch(() => { throw Error("smtp") })).connect as unknown as Connect
   let socket = connect({ hostname, port }, { secureTransport: "starttls", allowHalfOpen: false })
   let reader = socket.readable.getReader()
   let writer = socket.writable.getWriter()
-  const decoder = new TextDecoder()
+  let decoder = new TextDecoder()
   const encoder = new TextEncoder()
   let buffer = ""
-  const read = async () => {
-    while (!/\r?\n/.test(buffer) || /^\d{3}-/m.test(buffer.split(/\r?\n/).filter(Boolean).at(-1) || "")) {
+  const line = async () => {
+    let end: number
+    while ((end = buffer.indexOf("\n")) < 0) {
       const { value, done } = await reader.read()
-      if (done) break
+      if (done || buffer.length > 100_000) throw Error("smtp")
       buffer += decoder.decode(value, { stream: true })
     }
-    const lines = buffer.split(/\r?\n/)
-    buffer = lines.pop() ?? ""
-    return lines.join("\n")
+    const out = buffer.slice(0, end).replace(/\r$/, "")
+    buffer = buffer.slice(end + 1)
+    return out
   }
-  const cmd = async (line: string) => {
-    await writer.write(encoder.encode(line + "\r\n"))
-    return read()
+  const lines: Record<string, () => string> = {
+    hello: () => "EHLO blasto.core",
+    encrypt: () => "STARTTLS",
+    "hello again": () => "EHLO blasto.core",
+    "sign in": () => "AUTH LOGIN",
+    user: () => base64(config.username || config.from || payload.from.email),
+    password: () => base64(config.password || config.app_password),
+    from: () => "MAIL FROM:<" + payload.from.email + ">",
+    to: () => "RCPT TO:<" + payload.to + ">",
+    data: () => "DATA",
+    // A line with only a dot ends the message, so a line of the text that starts with one gets a second.
+    message: () => mime(payload).replace(/\r?\n/g, "\r\n").replace(/^\./gm, "..") + "\r\n.",
+    goodbye: () => "QUIT",
   }
-  const expect = (reply: string, code: string) => {
-    if (!reply.startsWith(code)) throw Error("smtp")
+  const say = (step: string) => writer.write(encoder.encode(lines[step]() + "\r\n"))
+  try {
+    // The policy checks each reply and names the next step. "goodbye" comes only after the server accepted the message.
+    for (let step = "greeting"; step !== "goodbye";) {
+      let next = "more"
+      while (next === "more") {
+        const answer = (await line()).slice(0, 4)
+        next = decide("mailStep", { step, line: answer, early: buffer !== "" })
+      }
+      if (!next) throw Error("smtp")
+      if (step === "encrypt") {
+        reader.releaseLock()
+        writer.releaseLock()
+        socket = socket.startTls()
+        reader = socket.readable.getReader()
+        writer = socket.writable.getWriter()
+        decoder = new TextDecoder()
+      }
+      await (next === "goodbye" ? say(next).catch(() => {}) : say(next))
+      step = next
+    }
+    return true
+  } finally {
+    socket.close().catch(() => {})
   }
-  expect(await read(), "220")
-  expect(await cmd("EHLO blasto.core"), "250")
-  expect(await cmd("STARTTLS"), "220")
-  socket = socket.startTls()
-  reader = socket.readable.getReader()
-  writer = socket.writable.getWriter()
-  buffer = ""
-  expect(await cmd("EHLO blasto.core"), "250")
-  expect(await cmd("AUTH LOGIN"), "334")
-  expect(await cmd(btoa(config.username || config.from || payload.from.email)), "334")
-  expect(await cmd(btoa(config.password || config.app_password)), "235")
-  expect(await cmd("MAIL FROM:<" + payload.from.email + ">"), "250")
-  expect(await cmd("RCPT TO:<" + payload.to + ">"), "250")
-  expect(await cmd("DATA"), "354")
-  expect(await cmd(mime(payload) + "\r\n."), "250")
-  await cmd("QUIT")
-  await writer.close()
-  return true
 }
 
 async function post(url: string, token: string, body: unknown) {
@@ -322,6 +343,7 @@ export async function deliver(env: MailEnv, config: Record<string, any>, to: str
     }
     return await transport.smtp(config, payload)
   } catch (error) {
+    if (isBlastoRuntimeError(error)) throw error
     // Log the failure, but never the recipient, the message, or any code.
     const detail = error instanceof Error ? error.name + ": " + error.message : String(error)
     console.error("Core email delivery failed", { provider: config.provider, kind, detail: detail.replace(/[^\s@]+@[^\s@]+/g, "[address]").slice(0, 300) })

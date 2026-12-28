@@ -6,5 +6,12 @@
   "jira": {"JIRA_BASE_URL":"site","JIRA_EMAIL":"email","JIRA_API_TOKEN":"token"},
   "datadog": {"DD_API_KEY":"api_key","DD_APP_KEY":"application_key","DD_SITE":"site"},
   "twilio": {"TWILIO_ACCOUNT_SID":"account_sid","TWILIO_AUTH_TOKEN":"auth_token"},
+  "postgres": {"POSTGRES_URL":"connection_url"},
+  "mysql": {"MYSQL_URL":"connection_url"},
+  "mongodb": {"MONGODB_URI":"connection_url"},
+  "redis": {"REDIS_URL":"connection_url"},
+  "kafka": {"KAFKA_BROKERS":"connection_url","KAFKA_USER":"username","KAFKA_PASSWORD":"password"},
+  "rabbitmq": {"RABBITMQ_URL":"connection_url"},
+  "memcached": {"MEMCACHED_URL":"connection_url"},
   "apple": {"APP_PASSWORD":"app_password"}
 }
