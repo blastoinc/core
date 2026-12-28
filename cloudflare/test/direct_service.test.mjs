@@ -46,7 +46,7 @@ const fixtureEntry = (mysql, legacyReopen) => `
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-async function pair(t, backend, { ttl = "1", admin, mail, holdMail, legacyReopen = false } = {}) {
+async function pair(t, backend, { ttl = "5", admin, mail, holdMail, legacyReopen = false } = {}) {
   const mysql = backend === "mysql"
   const shared = name => ({
     name, modules: [...(mysql || legacyReopen ? [{ type: "ESModule", path: "entry.js", contents: fixtureEntry(mysql, legacyReopen) }] : []),
@@ -65,7 +65,7 @@ async function pair(t, backend, { ttl = "1", admin, mail, holdMail, legacyReopen
       return checkin(request) ?? Response.error()
     },
   })
-  // A lease of one second: a worker that stops reporting loses its job soon enough to test.
+  // A lease of five seconds: long enough for a slow machine to freeze Core first, and short enough to wait for.
   const bindings = { ...licenseEnv, CORE_API_TOKEN: "admin-token", BLASTO_DATABASE: mysql ? "hyperdrive_mysql" : "d1",
     CORE_MIGRATION_SECRET: secret, LEASE_TTL: ttl, ...(mail ? { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
       CLOUDFLARE_EMAIL_API_TOKEN: "mail-token", EMAIL_FROM: "core@example.test" } : {}) }
@@ -117,7 +117,13 @@ async function pair(t, backend, { ttl = "1", admin, mail, holdMail, legacyReopen
     const id = namespace.idFromName("default")
     assert.equal(await namespace.get(id).fixtureLegacyThaw(), id.toString())
     // Reopen the persisted SQLite file so the request cannot reuse the restore instance's memory.
-    await mf.setOptions(runtimeOptions)
+    // Retain unique binding names across both runtimes so Miniflare can close every Hyperdrive proxy.
+    const reopenedOptions = mysql ? {
+      workers: runtimeOptions.workers.map(worker => ({
+        ...worker, hyperdrives: { ["HYPERDRIVE_" + worker.name + "_reopened"]: url },
+      })),
+    } : runtimeOptions
+    await mf.setOptions(reopenedOptions)
     return { object: await sender("object"), database: await sender("database") }
   }
   return { object, database, unknown, late, stale, call, run, sql, tick, mark, reopenLegacy }
@@ -166,7 +172,7 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
   assert.equal(made.status, 200, JSON.stringify(made.body))
   const old = made.body.token
   assert.equal((await object("/api/nodes/register", { method: "POST", token: old, body: { node_id: "d-old", providers: ["codex"] } })).status, 200)
-  let taken, waiting
+  let taken, waiting, leaseEnds
 
   await t.test("a database that was not checked is not served", async () => {
     for (const [path, request] of [["/api/jobs/d-1", {}], ["/api/tasks/submit", { method: "POST", body: { id: "early", prompt: "x" } }], ["/", {}]])
@@ -184,8 +190,9 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
   })
 
   await t.test("a copy alone does not mark the database", async () => {
-    // The worker takes a job and is not heard from again. Core is frozen before its lease of a second runs out.
+    // The worker takes a job and is not heard from again. Core is frozen before its lease of five seconds runs out.
     const claimed = await object("/api/nodes/d-old/claim", { method: "POST", token: old, body: {} })
+    leaseEnds = Date.now() + 5000
     assert.equal((await call("POST", "freeze")).status, 200)
     assert.ok(claimed.body?.task, JSON.stringify(claimed.body))
     taken = claimed.body.task.task_id
@@ -218,7 +225,7 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
     // A reader sees a job whose lease ran out as given back already. What is stored changes with the clock.
     const stored = async () => (await sql("SELECT status, lease_id FROM core_jobs WHERE task_id=?", [taken]))[0]
     assert.equal((await stored()).status, "running")
-    await sleep(1200)
+    await sleep(Math.max(0, leaseEnds - Date.now()) + 200)
     assert.equal((await stored()).status, "running")
     await tick()
     assert.deepEqual(await stored(), { status: "waiting", lease_id: null })

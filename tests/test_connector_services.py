@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 
-from blasto_node import signing
+from blasto_node import databases, signing
 from blasto_node.connections import CATALOG
 from blasto_node.connectors import HttpError, Hub, request
 from blasto_node.i18n import CATALOGS, t
@@ -104,7 +104,8 @@ class ConnectorServices(unittest.TestCase):
 
     def test_every_service_has_a_test(self):
         missing = {p for p, item in CATALOG.items() if not item.get("operations", {}).get("profile")}
-        self.assertEqual(missing, {"custom", "apple", "imap_smtp"})
+        # Databases have no web request. See test_databases.py.
+        self.assertEqual(missing, {"custom", "apple", "imap_smtp", *databases.CHECKS})
 
     def test_aws(self):
         # The get-vanilla case of the AWS Signature Version 4 test suite.

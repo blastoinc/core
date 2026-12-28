@@ -159,6 +159,9 @@ jobs:
       - name: Run the move out of the Durable Object on D1 and MySQL
         working-directory: cloudflare
         run: node --test test/cutover.test.mjs
+      - name: Verify rollback on D1 and MySQL
+        working-directory: cloudflare
+        run: node --test --test-concurrency=1 test/reverse_cli.test.mjs test/reverse_direct.test.mjs test/reverse_freeze.test.mjs test/reverse_target.test.mjs
 
   self-hosting:
     runs-on: ubuntu-latest

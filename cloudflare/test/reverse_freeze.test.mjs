@@ -66,6 +66,12 @@ for (const [backend, skip] of backends) test("reverse freeze waits for direct ac
 
   await verified()
   await ok("reverseActivity", { expected, kind: "request" })
+  const openGate = () => ok("query", ["SELECT v,revision FROM core_meta WHERE k='reverse_frozen'"])
+  const beforeConcurrent = await openGate()
+  const concurrent = await Promise.all(Array.from({ length: 8 }, () =>
+    ok("reverseActivity", { expected, kind: "request" })))
+  assert.deepEqual(concurrent, Array(8).fill({ admitted: true }))
+  assert.deepEqual(await openGate(), beforeConcurrent)
   await blocked("reverseRacingActivity", { expected, id })
   assert.equal((await freeze()).state, "frozen")
 

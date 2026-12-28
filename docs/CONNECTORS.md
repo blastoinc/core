@@ -77,7 +77,7 @@ Use `account_id` in query parameters for reads and JSON for writes. Repeat reque
 | Code & Ops | Authorize GitHub, GitLab, Bitbucket, Sentry, Datadog or PagerDuty. Verify organization access. GitHub supports the repos action. |
 | Business & Billing | Start with a sandbox for HubSpot, Salesforce, Zendesk, Intercom, Stripe Connect, QuickBooks or Shopify. QuickBooks sign-in saves the company ID. A pasted token needs `realm_id`. Square, WooCommerce, Shippo, EasyPost and Freshdesk take a pasted key. A WooCommerce store must use HTTPS and can be in a folder of a site. |
 | Files & Design | Grant file metadata access to Dropbox and Box. Verify Figma using the profile action. Calendly and Airtable, listed under their own categories, use the same action. Cloudinary and Mux take a key and its secret. |
-| Hosting & Cloud | Register the matching Cloudflare, Vercel, Azure, Google Cloud, DigitalOcean, Netlify or Supabase app and verify resource visibility. bunny.net takes the API key of the account, not the password of a storage zone. |
+| Hosting & Cloud | Register the matching Cloudflare, Vercel, Azure, Google Cloud, DigitalOcean, Netlify or Supabase app and verify resource visibility. bunny.net takes the API key of the account, not the password of a storage zone. Databases take the connection address. See [Databases](#databases). |
 
 These services also have a sign-in page:
 
@@ -130,6 +130,8 @@ Core asks for the smallest useful access. Most of these sign-ins only read a pro
 | Auth0 | `domain`, `client_id` | `client_secret` |
 | Zendesk | `subdomain`, `email` for an API token | `token` |
 | QuickBooks | `realm_id` | `token` |
+| PostgreSQL, MySQL, MongoDB, Redis, RabbitMQ, Memcached | | `connection_url` |
+| Apache Kafka | `username` (optional) | `connection_url`, `password` (optional) |
 
 PayPal, UPS, FedEx, USPS, Amazon Seller and Auth0 trade the client ID and secret for a short token on each request. UPS, FedEx, USPS and Auth0 have no small request to read, so their test only checks that this sign-in works. OpenWeather and Mapbox accept a key only in the address of a request. Their test looks up London, and the Google Maps test searches for it.
 
@@ -144,6 +146,30 @@ Core checks each setting before it is saved and before it enters a URL. Full web
 **Test Connection** asks each service for something small that a valid key can read. AWS uses `GetCallerIdentity`. Azure and Google Cloud first trade the saved details for an access token. If they sign in but may not read the resource, the test passes with a `note`. If the sign-in itself is refused, the test fails. A Resend key that can only send emails also passes with a `note`. A failure says what to fix, such as the key, the permission or the web address, and never repeats the reply of the service.
 
 Core renews a sign-in that has ended or ends within a minute before it sends a request, and once more if the service refuses the token. If the sign-in cannot be renewed, the error asks you to connect the service again.
+
+### Databases
+
+Connect a database by pasting its connection address. You usually find it on the page of the database, under a name such as **Connection string**. Core saves it encrypted, like a password.
+
+| Service | What the address looks like |
+|---|---|
+| PostgreSQL | `postgres://user:password@db.example.com:5432/shop` |
+| MySQL | `mysql://user:password@db.example.com:3306/shop` |
+| MongoDB | `mongodb+srv://user:password@cluster.example.com/shop` |
+| Redis | `rediss://default:password@cache.example.com:6379` |
+| Apache Kafka | `kafka.example.com:9092`, with the user name and password in their own boxes |
+| RabbitMQ | `amqps://user:password@rabbit.example.com/shop` |
+| Memcached | `memcache+tls://cache.example.com:11211` |
+
+In a user name or password, write `%40` for `@`, `%3A` for `:` and `%2F` for `/`.
+
+**Test Connection** signs in, asks for something harmless and hangs up. It does not read or change your data, and Core has no action that runs a query.
+
+Core never sends a password without encryption. PostgreSQL and MySQL switch to encryption by themselves, and so does Kafka when it has a password. For the others the address must ask for it: `rediss`, `amqps`, `memcache+tls`, `mongodb+srv` or `tls=true`. The certificate must come from a public authority. Some hosted databases, such as Amazon RDS, sign their own certificates, and the Worker cannot connect to those. A Python Core can trust one more authority through `SSL_CERT_FILE`.
+
+The database must accept connections from the internet. Private addresses are refused unless you set `BLASTO_ALLOW_LOCAL_CONNECTORS=1` on a Core of your own. That setting also allows a password without encryption.
+
+Core signs in with a user name and password. Client certificates and the sign-in of a cloud account, such as AWS, are not supported.
 
 ### Cloudflare API tokens
 

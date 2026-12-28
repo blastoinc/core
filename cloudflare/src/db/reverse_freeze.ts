@@ -58,16 +58,28 @@ function writeGate(prior: string | undefined, next: Gate): Statement {
 /** An admission and its durable ticket commit together. A late admission fails the open-phase check. */
 export function acquireDirectActivity(store: Store, kind: DirectActivity, expected?: ForwardIdentity): Promise<string> {
   const id = crypto.randomUUID()
-  const ticket: Statement = { sql: "INSERT INTO core_auth_flows (kind,id,data) VALUES (?,?,?)",
-    params: [REVERSE_ACTIVITY, id, JSON.stringify({ kind, started_at: Date.now() })] }
+  const insert = "INSERT INTO core_auth_flows (kind,id,data) "
+  const params = [REVERSE_ACTIVITY, id, JSON.stringify({ kind, started_at: Date.now() })]
+  const ticket: Statement = { sql: insert + "VALUES (?,?,?)", params }
   return retrying(async () => {
     const before = await readGate(store, expected)
     if (before.gate && before.gate.state !== "open") throw unavailable("is no longer accepting direct activity")
-    // Other admits leave the phase unchanged, so they don't cause each other to retry.
-    const admit: Statement[] = before.raw === undefined
-      ? [...fenceForward(before), writeGate(undefined, { ...before.scope, state: "open" })]
-      : [{ sql: "UPDATE core_meta SET revision=revision+1 WHERE k=? AND v=?", params: [REVERSE_FREEZE, before.raw], requireChanges: 1 }]
-    await store.atomic([...admit, ticket])
+    if (before.raw === undefined) {
+      await store.atomic([...fenceForward(before), writeGate(undefined, { ...before.scope, state: "open" }), ticket])
+    } else if (store.dialect === "d1") {
+      // SQLite checks the gate and inserts the ticket in one statement.
+      const admitted = await store.run(insert + "SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM core_meta WHERE k=? AND v=?)",
+        [...params, REVERSE_FREEZE, before.raw])
+      if (admitted.changes !== 1) throw new Conflict("revision")
+    } else {
+      // Concurrent admissions can share the open row. Only a phase change needs an exclusive lock.
+      if (!store.transaction) throw unavailable("requires a transaction for admission")
+      await store.transaction(async tx => {
+        const [gate] = await tx.query("SELECT v FROM core_meta WHERE k=? FOR SHARE", [REVERSE_FREEZE])
+        if (gate?.v !== before.raw) throw new Conflict("revision")
+        await tx.run(ticket.sql, params)
+      })
+    }
     return id
   })
 }
