@@ -1433,7 +1433,8 @@ export class Fleet {
       const now = Date.now() / 1000
       const ttl = this.ttl()
       const all = Object.values<Data>(s.queues ?? {}).flatMap(queue => Object.values<Data>(queue))
-      const previous = unfinished.map(id => ({ node: s.nodes[id], drained: s.nodes[id]?.drained }))
+      const previous = unfinished.filter(id => Object.hasOwn(s.nodes, id))
+        .map(id => ({ node: s.nodes[id], drained: s.nodes[id].drained }))
       recoverOfflineWorkers(s, all, now, ttl, expire, release)
       // A bounded pass can leave leases for the next page. Keep the worker offline and eligible
       // for another pass until its last lease has been considered.
