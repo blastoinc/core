@@ -21,6 +21,7 @@ type Read = { table: string, columns?: string, where?: string, params?: SqlValue
 type Synced = { worker: string | null, data: string }
 type Loaded = { doc: Record<string, any>, credentials: Map<string, unknown>, jobs: Map<string, Synced> }
 type Shape = { reads: Read[], build(found: Found[][], state: Loaded): void }
+export type HeartbeatScope = { node: string, token: string }
 export type Tools = {
   /** LICENSE_TENANT_ID, or "owner". */
   tenant: string
@@ -31,6 +32,8 @@ export type Tools = {
   initial?: Record<string, unknown>
   /** Names in core_locks. A commit moves each one on, so of two requests that hold the same name only one commits. */
   locks?: string[]
+  /** An ordinary heartbeat sees its own worker and current leases. */
+  heartbeat?: HeartbeatScope
 }
 
 /** Fields of the fleet document that are stored with another piece of state. */
@@ -59,10 +62,12 @@ const where = (table: string, row: Found) =>
   ({ sql: KEYS[table].map(column => column + "=?").join(" AND "), params: KEYS[table].map(column => row[column] as SqlValue) })
 
 /** How one section is read and how its rows become state again: the reverse of legacyRows. */
-async function shape(name: string): Promise<Shape> {
+async function shape(name: string, heartbeat?: HeartbeatScope): Promise<Shape> {
   const cut = name.indexOf(":"), kind = name.slice(0, cut), id = name.slice(cut + 1)
   const all = (table: string, order?: string): Read => ({ table, order })
   const one = (table: string, where: string, params: SqlValue[], order?: string): Read => ({ table, where, params, order })
+  const leases = "node_id=? AND status='running'"
+  const leaseParents = "(project_id,task_id) IN (SELECT project_id,task_id FROM core_jobs WHERE " + leases + ")"
   const field = (key: string) => (value: unknown, state: Loaded) => { state.doc[key] = value }
   const saved = (value: unknown, state: Loaded) => { state.credentials.set(id, value) }
   const single = (read: Read, column: string, put: (value: unknown, state: Loaded) => void): Shape =>
@@ -78,8 +83,8 @@ async function shape(name: string): Promise<Shape> {
   const unknown = () => new RangeError("no such state: " + name)
 
   if (kind === "doc") switch (id) {
-    case "nodes": return table(all("core_nodes"), "id", field(id), true)
-    case "tokens": return table(all("core_node_tokens"), "id", field(id), true)
+    case "nodes": return table(heartbeat ? one("core_nodes", "id=?", [heartbeat.node]) : all("core_nodes"), "id", field(id), true)
+    case "tokens": return table(heartbeat ? one("core_node_tokens", "id=?", [heartbeat.token]) : all("core_node_tokens"), "id", field(id), true)
     case "projects": return table(all("core_projects"), "id", field(id))
     case "reservations": return table(all("core_reservations"), "id", field(id))
     case "schedules": return table(all("core_schedules"), "id", field(id))
@@ -132,8 +137,11 @@ async function shape(name: string): Promise<Shape> {
     } }
     case "queues": return {
       // Every project has a queue, even an empty one. The dependency rows only index what each job holds.
-      reads: [all("core_jobs", "project_id, created_at, task_id"), all("core_job_events", "project_id, task_id, event_key"),
-        all("core_job_dependencies"), { table: "core_projects", columns: "id", extra: true }],
+      reads: [...(heartbeat ? [one("core_jobs", leases, [heartbeat.node], "project_id, created_at, task_id"),
+        one("core_job_events", leaseParents, [heartbeat.node], "project_id, task_id, event_key"),
+        one("core_job_dependencies", leaseParents, [heartbeat.node])] : [all("core_jobs", "project_id, created_at, task_id"),
+        all("core_job_events", "project_id, task_id, event_key"), all("core_job_dependencies")]),
+        { table: "core_projects", columns: "id", extra: true }],
       build: ([jobs, events, , projects], state) => {
         const queues: Record<string, Record<string, any>> = Object.fromEntries(projects.map(row => [row.id, {}]))
         for (const row of jobs) (queues[row.project_id] ??= {})[row.task_id] = parse(row.data)
@@ -252,7 +260,7 @@ export class Unit {
     // Jobs are read last. A request that changes them moves the revision of a row read before, so a count of
     // jobs is never older than the revision that guards it, also where one batch does not see one moment.
     const names = [...new Set(sections)].sort((a, b) => Number(a === "doc:queues") - Number(b === "doc:queues"))
-    const shapes = await Promise.all(names.map(shape))
+    const shapes = await Promise.all(names.map(name => shape(name, tools.heartbeat)))
     // A split value is read after the row that points to it. If that row changed in between, the read lost a
     // race, and the storeRetry rule says whether it starts again.
     return retrying(async () => {

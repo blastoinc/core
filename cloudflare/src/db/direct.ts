@@ -8,6 +8,7 @@ import { notifier } from "../email"
 import type { Fleet } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
+import { carriesUpdateReport } from "../worker_updates"
 import { queued, renewFirst, type Effect } from "./outbox"
 import { publishOutbox } from "./outbox_queue"
 import { workOn } from "./request"
@@ -104,6 +105,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       throw refusal.error ??= new StorageUnavailable(what + " is not answered from the database yet")
     }
     const keys = licenseKeys(store, env.LICENSE_TENANT_ID?.trim() || "owner", later), path = new URL(request.url).pathname
+    const heartbeat = kind === "heartbeat" ? heartbeatScope(path, request.headers.get("Authorization"), body) : undefined
     const storage = only<DurableObjectStorage>({ get: (key: string) => keys.get(key), put: (key: string, value: unknown) => keys.put(key, value) }, later, "storage")
     // One for the whole request, and one verdict: a second run does not ask Blasto Admin again.
     const licensing = new Licensing(env, storage, true)
@@ -150,7 +152,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       queue = waiting
       last = fleet
       return answer
-    })
+    }, heartbeat)
     // Start on the queued work now. What does not get done here is found by the clock.
     if (queue.length) exec.waitUntil(publishOutbox(env, queue).catch(() => console.error("outbox could not start")))
     // A heartbeat that is lost costs one update of the text, not the lease it renewed.
@@ -163,6 +165,14 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
   } finally {
     await store.close()
   }
+}
+
+function heartbeatScope(path: string, authorization: string | null, body?: ArrayBuffer) {
+  let report: unknown
+  try { report = JSON.parse(new TextDecoder().decode(body) || "{}") } catch { return }
+  if (!report || typeof report !== "object" || Array.isArray(report) || carriesUpdateReport(report)) return
+  const token = authorization?.startsWith("Bearer ") ? authorization.slice(7).split(".")[0] : ""
+  return { node: path.split("/")[3] ?? "", token }
 }
 
 /**

@@ -6,7 +6,7 @@ import type { Env } from "../index"
 import { seal, unseal } from "../vault"
 import { decide, holds } from "../blasto-policy"
 import { Conflict, openStore, retrying, type Store } from "./store"
-import { NotLoaded, Unit, type Tools } from "./unit"
+import { NotLoaded, Unit, type HeartbeatScope, type Tools } from "./unit"
 
 /**
  * What a request's state needs from the service. File server secrets are encrypted the way Fleet
@@ -72,9 +72,13 @@ export async function withFleet<T>(env: Env, sections: string[], work: (fleet: F
 }
 
 /** withFleet on a store the caller holds open, for work of a named kind. */
-export async function workOn<T>(store: Store, env: Env, kind: string, work: (fleet: Fleet, unit: Unit) => T | Promise<T>): Promise<T> {
+export async function workOn<T>(store: Store, env: Env, kind: string, work: (fleet: Fleet, unit: Unit) => T | Promise<T>, heartbeat?: HeartbeatScope): Promise<T> {
   const names = new Set([...ACCOUNTS, ...seen.get(kind) ?? []])
-  const value = await onStore(store, env, serviceTools(env, store), names, work)
+  if (heartbeat) {
+    names.add("doc:nodes")
+    names.add("doc:worker_updates")
+  }
+  const value = await onStore(store, env, { ...serviceTools(env, store), heartbeat }, names, work)
   learn(kind, names)
   return value
 }
@@ -83,7 +87,12 @@ export async function workOn<T>(store: Store, env: Env, kind: string, work: (fle
 function onStore<T>(store: Store, env: Env, tools: Tools, names: Set<string>, work: (fleet: Fleet, unit: Unit) => T | Promise<T>): Promise<T> {
   return retrying(async () => {
     for (let round = 1; ; round++) {
-      const unit = await Unit.open(store, names, tools)
+      let unit = await Unit.open(store, names, tools)
+      if (tools.heartbeat) {
+        const state = JSON.parse(unit.doc), role = state.nodes[tools.heartbeat.node]?.role
+        // Inventory rollouts and file replication need the other nodes as well.
+        if (state.worker_updates || role === "file_server") unit = await Unit.open(store, names, { ...tools, heartbeat: undefined })
+      }
       let value: T | undefined, failed: { error: unknown } | undefined
       try {
         // The Durable Object reads the saved accounts and keys once, when it starts. Here each piece of work has

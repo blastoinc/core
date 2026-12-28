@@ -188,6 +188,22 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
     assert.equal((await database("/api/tasks/submit", { method: "POST", token: "wrong", body: { id: "d-3", prompt: "x" } })).status, 401)
   })
 
+  await t.test("a heartbeat reads its own node and active leases", async () => {
+    const id = "heartbeat-scope-fixture", now = Date.now()
+    const token = (await database("/api/nodes/tokens", { method: "POST", body: {} })).body.token
+    assert.equal((await database("/api/nodes/register", { method: "POST", token,
+      body: { node_id: "scope-worker", providers: ["codex"] } })).status, 200)
+    await sql("INSERT INTO core_jobs (project_id,task_id,tenant_id,owner_user_id,status,created_at,updated_at,data) " +
+      "VALUES ('default',?,'owner','owner','waiting',?,?,'unrelated payload')", [id, now, now])
+    try {
+      // The ordinary worker path has no reason to deserialize an unclaimed job or another node.
+      const result = await database("/api/nodes/scope-worker/heartbeat", { method: "POST", token, body: {} })
+      assert.equal(result.status, 200, JSON.stringify(result.body))
+    } finally {
+      await sql("DELETE FROM core_jobs WHERE project_id='default' AND task_id=?", [id])
+    }
+  })
+
   await t.test("a route that has not moved is refused and changes nothing", async () => {
     const before = await sql("SELECT task_id, status, revision FROM core_jobs ORDER BY task_id")
     for (const [path, request] of [["/api/state", {}], ["/api/jobs/d-1?wait=5", {}], ["/api/jobs/d-1?after=x", {}], ["/", {}],
