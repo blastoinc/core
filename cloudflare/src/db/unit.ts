@@ -24,6 +24,15 @@ type Synced = { worker: string | null, data: string }
 type Loaded = { doc: Record<string, any>, credentials: Map<string, unknown>, jobs: Map<string, Synced>, latestJob?: number }
 type Shape = { reads: Read[], build(found: Found[][], state: Loaded): void }
 export type WorkScope = { intake?: boolean }
+
+/** D1 batches reads in one call. At MySQL's READ COMMITTED isolation each SELECT gets its own snapshot. */
+async function readBatch(store: Store, selects: Statement[]): Promise<Found[][]> {
+  if (store.dialect === "d1") return (await store.atomic(selects)).map(result => result.rows)
+  const rows: Found[][] = []
+  for (const { sql, params } of selects) rows.push(await store.query(sql, params))
+  return rows
+}
+
 export type Tools = {
   /** LICENSE_TENANT_ID, or "owner". */
   tenant: string
@@ -304,9 +313,8 @@ export class Unit {
         " ORDER BY " + (read.order ?? KEYS[read.table].join(", ")),
       params: read.params,
     })
-    // A batch holds as many statements as the storeBatch rule allows. The reads of one section always share a
-    // batch, since its rows are put together. Two sections in different batches may be read a moment apart, and
-    // what is written is still guarded row by row.
+    // Keep a section's reads together within the storeBatch limit. D1 takes one read snapshot per batch.
+    // MySQL reads in order at READ COMMITTED. Writes on either engine check the revisions that were read.
     const room = Number(ask("storeBatch", store.dialect))
     if (reads.length + locks.length && !(room >= 1)) throw new RangeError("no batch size for " + store.dialect)
     const batches: Statement[][] = [[]]
@@ -317,10 +325,10 @@ export class Unit {
       if (batches.at(-1)!.length && batches.at(-1)!.length + together.length > room) batches.push([])
       batches.at(-1)!.push(...together)
     }
-    const found: Awaited<ReturnType<Store["atomic"]>> = []
-    for (const batch of batches) if (batch.length) found.push(...await store.atomic(batch))
+    const found: Found[][] = []
+    for (const batch of batches) if (batch.length) found.push(...await readBatch(store, batch))
     // A lock nobody has held yet reads as -1 and is created by the commit.
-    locks.forEach((name, index) => unit.locks.set(name, Number(found[index].rows[0]?.revision ?? -1)))
+    locks.forEach((name, index) => unit.locks.set(name, Number(found[index][0]?.revision ?? -1)))
 
     // A value that was split into parts is read whole before anything is rebuilt. The stored row keeps its pointer.
     const state: Loaded = { doc: {}, credentials: new Map(), jobs: new Map() }
@@ -333,7 +341,7 @@ export class Unit {
       if (under) unit.prefixes.add(name.slice(6))
       if (scoped) unit.intakeOwners.add(name.slice(7))
       if (scopedTrust) unit.intakeTrustOwners.add(name.slice("intake-trust:".length))
-      return item.reads.map(read => found[next++].rows.map(row => {
+      return item.reads.map(read => found[next++].map(row => {
         // Under a prefix each key is a section of its own, as it is when loaded alone.
         const held = under ? unit.section("cred:" + row.original_key) : whole
         if (!read.extra) held.set(keyOf(read.table, row), { ...row })
@@ -349,7 +357,7 @@ export class Unit {
     const parts: Found[][] = [], pointing: Found[][] = []
     for (let start = 0; start < split.length; start += most) {
       const group = split.slice(start, start + most)
-      const answers = await store.atomic([
+      const answers = await readBatch(store, [
         ...group.map(({ pointer }) => ({ sql: "SELECT * FROM core_object_chunks WHERE object_hash=? ORDER BY part", params: [pointer.split(":")[1]] })),
         ...group.map(({ table, row }) => {
           const key = where(table, row)
@@ -357,8 +365,8 @@ export class Unit {
         }),
       ])
       for (const index of group.keys()) {
-        parts.push(answers[index].rows)
-        pointing.push(answers[group.length + index].rows)
+        parts.push(answers[index])
+        pointing.push(answers[group.length + index])
       }
     }
     for (const [index, { row, column, pointer, held }] of split.entries()) {

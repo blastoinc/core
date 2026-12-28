@@ -220,6 +220,13 @@ export function githubAccount(value: string): string {
     return "";
 }
 
+/// Accept a GitHub pull result only while the job remains visible and its link is as it was before the request.
+export function githubPullLinkAccept(value: string): boolean {
+    const m = parsed(value);
+    return yes(m, "/present") && yes(m, "/authorized") && yes(m, "/same_pull") &&
+        yes(m, "/same_head") && yes(m, "/same_unlinked");
+}
+
 /// Whether a task gets the owner's connected GitHub account: it names a repository, runs outside a bot chat,
 /// asked for no specific keys and has no GitHub key of its own.
 export function taskGithub(value: string): boolean {

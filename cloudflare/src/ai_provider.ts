@@ -1,3 +1,4 @@
+import { ask, verdict } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import { compressMessages, expandMessage } from "./prompt_compression"
 
@@ -29,20 +30,20 @@ export async function fetchChat(url: string, token: string, payload: Data, mode:
     redact: (message: Data) => Data, signal?: AbortSignal): Promise<ChatAnswer> {
   try {
     const headers = new Headers({ "Content-Type": "application/json", Authorization: "Bearer " + token })
-    if (mode === "fast" || mode === "speed") headers.set("X-Blasto-Speed-Mode", mode)
+    const speed = ask("aiChatSpeed", typeof mode === "string" ? mode : "")
+    if (speed) headers.set("X-Blasto-Speed-Mode", speed)
     // Only the provider's copy is shorter. Usage, audit and limits see the original messages.
     const { messages, aliases } = compressMessages(payload.messages as Data[])
     const response = await fetch(url, {
       method: "POST", redirect: "manual", headers, signal,
       body: JSON.stringify({ ...payload, messages }),
     })
-    if (!response.ok) return response.status < 400 ? 502 : response.status
-    const result = await response.json<Data>()
-    const reply = result.choices?.[0]?.message
-    if (typeof reply?.content !== "string") return 502
-    const message = expandMessage<Data>(reply, aliases)
-    if (JSON.stringify(message).includes(JSON.stringify(token).slice(1, -1))) return 502
-    return { message: redact(message), usage: result.usage }
+    const result = response.ok ? await response.json<Data>() : undefined
+    const reply = result?.choices?.[0]?.message, textContent = typeof reply?.content === "string"
+    const message = textContent ? expandMessage<Data>(reply, aliases) : undefined
+    const tokenMatch = !!message && JSON.stringify(message).includes(JSON.stringify(token).slice(1, -1))
+    const refusal = verdict<number>("aiChatReply", { status: response.status, text_content: textContent, token_match: tokenMatch })
+    return refusal || { message: redact(message!), usage: result?.usage }
   } catch (error) {
     if (isBlastoRuntimeError(error)) throw error
     return 502

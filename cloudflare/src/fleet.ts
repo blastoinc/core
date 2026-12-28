@@ -1219,9 +1219,9 @@ export class Fleet {
     const allowed = this.jobAccess(current, latest)
     if (link) {
       const updated = jobs[d.task_id]
-      if (!updated || !allowed(updated, pid) || updated.pr !== job.pr || updated.pr_head !== job.pr_head ||
-          updated.pr_unlinked !== job.pr_unlinked)
-        return fail(409)
+      if (!allows("githubPullLinkAccept", { present: !!updated, authorized: !!updated && allowed(updated, pid),
+        same_pull: updated?.pr === job.pr, same_head: updated?.pr_head === job.pr_head,
+        same_unlinked: updated?.pr_unlinked === job.pr_unlinked })) return fail(409)
       delete updated.pr_unlinked
       updated.pr = pr
     }

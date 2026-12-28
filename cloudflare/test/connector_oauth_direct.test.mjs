@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import test from "node:test"
 import { Response } from "miniflare"
+import { seal, unseal } from "../src/vault.ts"
 import { backends } from "./fixtures/direct.mjs"
 import { TABLES } from "./fixtures/legacy_source.mjs"
 import { pair, providerGate } from "./fixtures/service.mjs"
@@ -155,10 +156,11 @@ for (const [backend, skip] of backends) test("Hub OAuth spends the encrypted pen
 
 for (const [backend, skip] of backends) test("Hub dispatch commits approval and serializes refresh on " + backend, { skip, timeout: 120_000 }, async t => {
   const base = "/api/connectors/oauth/google/", provider = providerGate(t)
+  const connectorKey = "hub-provider-fixture"
   const upstream = [], refreshes = [], revoked = []
   const { object, database, late, run, sql } = await pair(t, backend, {
     httpDispatch: true,
-    extraBindings: { BLASTO_CONNECTOR_KEY: "hub-provider-fixture", BLASTO_OAUTH_GOOGLE_CLIENT_ID: "hub-provider-client",
+    extraBindings: { BLASTO_CONNECTOR_KEY: connectorKey, BLASTO_OAUTH_GOOGLE_CLIENT_ID: "hub-provider-client",
       BLASTO_OAUTH_GOOGLE_CLIENT_SECRET: "hub-provider-secret" },
     outbound: async incoming => {
       const url = new URL(incoming.url)
@@ -209,15 +211,26 @@ for (const [backend, skip] of backends) test("Hub dispatch commits approval and 
   assert.equal(checked.health, "ok")
   assert.deepEqual(upstream, [["/oauth2/v2/userinfo", "Bearer hub-access-1"]])
 
+  // Put the health-only commit at the exact point where a successful account test can finish after releasing its lease.
+  async function setHealth(health) {
+    const [row] = await sql("SELECT key_hash, value FROM core_secrets WHERE original_key=?", ["connectors"])
+    const saved = await unseal(JSON.parse(row.value), connectorKey)
+    saved.accounts[account.id].health = health
+    const value = JSON.stringify(await seal(saved, connectorKey))
+    await sql("UPDATE core_secrets SET value=?, revision=revision+1 WHERE key_hash=?", [value, row.key_hash])
+  }
+  await setHealth("unknown")
   const refresh = post({ account_id: account.id })
   const updated = await provider.during(() => database(base + "refresh", refresh), async () => {
     await expect(late, base + "refresh", refresh, 409)
     await expect(late, "/api/connectors/accounts/" + account.id, { method: "PATCH", body: { account_label: "Renamed fixture" } })
+    await setHealth("ok")
   })
   assert.equal(updated.status, 200)
   assert.doesNotMatch(JSON.stringify(updated.body), /hub-access|hub-refresh/)
   assert.deepEqual(refreshes, ["hub-refresh-1"])
-  assert.equal((await expect(late, "/api/connectors/accounts")).accounts.at(0).account_label, "Renamed fixture")
+  const saved = (await expect(late, "/api/connectors/accounts")).accounts.at(0)
+  assert.deepEqual([saved.account_label, saved.health], ["Renamed fixture", "ok"])
 
   const messages = await expect(late, "/api/connectors/mail/messages?account_id=" + account.id)
   assert.deepEqual(messages.items.map(message => message.id), ["letter"])

@@ -171,6 +171,17 @@ export function githubRepoPageLink(value: string): boolean {
         whole(m, "/page", 0) > 1;
 }
 
+/// A repository page must be an array. Keep the positions of records with a nonempty string full name.
+export function githubRepoPageResult(value: string): string {
+    const m = parsed(value);
+    if (!isList(m, "")) { return "null"; }
+    let positions: string[] = [];
+    for (let i: i64 = 0; i < units(m, ""); i++) {
+        if (whole(m, item("", i), 0) > 0) { positions.push(i.toString()); }
+    }
+    return "[" + positions.join(",") + "]";
+}
+
 /// True when full_name contains q, ignoring case. Empty q matches every name.
 export function githubMatch(value: string): boolean {
     const m = parsed(value);
