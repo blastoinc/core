@@ -2,10 +2,13 @@ import { equal, hash, type Owner, type Session } from "../auth"
 import { introspectIndexed, type Client, type IntrospectionReads, type VerificationKey } from "../idp"
 import type { Env } from "../index"
 import { OWNER_ID, fillOwnerApps, ownerUser, type User } from "../rbac"
-import { StorageUnavailable, type Store } from "./store"
+import { CHUNKS } from "./legacy"
+import { Conflict, marks, retrying, StorageUnavailable, type SqlValue, type Store } from "./store"
 
 const SESSION = `SELECT s.data AS session_data, u.data AS user_data, u.active AS user_active, o.data AS owner_data,
-  m.value AS mfa_policy, p.value AS preferences
+  m.value AS mfa_policy, p.value AS preferences, s.revision AS session_revision, u.revision AS user_revision,
+  o.revision AS owner_revision, m.revision AS mfa_revision, p.revision AS preferences_revision,
+  s.sso_key, f.expires_at AS sso_expires, f.revision AS sso_revision
   FROM core_sessions s
   LEFT JOIN core_users u ON u.id=s.user_id
   LEFT JOIN core_owner o ON o.id=1 AND s.user_id='owner'
@@ -14,6 +17,38 @@ const SESSION = `SELECT s.data AS session_data, u.data AS user_data, u.active AS
   LEFT JOIN core_settings p ON p.scope='user' AND p.owner_id=s.user_id AND p.k='preferences'
   WHERE s.sid=? AND s.revoked=0 AND s.expires_at>?
     AND (s.sso_key IS NULL OR f.expires_at>?)`
+
+/** Inline records take one lookup. Chunk keys can survive edits, so fence their contents with the pointing rows. */
+function readIndexed(store: Store, sql: string, parameters: () => SqlValue[], fields: string[]) {
+  const lookup = async () => (await store.query(sql, parameters()))[0]
+  return retrying(async () => {
+    const row = await lookup()
+    if (!row) return null
+    const split = fields.flatMap(field => {
+      const value = row[field]
+      if (typeof value !== "string" || !value.startsWith(CHUNKS)) return []
+      const [, hash, parts] = value.split(":")
+      const count = Number(parts)
+      if (!/^[a-f0-9]{64}$/.test(hash) || !Number.isSafeInteger(count) || count < 1 || value !== CHUNKS + hash + ":" + count)
+        throw new StorageUnavailable("invalid stored identity pointer")
+      return [{ field, hash, count }]
+    })
+    if (!split.length) return row
+
+    const hashes = [...new Set(split.map(piece => piece.hash))]
+    const all = await store.query(`SELECT object_hash,part,data FROM core_object_chunks WHERE object_hash IN (${marks(hashes.length)})
+      ORDER BY object_hash,part`, hashes)
+    const current = await lookup()
+    if (!current || Object.keys(row).some(field => current[field] !== row[field])) throw new Conflict("revision")
+    for (const { field, hash, count } of split) {
+      const parts = all.filter(part => part.object_hash === hash)
+      if (parts.length !== count || parts.some((part, index) => Number(part.part) !== index || typeof part.data !== "string"))
+        throw new StorageUnavailable("incomplete stored identity record")
+      row[field] = parts.map(part => part.data).join("")
+    }
+    return row
+  })
+}
 
 function record<T>(encoded: string | null | undefined): T | null {
   if (encoded == null) return null
@@ -24,16 +59,19 @@ function record<T>(encoded: string | null | undefined): T | null {
 function identityReads(store: Store): IntrospectionReads {
   return {
     async client(id) {
-      const [row] = await store.query("SELECT data FROM core_oidc_clients WHERE client_id=?", [id])
+      const row = await readIndexed(store, "SELECT data,revision FROM core_oidc_clients WHERE client_id=?", () => [id], ["data"])
       return record<Client>(row?.data)
     },
     async key() {
-      const [row] = await store.query("SELECT value FROM core_secrets WHERE key_hash=?", [await hash("idp_key")])
+      const digest = await hash("idp_key")
+      const row = await readIndexed(store, "SELECT value,revision FROM core_secrets WHERE key_hash=?", () => [digest], ["value"])
       return record<VerificationKey>(row?.value)
     },
     async session(sid) {
-      const now = Date.now()
-      const [row] = await store.query(SESSION, [sid, now, now])
+      const row = await readIndexed(store, SESSION, () => {
+        const now = Date.now()
+        return [sid, now, now]
+      }, ["session_data", "user_data", "owner_data", "mfa_policy", "preferences"])
       if (!row) return null
       const session = record<Session>(row.session_data)
       if (!session) return null

@@ -1,6 +1,6 @@
 // Core's request handler on the database: one request, its own state, one write at the end.
 import { Access } from "../access"
-import { decide } from "../blasto-policy"
+import { decide, holds } from "../blasto-policy"
 import { cookie, hash, type Session } from "../auth"
 import { Hub } from "../connectors"
 import { CoreService, type Host } from "../core_service"
@@ -124,7 +124,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     const outbox = outboxFor(env, store)
     let changed = new Set<string>(), last: Fleet | undefined, queue: string[] = []
     const ticket = crypto.randomUUID()
-    const signIn = ["account", "identity", "identity-admin", "sso", "github-browser", "qr", "access", "recovery", "profile"].includes(kind)
+    const signIn = holds("storeAuthRuntime", kind)
     const run = () => workOn(store, env, "route:" + kind, async (fleet, unit) => {
       refusal.error = undefined
       for (const [node, partials] of heard ?? []) fleet.hear(node, partials)

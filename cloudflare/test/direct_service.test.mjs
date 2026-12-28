@@ -404,6 +404,7 @@ for (const [backend, skip] of backends) test("sign-in and account state stay con
   const first = authRequests(await request("database"))
   const second = authRequests(await request("late"))
   const admin = bearer("admin-token")
+  const ownerPassword = randomUUID()
   const account = { id: "sam", username: "sam", email: "sam@example.test", password: randomUUID(), vibe_role: "developer" }
   const clientId = "local-vibe"
   const redirect = "https://vibe.test/auth/callback"
@@ -411,7 +412,7 @@ for (const [backend, skip] of backends) test("sign-in and account state stay con
   // Preserve a real browser session and a pending authorization code across the move.
   assert.equal((await legacy("/.well-known/openid-configuration", { status: 200 })).data.issuer, origin)
   const { response: setup } = await legacy("/auth/setup", { method: "POST", status: 200,
-    body: { username: "owner", password: randomUUID(), invite_code: "TEST", setup_token: "admin-token", github } })
+    body: { username: "owner", password: ownerPassword, invite_code: "TEST", setup_token: "admin-token", github } })
   const ownerBrowser = { Cookie: coreCookie(setup) }
   await legacy("/api/users", { method: "POST", body: account, headers: admin, status: 200 })
   const { data: client } = await legacy("/api/admin/sso/clients", { method: "POST", status: 200, headers: admin,
@@ -474,7 +475,7 @@ for (const [backend, skip] of backends) test("sign-in and account state stay con
     assert.deepEqual(await sql("SELECT kind FROM core_oidc_grants WHERE sid=?", [live.sid]), [])
   })
 
-  await t.test("new sessions, preferences and role changes are visible to another Worker", async () => {
+  await t.test("new sessions, preferences and role changes are visible to another Worker", async t => {
     const { response: page } = await first("/", { status: 200 })
     assert.match(page.headers.get("Content-Type"), /^text\/html/)
     await first("/auth/login", { method: "POST", body: { username: account.username, password: "wrong" }, status: 401 })
@@ -487,7 +488,50 @@ for (const [backend, skip] of backends) test("sign-in and account state stay con
     assert.equal(theme.theme_preference, "dark")
 
     const issued = (await redeem(first, await authorize(second, browser), 200)).data
-    assert.equal((await inspect(second, issued.access_token)).theme_preference, "dark")
+    const baseline = await inspect(second, issued.access_token)
+    assert.equal(baseline.theme_preference, "dark")
+    await t.test("indexed introspection reads chunked records and rejects incomplete data", async () => {
+      await first("/api/mfa/policy", { method: "PUT", body: { mode: "optional" }, headers: admin, status: 200 })
+      const { response: ownerLogin } = await first("/auth/login", { method: "POST", status: 200,
+        body: { username: "owner", password: ownerPassword } })
+      const ownerSid = coreCookie(ownerLogin).split("=")[1].split(".")[0]
+      const ownerBaseline = await inspect(second, ownerSid)
+      assert.equal(ownerBaseline.active, true)
+      const cleanup = []
+      async function split(table, field, where, params = []) {
+        const [row] = await sql(`SELECT ${field} AS encoded FROM ${table} WHERE ${where}`, params)
+        assert.ok(typeof row?.encoded === "string" && row.encoded.length > 1, `${table}.${field} fixture must exist`)
+        const { encoded } = row
+        const objectHash = createHash("sha256").update(randomUUID()).digest("hex")
+        const mid = Math.floor(encoded.length / 2)
+        const update = `UPDATE ${table} SET ${field}=?,revision=revision+1 WHERE ${where}`
+        cleanup.push(async () => {
+          await sql(update, [encoded, ...params])
+          await sql("DELETE FROM core_object_chunks WHERE object_hash=?", [objectHash])
+        })
+        await sql("INSERT INTO core_object_chunks (object_hash,part,data) VALUES (?,0,?),(?,1,?)",
+          [objectHash, encoded.slice(0, mid), objectHash, encoded.slice(mid)])
+        await sql(update, [`chunks:${objectHash}:2`, ...params])
+        return objectHash
+      }
+      try {
+        await split("core_oidc_clients", "data", "client_id=?", [clientId])
+        await split("core_secrets", "value", "key_hash=?", [createHash("sha256").update("idp_key").digest("hex")])
+        await split("core_sessions", "data", "sid=?", [baseline.sid])
+        await split("core_users", "data", "id=?", [account.id])
+        await split("core_owner", "data", "id=1")
+        await split("core_settings", "value", "scope='global' AND owner_id='' AND k='mfa_policy'")
+        const preferences = await split("core_settings", "value", "scope='user' AND owner_id=? AND k='preferences'", [account.id])
+        const actual = await inspect(second, issued.access_token)
+        assert.deepEqual([actual.active, actual.sub, actual.app_role, actual.theme_preference], [true, account.id, "developer", "dark"])
+        assert.equal((await inspect(second, ownerSid)).sub, ownerBaseline.sub)
+        await sql("DELETE FROM core_object_chunks WHERE object_hash=? AND part=1", [preferences])
+        const incomplete = await second("/introspect", { method: "POST", form: { ...form, token: issued.access_token }, status: 503 })
+        assert.deepEqual(incomplete.data, unavailable)
+      } finally {
+        for (const restore of cleanup.reverse()) await restore()
+      }
+    })
     await first("/api/users/sam", { method: "PATCH", body: { vibe_role: "viewer" }, headers: admin, status: 200 })
     const live = await inspect(second, issued.access_token)
     assert.deepEqual([live.active, live.app_role], [true, "viewer"])

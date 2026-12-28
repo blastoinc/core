@@ -1,10 +1,10 @@
-import { decide, verdict } from "./blasto-policy"
+import { ask, decide, verdict } from "./blasto-policy"
 import type { oauthClient } from "./connections"
 
 type Client = NonNullable<ReturnType<typeof oauthClient>>
 
-/** TikTok calls the client ID a client key. */
-const named = (client: Client) => client.oauth.client || "client_id"
+/** What the service calls the client ID. */
+const named = (client: Client) => ask("clientField", client.provider)
 
 // OAuth providers redirect with GET. A same-origin form submits the exact callback
 // (including its query) via POST so only that POST consumes state or stores tokens.
