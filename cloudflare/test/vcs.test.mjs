@@ -19,7 +19,7 @@ function mockApi(t, provider) {
   let response
   t.mock.method(globalThis, "fetch", async (url, options) => {
     assert.equal(options.headers.Authorization, "Bearer test-token")
-    assert.equal(options.redirect, "error")
+    assert.equal(options.redirect, "manual")
     calls.push({ url, method: options.method, body: options.body && JSON.parse(options.body) })
     return new Response(JSON.stringify(response))
   })

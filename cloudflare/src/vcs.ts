@@ -33,7 +33,8 @@ export async function execute(provider: string, repo: string, token: string, met
     const request = { url: root + "/" + repo + "/" + route, method: verb, token, body: JSON.stringify(body) }
     const perform = async () => {
       const response = await fetch(request.url, {
-        method: request.method, redirect: "error", body: request.body,
+        // Workerd supports manual redirects. The status check below rejects them without forwarding the token.
+        method: request.method, redirect: "manual", body: request.body,
         headers: { Authorization: "Bearer " + request.token, Accept: "application/json",
           "Content-Type": "application/json", "User-Agent": "blasto-node" },
       })

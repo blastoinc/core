@@ -266,17 +266,19 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
 
 for (const [backend, skip] of backends) test("VCS dispatches authorized provider operations once on " + backend, { skip }, async t => {
   const upstream = []
-  let duringProvider, fail = false
+  let duringProvider, failureStatus, redirected = false
   const { object, database, late, run, sql } = await pair(t, backend, {
     extraBindings: { BLASTO_CONNECTOR_KEY: "vcs-fixture-key" },
     outbound: async request => {
       const url = new URL(request.url)
+      if (url.hostname === "redirect.test") redirected = true
       if (!["api.github.com", "api.bitbucket.org"].includes(url.hostname)) return
       upstream.push([request.method, url.pathname])
       const change = duringProvider
       duringProvider = undefined
       if (change) await change()
-      if (fail) return Response.json({ error: "provider detail" }, { status: 503 })
+      if (failureStatus === 302) return Response.redirect("https://redirect.test/unexpected", 302)
+      if (failureStatus) return Response.json({ error: "provider detail" }, { status: failureStatus })
       if (url.hostname === "api.bitbucket.org") return Response.json({ status: "started" })
       if (request.method === "GET") return Response.json([{ number: 71, title: "Saved pull request" }])
       return Response.json({ number: 72, title: (await request.json()).title, echo: request.headers.get("Authorization") })
@@ -298,6 +300,7 @@ for (const [backend, skip] of backends) test("VCS dispatches authorized provider
   assert.equal(move.code, 0, move.lines.join("\n"))
 
   const pulls = `/api/vcs/prs?project=${project}&product=vibe`
+  assert.deepEqual(await check(database, `/api/vcs/bindings?project=${project}`), { vibe: { provider: "github", repo } })
   assert.deepEqual(await check(database, pulls), [{ number: 71, title: "Saved pull request" }])
   assert.deepEqual(upstream.splice(0), [["GET", "/repos/octo/source/pulls"]])
 
@@ -317,11 +320,15 @@ for (const [backend, skip] of backends) test("VCS dispatches authorized provider
   await check(database, pulls, post(proposal), 409)
   assert.deepEqual(upstream.splice(0), [["POST", "/repos/octo/source/pulls"]])
 
-  fail = true
+  failureStatus = 503
   const failed = await check(database, pulls, post(proposal), 400)
   assert.doesNotMatch(JSON.stringify(failed), /provider detail/)
   assert.deepEqual(upstream.splice(0), [["POST", "/repos/octo/source/pulls"]])
-  fail = false
+  failureStatus = 302
+  await check(database, pulls, undefined, 400)
+  assert.equal(redirected, false)
+  assert.deepEqual(upstream.splice(0), [["GET", "/repos/octo/source/pulls"]])
+  failureStatus = undefined
 
   const pipeline = "/api/vcs/actions/%7Brun%7D/steps/%7Bstep%7D/trigger"
   assert.deepEqual(await check(database, pipeline, post({ project, repo, provider: "bitbucket" })), { status: "started" })
