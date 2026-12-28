@@ -38,7 +38,8 @@ test("every service sends the test request it documents", async t => {
 })
 
 test("every service in the catalog can be tested", () => {
-  const local = ["custom", "apple", "imap_smtp"]
+  // Databases have no web request. See databases.test.mjs.
+  const local = ["custom", "apple", "imap_smtp", "postgres", "mysql", "mongodb", "redis", "kafka", "rabbitmq", "memcached"]
   assert.deepEqual(catalog.filter(x => !x.operations?.profile).map(x => x.provider).sort(), local.sort())
 })
 
