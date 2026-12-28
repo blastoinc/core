@@ -224,7 +224,11 @@ export function storeRoute(value: string): string {
     const m = parsed(value);
     if (!isText(m, "/method") || !isText(m, "/path") || !isFlag(m, "/waits")) { return "later"; }
     const method = text(m, "/method");
-    const parts: string[] = text(m, "/path").slice(0, 1000).split("/");
+    const path = text(m, "/path");
+    if (["GET", "PUT", "POST", "DELETE"].includes(method) && (path === "/api/files" || path.startsWith("/api/files/"))) {
+        return "files";
+    }
+    const parts: string[] = path.slice(0, 1000).split("/");
     if ((parts[0] ?? "x") !== "" || (parts[1] ?? "") !== "api") { return "later"; }
     const group = parts[2] ?? "";
     const name = parts[3] ?? "";

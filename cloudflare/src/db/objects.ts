@@ -1,5 +1,5 @@
 import { ask } from "../blasto-policy"
-import { localObjectParts } from "../storage"
+import { localObjectParts, type LocalObjects } from "../storage"
 import { sha256 } from "./legacy"
 import { insertIfAbsent, marks, StorageUnavailable, upsert, type Statement, type Store } from "./store"
 
@@ -12,7 +12,7 @@ const utf8 = (text: string) => new TextEncoder().encode(text)
 const hashKey = (key: string) => sha256("object:" + key)
 
 /** The local object tables retain the same key and part format used by the forward move. */
-export function localObjects(store: Store) {
+export function localObjects(store: Store): LocalObjects {
   return {
     async list(prefix: string) {
       const scope = prefix.replace(/\/$/, "")
@@ -70,5 +70,24 @@ export function localObjects(store: Store) {
         { sql: "DELETE FROM core_objects WHERE object_key=? AND backend='local'", params: [key] },
       ])
     },
+  }
+}
+
+/** File I/O runs outside the request's unit. Each operation owns its own connection. */
+export function openLocalObjects(open: () => Promise<Store>): LocalObjects {
+  const use = async <T>(action: (objects: LocalObjects) => Promise<T>) => {
+    const store = await open()
+    try {
+      return await action(localObjects(store))
+    } finally {
+      await store.close()
+    }
+  }
+  return {
+    list: prefix => use(objects => objects.list(prefix)),
+    exists: key => use(objects => objects.exists(key)),
+    read: key => use(objects => objects.read(key)),
+    write: (key, text) => use(objects => objects.write(key, text)),
+    remove: key => use(objects => objects.remove(key)),
   }
 }

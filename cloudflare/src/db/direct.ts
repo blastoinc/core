@@ -8,8 +8,10 @@ import { notifier } from "../email"
 import type { Fleet } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
+import { openLocalObjects } from "./objects"
 import { drain, queued, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
+import { requestEffects } from "./request_effects"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
 import { NotLoaded } from "./unit"
 
@@ -93,7 +95,8 @@ async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
  * in the outbox with the change and done after it. A part of Core that has not moved refuses its first use, the request
  * answers 503 and nothing is written.
  */
-async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string): Promise<Response> {
+async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string,
+    effects?: ReturnType<typeof requestEffects>): Promise<Response> {
   const body = request.body ? await request.arrayBuffer() : undefined
   if (kind === "secrets") await renewSecrets(request, env, body)
   const store = await openStore(env)
@@ -121,6 +124,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       }
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
+        ...(kind === "files" ? { localObjects: openLocalObjects(() => openStore(env)), fileEffect: effects!.run } : {}),
         ctx: only<DurableObjectState>({
           waitUntil: (promise: Promise<unknown>) => exec.waitUntil(promise),
           // What the handler saves here is written with the state it changed, or not at all.
@@ -178,6 +182,10 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   if (down) return storageFailure(down)
   if (kind === "later" || kind === "move") return storageFailure(new StorageUnavailable(request.method + " " + url.pathname + " is not answered from the database yet"))
   try {
+    if (kind === "files") {
+      const effects = requestEffects()
+      return await effects.respond(() => respond(request.clone(), env, exec, kind, effects))
+    }
     return await respond(request, env, exec, kind)
   } catch (error) {
     if (error instanceof Conflict || error instanceof StorageUnavailable) return storageFailure(error)

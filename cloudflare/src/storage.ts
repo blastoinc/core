@@ -26,6 +26,14 @@ export interface Config {
   replication?: string
 }
 
+export interface LocalObjects {
+  list(prefix: string): Promise<string[]>
+  exists(key: string): Promise<boolean>
+  read(key: string): Promise<string | undefined>
+  write(key: string, text: string): Promise<void>
+  remove(key: string): Promise<void>
+}
+
 export function validateConfig(input: Partial<Config>): Config {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw Error("invalid config")
   const cfg: Config = { database: "durable_object", objects: "local", ...input }
@@ -142,7 +150,8 @@ export class Storage {
   ttl: number
 
   constructor(private env: Env, private local: DurableObjectStorage, input: Partial<Config>,
-              nodes: Record<string, any> = {}, secrets: Record<string, string> = {}, ttl = 120) {
+              nodes: Record<string, any> = {}, secrets: Record<string, string> = {}, ttl = 120,
+              private databaseLocal?: LocalObjects) {
     this.config = validateConfig(input)
     this.nodes = nodes
     this.secrets = secrets
@@ -196,6 +205,7 @@ export class Storage {
   async list(prefix = "") {
     if (prefix) checkKey(prefix.replace(/\/$/, "") || prefix)
     if (this.config.objects === "local") {
+      if (this.databaseLocal) return this.databaseLocal.list(prefix)
       const parts = await this.local.list({ prefix: "object:" })
       const keys = new Set<string>()
       for (const name of parts.keys()) {
@@ -314,6 +324,12 @@ export class Storage {
       if (method === "DELETE") await bucket.delete(key)
       else await bucket.put(key, body!)
     } else {
+      if (this.databaseLocal) {
+        if (method === "GET") return this.databaseLocal.read(key)
+        if (method === "HEAD") return this.databaseLocal.exists(key)
+        if (method === "DELETE") return this.databaseLocal.remove(key)
+        return this.databaseLocal.write(key, body!)
+      }
       // Keep each Durable Object value below the per-key limit.
       const name = "object:" + key + ":"
       if (method === "GET") {

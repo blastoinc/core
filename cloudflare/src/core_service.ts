@@ -16,7 +16,7 @@ import { switcher } from "./switcher"
 import { Licensing } from "./licensing"
 import { metadata, failure } from "./contract"
 import { WORKER_STORAGE_RULES } from "./storage_policy"
-import { Storage, checkKey, fileScope } from "./storage"
+import { Storage, checkKey, fileScope, type LocalObjects } from "./storage"
 import { checkpointKey, latestCheckpoint, saveCheckpoint } from "./state_sync"
 import * as sso from "./sso"
 import * as idp from "./idp"
@@ -39,6 +39,7 @@ import { StackUpdates, stackPath } from "./stack_updates"
 import { Updater } from "./update"
 import { ensureReview, type ReviewJob } from "./review"
 import { Conflict, StorageUnavailable, storageFailure } from "./db/store"
+import { isRequestEffectPause, RequestEffectChanged, type requestEffects } from "./db/request_effects"
 
 export interface Job extends ReviewJob {
   task_id: string
@@ -119,6 +120,8 @@ export interface Host {
   notify?: Notify
   /** In place of renewing a user's OAuth tokens at once: a host that does it after its change is saved. */
   renewOAuth?: (origin: string, user: string) => Promise<void> | void
+  localObjects?: LocalObjects
+  fileEffect?: ReturnType<typeof requestEffects>["run"]
 }
 
 /** Core's request handling: sign-in, permissions and every route. It keeps nothing between requests. */
@@ -616,6 +619,8 @@ export class CoreService {
       return this.legacy(prefix, path, get, post, body, current)
     } catch (e) {
       if (isBlastoRuntimeError(e)) throw e
+      if (isRequestEffectPause(e)) throw e
+      if (e instanceof RequestEffectChanged) return failure(409, t("invalid_request", lang))
       // The database could not answer, or a part of Core has not moved to it. Never an invalid request.
       if (e instanceof StorageUnavailable || e instanceof Conflict) return storageFailure(e)
       if (e && typeof e === "object" && "response" in e && (e as { response: Response }).response instanceof Response)
@@ -736,8 +741,9 @@ export class CoreService {
 
   private objectStore() {
     const access = this.host.fleet.fileAccess()
+    const local = "localObjects" in this.host ? this.host.localObjects : undefined
     return { access, storage: new Storage(this.host.env, this.host.ctx.storage, this.host.fleet.get("storage") ?? {},
-      access.nodes, access.secrets, Number(this.host.env.LEASE_TTL) || 120) }
+      access.nodes, access.secrets, Number(this.host.env.LEASE_TTL) || 120, local) }
   }
 
   private async files(request: Request, path: string, current: string, lang: Language) {
@@ -745,6 +751,29 @@ export class CoreService {
     const { access, storage } = this.objectStore()
     const key = path.slice("/api/files".length).replace(/^\//, "")
     const scope = await fileScope(current)
+    const effect = "fileEffect" in this.host ? this.host.fileEffect : undefined
+    const action = () => this.fileRequest(request, storage, key, scope, lang)
+    if (!effect) {
+      try { return await action() }
+      finally { this.host.fleet.saveFileNodes(access.nodes) }
+    }
+    const servers = Object.values(access.nodes).filter(node => node.role === "file_server")
+      .map(node => [node.node_id, node.endpoint_url, !!node.revoked, access.secrets[node.node_id]]).sort()
+    const fingerprint = await hash(JSON.stringify([current, key, request.method, storage.config, servers]))
+    const result = await effect("files", fingerprint, async () => {
+      const answer = await action()
+      return { status: answer.status, headers: [...answer.headers],
+        body: answer.body ? await answer.arrayBuffer() : null,
+        retries: Object.values(access.nodes).flatMap(node => node.retry_at ? [[String(node.node_id), Number(node.retry_at)] as const] : []),
+      }
+    })
+    for (const [id, retry] of result.retries) if (access.nodes[id])
+      access.nodes[id].retry_at = Math.max(access.nodes[id].retry_at ?? 0, retry)
+    this.host.fleet.saveFileNodes(access.nodes)
+    return new Response(result.body, { status: result.status, headers: result.headers })
+  }
+
+  private async fileRequest(request: Request, storage: Storage, key: string, scope: string, lang: Language) {
     const prefix = scope + "/"
     try {
       if (request.method === "GET" && !key) {
@@ -758,27 +787,29 @@ export class CoreService {
       if (request.method === "PUT" || request.method === "POST") {
         const bytes = new Uint8Array(await request.arrayBuffer())
         if (bytes.length > 16000000) return failure(400, t("invalid_request", lang))
-        await storage.object(scoped, "PUT", Array.from(bytes, b => String.fromCharCode(b)).join(""))
-        this.host.fleet.saveFileNodes(access.nodes)
+        let text = ""
+        for (let offset = 0; offset < bytes.length; offset += 30000)
+          text += String.fromCharCode(...bytes.subarray(offset, offset + 30000))
+        await storage.object(scoped, "PUT", text)
         return Response.json({ ok: true, key })
       }
       if (request.method === "GET") {
         if (!await storage.object(scoped, "HEAD")) return failure(404, t("invalid_request", lang))
-        const text = String(await storage.object(scoped, "GET") ?? "")
-        this.host.fleet.saveFileNodes(access.nodes)
-        return new Response(Uint8Array.from(text, c => c.charCodeAt(0)), {
+        const value = await storage.object(scoped, "GET")
+        if (value === undefined) return failure(404, t("invalid_request", lang))
+        const text = String(value), bytes = new Uint8Array(text.length)
+        for (let index = 0; index < bytes.length; index++) bytes[index] = text.charCodeAt(index)
+        return new Response(bytes, {
           headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" } })
       }
       if (request.method === "DELETE") {
         await storage.object(scoped, "DELETE")
-        this.host.fleet.saveFileNodes(access.nodes)
         return Response.json({ ok: true })
       }
       return failure(405, t("invalid_request", lang))
     } catch (e) {
-      this.host.fleet.saveFileNodes(access.nodes)
       // A policy runtime failure is a service failure, not an invalid file request.
-      if (isBlastoRuntimeError(e)) throw e
+      if (isBlastoRuntimeError(e) || e instanceof StorageUnavailable || e instanceof Conflict) throw e
       return failure(400, t("invalid_request", lang))
     }
   }

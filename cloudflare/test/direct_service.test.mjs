@@ -83,6 +83,7 @@ async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
   }
   const object = await sender("object"), database = await sender("database"), unknown = await sender("unknown")
   const late = await sender("late"), stale = await sender("stale")
+  const raw = async (name, path, init) => (await mf.getWorker(name)).fetch("https://core.test" + path, init)
   const call = (method, step, body, send = object) =>
     send("/api/migration/" + step, { method, body: method === "POST" ? body ?? {} : undefined, headers: { "X-Blasto-Migration-Secret": secret } })
   const run = async (...args) => {
@@ -91,8 +92,26 @@ async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
   }
   const tick = async (name = "database") => (await mf.getWorker(name)).scheduled({ cron: "* * * * *" })
   const mark = async () => (await sql("SELECT v FROM core_meta WHERE k='moved'")).map(row => JSON.parse(row.v))
-  return { object, database, unknown, late, stale, call, run, sql, tick, mark }
+  return { object, database, unknown, late, stale, call, run, sql, tick, mark, raw }
 }
+
+for (const [backend, skip] of backends) test("files remain private after moving to " + backend, { skip }, async t => {
+  const { raw, sql, run } = await pair(t, backend)
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const headers = { Authorization: "Bearer admin-token" }
+  const bytes = new Uint8Array([0, 42, 127, 128, 255]), path = "/api/files/folder/example.bin"
+  assert.equal((await raw("object", path, { method: "PUT", headers, body: bytes })).status, 200)
+  const moved = await run("--skip-backup")
+  assert.equal(moved.code, 0, moved.lines.join("\n"))
+  const send = (url, method = "GET", body, extra = {}) => raw("database", url, { method, body, headers: { ...headers, ...extra } })
+  assert.deepEqual(await (await send("/api/files")).json(), { keys: ["folder/example.bin"] })
+  assert.deepEqual(new Uint8Array(await (await send(path)).arrayBuffer()), bytes)
+  assert.equal((await send(path, "GET", undefined, { "X-Blasto-User-Id": "file-peer" })).status, 404)
+  assert.equal((await send(path, "PUT", new Uint8Array([3, 4]))).status, 200)
+  assert.deepEqual(new Uint8Array(await (await send(path)).arrayBuffer()), new Uint8Array([3, 4]))
+  assert.equal((await send(path, "DELETE")).status, 200)
+  assert.equal((await send(path)).status, 404)
+})
 
 for (const [backend, skip] of backends) test("the Worker answers from the database once the move is checked, on " + backend, { skip }, async t => {
   const { object, database, unknown, late, stale, call, run, sql, tick, mark } = await pair(t, backend)
