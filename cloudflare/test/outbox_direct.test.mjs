@@ -22,9 +22,10 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
       return Response.json({ access_token: "access-" + renewals.length, refresh_token: "refresh-" + renewals.length, expires_in: 3600 })
     }
     if (request.url !== "https://api.cloudflare.com/client/v4/accounts/acct/email/sending/send") return Response.error()
-    await mail.meanwhile?.()
+    const message = await request.json()
+    await mail.meanwhile?.(message)
     if (mail.fail) return Response.json({ success: false }, { status: 500 })
-    sent.push(await request.json())
+    sent.push(message)
     return Response.json({ success: true })
   }
   const { ok } = await start(t, backend, { outbound, bindings: { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
@@ -191,12 +192,14 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
     assert.deepEqual([await github(), await rows()], [[["theirs", "gh-theirs"]], []])
   })
 
-  await t.test("a row taken late in a pass gets its whole lease", async () => {
-    await queue(email("Slow"), "k-slow")
-    await queue(email("After"), "k-after")
+  await t.test("each row in a claimed batch gets its whole lease at dispatch", async () => {
+    const slow = await queue(email("Slow fixture"), "k-slow")
+    const after = await queue(email("After fixture"), "k-after")
     const leases = []
-    mail.meanwhile = async () => {
-      leases.push(...(await rows()).filter(row => row.lease_until != null).map(row => Number(row.lease_until) - Date.now()))
+    mail.meanwhile = async message => {
+      const id = message.text.includes("Slow fixture") ? slow : after
+      const row = (await rows()).find(candidate => candidate.id === id)
+      leases.push(Number(row.lease_until) - Date.now())
       await new Promise(resolve => setTimeout(resolve, 1500))
     }
     assert.equal(await drain(), 2)

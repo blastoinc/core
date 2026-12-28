@@ -95,7 +95,7 @@ async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
 }
 
 for (const [backend, skip] of backends) test("the Worker answers from the database once the move is checked, on " + backend, { skip }, async t => {
-  const { object, database, unknown, late, stale, call, run, sql, tick, mark } = await pair(t, backend)
+  const { object, database, unknown, late, stale, call, run, sql, tick, mark } = await pair(t, backend, { ttl: "5" })
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
 
   // Before the move the Durable Object holds everything: a task, and a worker that took another one and went quiet.
@@ -123,7 +123,8 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
   })
 
   await t.test("a copy alone does not mark the database", async () => {
-    // The worker takes a job and is not heard from again. Core is frozen before its lease of a second runs out.
+    // The worker takes a job and is not heard from again. Its heartbeat keeps setup time out of the lease check.
+    assert.equal((await object("/api/nodes/d-old/heartbeat", { method: "POST", token: old, body: {} })).status, 200)
     const claimed = await object("/api/nodes/d-old/claim", { method: "POST", token: old, body: {} })
     assert.equal((await call("POST", "freeze")).status, 200)
     assert.ok(claimed.body?.task, JSON.stringify(claimed.body))
@@ -157,7 +158,7 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
     // A reader sees a job whose lease ran out as given back already. What is stored changes with the clock.
     const stored = async () => (await sql("SELECT status, lease_id FROM core_jobs WHERE task_id=?", [taken]))[0]
     assert.equal((await stored()).status, "running")
-    await sleep(1200)
+    await sleep(5200)
     assert.equal((await stored()).status, "running")
     await tick()
     assert.deepEqual(await stored(), { status: "waiting", lease_id: null })
