@@ -6,7 +6,7 @@ import { backends } from "./fixtures/direct.mjs"
 import { TABLES } from "./fixtures/legacy_source.mjs"
 import { pair, unavailable } from "./fixtures/service.mjs"
 
-const scenarios = ["catalog", "credentials", "device-bridge", "vcs-and-ai"]
+const scenarios = ["catalog", "credentials", "device-bridge", "vcs-and-keys", "voice-and-workers-ai", "unsupported"]
 for (const [backend, skip] of backends) for (const scenario of scenarios)
 test(`connector settings use the selected database for ${scenario} on ${backend}`, { skip, timeout: 120_000 }, async t => {
   const upstream = [], github = { access_token: "github-settings-token", refresh_token: "github-settings-refresh", expires_in: 30 }
@@ -45,11 +45,11 @@ test(`connector settings use the selected database for ${scenario} on ${backend}
   const bob = { "X-Blasto-User-Id": "settings-bob" }
   const openai = "openai-settings-1234"
   await ok(object, "/api/users", writes("POST", { id: "settings-bob", username: "settings-bob" }))
-  const bobToken = scenario === "vcs-and-ai" ? (await ok(object, "/api/users/settings-bob/token", writes("POST"))).token : undefined
+  const bobToken = scenario === "voice-and-workers-ai" ? (await ok(object, "/api/users/settings-bob/token", writes("POST"))).token : undefined
   const saved = scenario === "catalog" || scenario === "credentials" ?
     await ok(object, "/api/connections", writes("POST", { provider: "openai", token: openai })) : undefined
   let account
-  if (scenario === "catalog" || scenario === "vcs-and-ai") {
+  if (scenario === "catalog" || scenario === "unsupported") {
     const oauth = "/api/connectors/oauth/github/"
     const { state } = await ok(object, oauth + "start", writes("POST", { account_label: "Repository account" }))
     const connected = await ok(object, oauth + "callback", writes("POST", { state, code: "settings-code" }))
@@ -114,7 +114,7 @@ test(`connector settings use the selected database for ${scenario} on ${backend}
     assert.equal((await ok(late, "/api/connectors/apple/device-bridge")).mode, "snapshot")
   })
 
-  if (scenario === "vcs-and-ai") await t.test("version-control and AI settings work without upstream calls", async () => {
+  if (scenario === "vcs-and-keys") await t.test("version-control and model keys work without upstream calls", async () => {
     assert.deepEqual((await ok(database, "/api/vcs/providers")).providers, ["github", "bitbucket", "origin"])
     assert.deepEqual(await ok(database, "/api/vcs/bindings", writes("POST", { product: "bots", repo: "example/project" })),
       { bots: { provider: "github", repo: "example/project" } })
@@ -129,6 +129,9 @@ test(`connector settings use the selected database for ${scenario} on ${backend}
     await ok(database, global, writes("DELETE"))
     await ok(late, personal, writes("DELETE", {}, bob))
     assert.ok(Array.isArray((await ok(database, "/api/ai/models")).providers))
+  })
+
+  if (scenario === "voice-and-workers-ai") await t.test("voice and Workers AI settings keep user scope", async () => {
     const voice = await ok(database, "/api/voice-models", writes("PUT", { default_model: "grok-voice" }, bob))
     assert.deepEqual(await ok(late, "/api/voice-models", { headers: bob }), voice)
     assert.notEqual((await ok(late, "/api/voice-models")).default_model, voice.default_model)
@@ -145,7 +148,9 @@ test(`connector settings use the selected database for ${scenario} on ${backend}
     assert.equal((await ok(late, "/api/workers-ai/status")).connected, false)
     await ok(late, "/api/workers-ai/disconnect", writes("POST", {}, bob))
     assert.equal((await ok(database, "/api/workers-ai/status", { headers: bob })).connected, false)
+  })
 
+  if (scenario === "unsupported") await t.test("unsupported connector methods keep the database refusal", async () => {
     for (const [path, method] of [["/api/connectors/accounts/" + account.id + "/test", "GET"],
       ["/api/connectors/mail/send", "PUT"], ["/api/github/pulls/merge", "GET"]])
       assert.deepEqual(await database(path, method === "GET" ? {} : writes(method)), { status: 503, retry: "5", body: unavailable })
