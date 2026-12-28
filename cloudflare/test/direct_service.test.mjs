@@ -543,6 +543,78 @@ for (const [backend, skip] of backends) test("app model calls commit their usage
   })
 })
 
+for (const [backend, skip] of backends) test("worker model calls follow the current node and lease on " + backend, { skip }, async t => {
+  const calls = [], user = "model-owner", node = "remote-model-node", model = "gpt-6.3-astra"
+  const cloudModel = "@cf/test", workerChat = "/api/nodes/ai-chat", workersAI = "/api/nodes/workers-ai"
+  let retireLease
+  const { object, database, late, run, sql } = await pair(t, backend, {
+    ttl: "120", extraBindings: { BLASTO_CONNECTOR_KEY: "worker-model-fixture" },
+    outbound: async request => {
+      const url = new URL(request.url)
+      if (!["api.openai.com", "api.cloudflare.com"].includes(url.hostname)) return
+      const key = request.headers.get("Authorization")
+      const viewer = key === "Bearer worker-model-installation" ? "owner" : user
+      const [row] = await sql("SELECT data FROM core_trust WHERE user_id=?", [viewer])
+      const count = row ? JSON.parse(row.data).counts?.["user/daily"]?.counts.tool_calls : undefined
+      calls.push({ key, url: url.hostname, mode: request.headers.get("X-Blasto-Speed-Mode"), admitted: count })
+      if (key === "Bearer worker-model-cloud") await retireLease()
+      return Response.json({ choices: [{ message: { content: "A provider reply" } }], usage: { total_tokens: 5 } })
+    },
+  })
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const delegated = { "X-Blasto-User-Id": user }
+  const post = (body, extra = {}) => ({ method: "POST", body, ...extra })
+  async function expect(send, path, init, status = 200) {
+    const answer = await send(path, init)
+    assert.equal(answer.status, status, JSON.stringify([path, answer.body]))
+    return answer.body
+  }
+  const config = { allow_paid_fallback: true, providers: {
+    team: { type: "openai_compatible", model, options: { base_url: "https://api.openai.com/v1", api_key_env: "OPENAI_API_KEY" } },
+    workers_ai: { model: cloudModel },
+  } }
+  await expect(object, "/api/users", post({ id: user, username: user }))
+  await expect(object, "/api/config", { method: "PUT", body: config })
+  await expect(object, "/api/config", { method: "PUT", body: config, headers: delegated })
+  await expect(object, "/api/ai/keys/user/openai", { method: "PUT", body: { api_key: "worker-model-provider" }, headers: delegated })
+  await expect(object, "/api/workers-ai/connect", post({ account_id: "core", token: "worker-model-installation" }))
+  await expect(object, "/api/workers-ai/connect", post({ account_id: "customer", token: "worker-model-cloud" }, { headers: delegated }))
+  const { token } = await expect(object, "/api/nodes/tokens", post({}))
+  await expect(object, "/api/nodes/register", post({ node_id: node, ai_proxy: true, providers: ["team", "workers_ai"],
+    requires_env: { team: "OPENAI_API_KEY" }, max_concurrency: 2 }, { token }))
+  const moved = await run("--skip-backup")
+  assert.equal(moved.code, 0, moved.lines.join("\n"))
+
+  const messages = [{ role: "user", content: "A model request" }]
+  const cloud = { model: cloudModel, messages, owner_user_id: "owner" }
+  const chat = { model, provider: "team", messages, proxy: { url: "https://untrusted.test" }, owner_user_id: "owner" }
+  await expect(database, workersAI, post(cloud, { token: "wrong" }), 401)
+  await expect(database, workerChat, post(chat, { token }), 403)
+  assert.deepEqual((await expect(database, workersAI, post(cloud, { token }))).choices, [{ message: { content: "A provider reply" } }])
+
+  await expect(database, "/api/tasks/submit", post({ id: "model-task", prompt: "A task", provider: "team", model, speed_mode: "fast" },
+    { headers: delegated }))
+  const lease = await expect(late, "/api/nodes/" + node + "/claim", post({}, { token }))
+  assert.equal(lease.task.owner_user_id, user)
+  await expect(database, workersAI, post({ ...cloud, lease_id: "foreign" }, { token }), 403)
+  await expect(database, workerChat, post({ ...chat, lease_id: "foreign" }, { token }), 403)
+  assert.deepEqual((await expect(database, workerChat, post({ ...chat, lease_id: lease.lease_id }, { token }))).choices,
+    [{ message: { content: "A provider reply" } }])
+
+  retireLease = () => expect(late, "/api/nodes/" + node + "/complete", post({ status: "completed", lease_id: lease.lease_id }, { token }))
+  const denied = await expect(database, workersAI, post({ ...cloud, lease_id: lease.lease_id }, { token }), 403)
+  assert.doesNotMatch(JSON.stringify(denied), /A provider reply/)
+  assert.deepEqual(calls, [
+    { key: "Bearer worker-model-installation", url: "api.cloudflare.com", mode: null, admitted: 1 },
+    { key: "Bearer worker-model-provider", url: "api.openai.com", mode: "fast", admitted: 2 },
+    { key: "Bearer worker-model-cloud", url: "api.cloudflare.com", mode: null, admitted: 3 },
+  ])
+  const audit = await sql("SELECT data FROM core_audit WHERE user_id=? AND kind='trust' ORDER BY id", [user])
+  assert.deepEqual(audit.map(row => JSON.parse(row.data)).filter(row => row.action === "model.infer")
+    .map(row => [row.task_id, row.decision]), [["model-task", "allow"], ["model-task", "completed"],
+    ["model-task", "allow"], ["model-task", "completed"]])
+})
+
 for (const [backend, skip] of backends) test("what a request keeps beside the state, on " + backend, { skip }, async t => {
   const admin = { down: false, calls: 0 }, mail = []
   const { object, database, run, sql, tick } = await pair(t, backend, { ttl: "120", admin, mail })

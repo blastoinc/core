@@ -1,4 +1,5 @@
 import { ask } from "../blasto-policy"
+import type { WorkerModelScope } from "../ai_provider"
 import { CHUNKS, EVENT_KEY, homeOf, KEYS, legacyRows, LISTS, sha256, SPLIT, type Row } from "./legacy"
 import { Conflict, lockGuard, retrying, type SqlValue, type Statement, type Store } from "./store"
 
@@ -233,6 +234,7 @@ export class Unit {
   private sealed = new Map<string, unknown>()
   private locks = new Map<string, number>()
   private counted = new Set<string>()
+  private heldRows = new Set<string>()
   private changed = false
   private done = false
   private extra: Statement[] = []
@@ -372,6 +374,23 @@ export class Unit {
     this.counted.add(project)
   }
 
+  private holdRow(section: string, table: string, keys: Record<string, SqlValue>) {
+    const rows = this.stored.get(section)
+    if (!rows) throw this.miss(section)
+    const id = keyOf(table, keys)
+    if (!rows.has(id)) throw new Conflict("revision")
+    this.heldRows.add(id)
+  }
+
+  holdNode(id: string) { this.holdRow("doc:nodes", "core_nodes", { id }) }
+
+  /** A worker token, node and active claim authorize a paid model request. */
+  holdModelWorker({ node, token, claim }: WorkerModelScope) {
+    this.holdNode(node)
+    this.holdRow("doc:tokens", "core_node_tokens", { id: token })
+    if (claim) this.holdRow("doc:queues", "core_jobs", { project_id: claim.project, task_id: claim.task })
+  }
+
   /**
    * Statements for rows outside the state, written in the same atomic write as the state: all of
    * it is kept, or none. Without a change to the state they are written on their own.
@@ -502,6 +521,7 @@ export class Unit {
       }
       this.lists(before, after, deletes, inserts, touch)
       for (const item of unchanged) if (item.table === "core_projects" && this.counted.has(String(item.row.id))) touched.add(item)
+      for (const item of unchanged) if (this.heldRows.has(keyOf(item.table, item.row))) touched.add(item)
       // Parts, events and the like have no revision of their own. A change to one moves the revision of the row
       // it belongs to, so it fails if that row was changed or deleted in the meantime.
       for (const parent of touched) {

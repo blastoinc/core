@@ -7,7 +7,7 @@ import { scrub } from "./redaction"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import { boundAttachments, contextOptions, enforceContext, jobAttachments } from "./context_limit"
 import { aiFailure, aiMessages, aiReply, type Plan } from "./ai_route"
-import { fetchChat, type AppModelEffects, type ChatAnswer, type ChatResult } from "./ai_provider"
+import { fetchChat, type ModelEffects, type ModelMetering, type WorkerModelScope, type ChatAnswer, type ChatResult } from "./ai_provider"
 import { seal, unseal } from "./vault"
 import type { Language } from "./languages"
 import { t } from "./i18n"
@@ -361,10 +361,10 @@ function modelPool(s: Data, now: number, ttl: number, user?: Data) {
 
 function liveClaim(s: Data, node: string, d: Data, now: number) {
   const jobs = Object.entries<Data>(s.queues).flatMap(([project, queue]) =>
-    Object.values<Data>(queue).filter(job => job.status === "running" && job.node_id === node &&
+    Object.entries<Data>(queue).filter(([, job]) => job.status === "running" && job.node_id === node &&
       job.lease_id && job.lease_expires_at > now &&
       (d.task_id === undefined || d.task_id === job.task_id) &&
-      (d.lease_id === undefined || d.lease_id === job.lease_id)).map(job => ({ project, job })))
+      (d.lease_id === undefined || d.lease_id === job.lease_id)).map(([task, job]) => ({ project, task, job })))
   return jobs.length === 1 ? jobs[0] : undefined
 }
 
@@ -660,31 +660,37 @@ export class Fleet {
   }
 
   // Called after worker authorization, outside the fleet storage transaction.
-  async workersAI({ model, messages, metering }: Data, lang: Language, current = "owner") {
+  async workersAI({ model, messages, metering }: Data, lang: Language, current = "owner", effects?: ModelEffects) {
     const ai = this.aiCredentials(current)
-    if (!ai) return reject(lang)(503)
-    const url = "https://api.cloudflare.com/client/v4/accounts/" + ai.account_id + "/ai/v1/chat/completions"
-    return this.postChat(url, ai.token, { model, messages }, metering, lang, current)
+    const url = ai && "https://api.cloudflare.com/client/v4/accounts/" + ai.account_id + "/ai/v1/chat/completions"
+    return this.postChat(url ?? undefined, ai?.token ?? "", { model, messages }, metering, lang, current, "standard", effects)
   }
 
-  async providerChat({ model, messages, metering, proxy, owner_user_id }: Data, lang: Language) {
+  async providerChat({ model, messages, metering, proxy, owner_user_id }: Data, lang: Language, effects?: ModelEffects) {
     const accounts = this.connections("", owner_user_id).selected(proxy.project) ?? []
     const target = this.aiKeys.proxy(proxy.name, proxy.spec, owner_user_id, accounts)
-    if (!target) return reject(lang)(503)
     const payload: Data = { model, messages }
-    if (target.provider.id === "openai" && ["fast", "speed"].includes(proxy.speed_mode))
+    if (target?.provider.id === "openai" && ["fast", "speed"].includes(proxy.speed_mode))
       payload.service_tier = "priority"
-    return this.postChat(target.url, target.key, payload, metering, lang, owner_user_id, proxy.speed_mode)
+    return this.postChat(target?.url, target?.key ?? "", payload, metering, lang, owner_user_id, proxy.speed_mode, effects)
   }
 
-  private async postChat(url: string, token: string, payload: Data, metering: Data, lang: Language,
-    current: string, mode = "standard") {
-    const result = await this.exchangeChat(url, token, payload, metering, current, mode)
+  private async postChat(url: string | undefined, token: string, payload: Data, metering: Data, lang: Language,
+    current: string, mode = "standard", effects?: ModelEffects) {
+    let result: ChatAnswer
+    if (effects) {
+      const vault = this.connections("", current), signal = effects.signal()
+      const fingerprint = await hash(JSON.stringify([current, url, token, mode, payload, metering.worker]))
+      result = await effects.call("worker", fingerprint, current, metering as ModelMetering, async () =>
+        url ? fetchChat(url, token, payload, mode, message => scrub(vault.redact(message)), signal) : 503)
+    } else {
+      result = url ? await this.exchangeChat(url, token, payload, metering, current, mode) : 503
+    }
     return typeof result === "number" ? reject(lang)(result) : json({ choices: [{ message: result.message }] })
   }
 
   /** Answer an app's AI request with the first provider that has a key and replies in the expected shape. */
-  async routeAI(body: Data, plan: Plan, current: string, source: string, lang: Language, effects?: AppModelEffects) {
+  async routeAI(body: Data, plan: Plan, current: string, source: string, lang: Language, effects?: ModelEffects) {
     const vault = this.connections("", current)
     const accounts = vault.selected("default") ?? []
     const targets = plan.providers.flatMap(id => {
@@ -706,7 +712,7 @@ export class Fleet {
       const payload = { model, messages, max_completion_tokens: plan.max_tokens,
         ...(id === "openai" && { reasoning_effort: plan.effort, response_format: { type: "json_object" } }) }
       const result = effects
-        ? await effects.call(String(index), fingerprint, current, reserve,
+        ? await effects.call(String(index), fingerprint, current, { job: {}, reserve },
           () => fetchChat(url, key, payload, "standard", message => scrub(vault.redact(message)), signal))
         : await this.exchangeChat(url, key, payload, { job: {}, reserved: reserve() }, current, "standard", signal)
       const reply = typeof result === "number" ? null : aiReply(body.task, String(result.message.content))
@@ -1486,7 +1492,7 @@ export class Fleet {
 
   run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data,
     readable: (project: string) => boolean = () => true, current = "owner", ownerName?: string, lang: Language = "en",
-    origin = "", readSettings = false, github?: { owner: string; accounts: Data[] }) {
+    origin = "", readSettings = false, github?: { owner: string; accounts: Data[] }, deferModelUsage = false) {
     const { before, s } = this.read()
     this.restore(s)
     const heartbeat = method === "POST" && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(url.pathname)
@@ -1499,7 +1505,7 @@ export class Fleet {
     const previous = heartbeat && updateSnapshot()
     const recovery = s.recoveries?.at(-1)
     const tenant = admin ? tenantRoute(s, method, url.pathname, d, current, ownerName) : undefined
-    const response = tenant ?? this.dispatch(s, url, method, d, admin, token, digest, legacy, readable, lang, current, origin, readSettings, github)
+    const response = tenant ?? this.dispatch(s, url, method, d, admin, token, digest, legacy, readable, lang, current, origin, readSettings, github, deferModelUsage)
     if ((method === "GET" && url.pathname !== "/api/updates/status") || url.pathname === "/api/nodes/secrets") return response
     const changed = heartbeat && previous !== updateSnapshot()
     if (heartbeat && response?.ok && recovery === s.recoveries?.at(-1)) {
@@ -1674,6 +1680,7 @@ export class Fleet {
     origin: string,
     readSettings = false,
     github?: { owner: string; accounts: Data[] },
+    deferModelUsage = false,
   ) {
     const fail = reject(lang)
     const path = url.pathname,
@@ -1682,7 +1689,7 @@ export class Fleet {
     const { nodes, tokens } = s
     const worker = path.match(/^\/api\/nodes\/([\w.-]+)\/(heartbeat|claim|complete)$/)
     const name = worker?.[1] ?? d.node_id
-    const entry = tokens[token.split(".")[0]]
+    const tokenId = token.split(".")[0], entry = tokens[tokenId]
     const register = path === "/api/nodes/register"
     const fetchSecrets = method === "POST" && path === "/api/nodes/secrets"
     const chat = path === "/api/nodes/ai-chat"
@@ -1698,13 +1705,14 @@ export class Fleet {
         if (!entry.node_id || !node || ["model_server", "file_server"].includes(node.role) || node.revoked || now - node.last_heartbeat >= ttl)
           return fail(403)
         if (chat && (!d.lease_id || nodeStatus(node, now, ttl) === "offline")) return fail(403)
-        let uid = current, job: Data = {}
+        let uid = current, job: Data = {}, held: WorkerModelScope["claim"]
         if (path !== "/api/nodes/model-release" && ("lease_id" in d || "task_id" in d ||
             Object.values<Data>(s.queues).some(q => Object.values<Data>(q).some(j =>
               j.node_id === entry.node_id && j.status === "running")))) {
           const claim = liveClaim(s, entry.node_id, d, now)
           if (!claim) return fail(403)
           job = claim.job
+          held = { project: claim.project, task: claim.task, lease: job.lease_id }
           uid = job.owner_user_id ?? "owner"
           if (chat) {
             valid(modelId(d.model) && Array.isArray(d.messages) && d.messages.length)
@@ -1718,8 +1726,15 @@ export class Fleet {
         if (path !== "/api/nodes/model-release") {
           const vault = this.connections(token, uid)
           const policy = new Trust(s, uid, now, "worker", v => scrub(vault.redact(v, true)))
-          const reserved = policy.reserveRun(job, "model.infer", { model: d.model, messages: d.messages }, this.env)
-          d.metering = { job: context(job), reserved }
+          const reserve = () => policy.reserveRun(job, "model.infer", { model: d.model, messages: d.messages }, this.env)
+          d.metering = deferModelUsage ? {
+            job: context(job), worker: { node: entry.node_id, token: tokenId, claim: held },
+            reserve: () => {
+              const usage = reserve()
+              this.write(JSON.stringify(s))
+              return usage
+            },
+          } satisfies ModelMetering : { job: context(job), reserved: reserve() }
         }
         d.owner_user_id = uid
         if (chat) return json({ ok: true })
@@ -2349,6 +2364,7 @@ export class Fleet {
           if (j.workspace_affinity) homes[j.workspace_affinity] = name
           const lease = { node_id: name, lease_id: crypto.randomUUID(), lease_expires_at: now + ttl }
           Object.assign(j, lease, { status: "running", events: [] })
+          this.state.holdNode?.(name)
           if (projects[project]?.max_active_tasks) this.state.hold?.(project)
           const uid = j.owner_user_id ?? "owner"
           const { prompt_snippet } = this.connections("", uid).context(project, true)

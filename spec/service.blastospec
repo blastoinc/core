@@ -1953,7 +1953,7 @@
             "messages": { "type": "array", "required": true }
           },
           "response_fields": { "choices": { "type": "array" } },
-          "notes": "Serve approved HTTP providers through Core using a live lease and the job owner's effective credential. Restrict destinations, models and permissions and reserve model.infer usage before dispatch. The provider's copy of messages follows the prompt-compression rule. See spec/ai-models.blastospec."
+          "notes": "Serve approved HTTP providers through Core using a live lease and the job owner's effective credential. Restrict destinations, models and permissions and reserve model.infer usage before dispatch. When Core serves from D1 or MySQL, admission checks the current node, token and job revision in the same write as the reservation. Core accounts for observed usage and rechecks the lease before returning the reply. The provider's copy of messages follows the prompt-compression rule. See spec/ai-models.blastospec."
         },
         {
           "method": "POST",
@@ -1991,7 +1991,7 @@
           "method": "POST",
           "path": "/api/nodes/workers-ai",
           "auth": "worker_token",
-          "notes": "Implemented. Proxy model and messages with server-side Cloudflare credentials. Both runtimes accept lease_id for concurrent claims and select credentials from the live job. Without a claim, credentials belong to the worker token issuer. The provider's copy of messages follows the prompt-compression rule."
+          "notes": "Implemented. Proxy model and messages with server-side Cloudflare credentials. Both runtimes accept lease_id for concurrent claims and select credentials from the live job. Without a claim, credentials belong to the worker token issuer. When Core serves from D1 or MySQL, the same transaction checks the live node and applicable lease or idle state and reserves usage before dispatch. Core accounts for observed usage and rechecks the worker before returning the reply. The provider's copy of messages follows the prompt-compression rule."
         },
         {
           "method": "GET",

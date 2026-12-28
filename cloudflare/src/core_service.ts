@@ -21,7 +21,7 @@ import { checkpointKey, latestCheckpoint, saveCheckpoint } from "./state_sync"
 import * as sso from "./sso"
 import * as idp from "./idp"
 import { AI_ROUTE, aiPlan, aiRefusal } from "./ai_route"
-import type { AppModelEffects } from "./ai_provider"
+import type { ModelEffects } from "./ai_provider"
 import { Access, CHAT_PATH, chatSetting, isTheme, MFA_COOKIE, savePreference, THEME_PATH, themeCookie, userChatSendMode, userPreferences, userTheme, type Caller } from "./access"
 import { account, cookie, cookieSession, endSessions, equal, hash, legacyGithub, liveSession, sessionCookie, signedIn, type Owner } from "./auth"
 import { Refused, hasPermission } from "./rbac"
@@ -125,7 +125,7 @@ export interface Host {
   renewOAuth?: (origin: string, user: string) => Promise<void> | void
   githubRepos?: (user: string) => GitHubRepoHooks
   vcsDispatch?: VcsRequestEffect
-  appModels?: AppModelEffects
+  modelEffects?: ModelEffects
 }
 
 /** Core's request handling: sign-in, permissions and every route. It keeps nothing between requests. */
@@ -155,6 +155,7 @@ export class CoreService {
     const refuse = (status: number) => trust || schedules ? Response.json({ ok: false, api_version: "v1",
       code: status === 401 ? "unauthorized" : "forbidden", error: t("rejected", lang) }, { status }) : contract ? reply({}, status) : failure(status, t("rejected", lang))
     try {
+      const modelEffects = "modelEffects" in this.host ? this.host.modelEffects : undefined
       const digest = await hash(token)
       const owner: Owner | null = this.host.fleet.get("owner")
       if (post && !owner && path === "/api/auth/password") path = "/auth/setup"
@@ -374,8 +375,7 @@ export class CoreService {
           if (!post) return refuse(405)
           const plan = aiPlan(body, caller.kind === "service", app?.app)
           if (plan.status !== 200) return aiRefusal(plan.status, lang)
-          const effects = "appModels" in this.host ? this.host.appModels : undefined
-          return await this.host.fleet.routeAI(body, plan, current, source, lang, effects)
+          return await this.host.fleet.routeAI(body, plan, current, source, lang, modelEffects)
         }
         if (path.startsWith("/api/license/")) return await this.host.licensing.handle(request.method, path, body, lang)
         if (Access.handles(path))
@@ -575,6 +575,7 @@ export class CoreService {
           request.headers.get("X-Blasto-Surface") ?? "",
           !!caller && hasPermission(caller.user, "settings:read"),
           github,
+          !!modelEffects,
         )
       // Worker status reads advance timers and may schedule the next batch.
       const res = readOnly ? execute() : this.host.ctx.storage.transactionSync(execute)
@@ -614,8 +615,8 @@ export class CoreService {
         }
       }
       if (admin && get && path === "/api/events") return this.host.subscribe(pid)
-      if (res?.ok && post && path === "/api/nodes/ai-chat") return await this.host.fleet.providerChat(body, lang)
-      if (res?.ok && post && path === "/api/nodes/workers-ai") return await this.host.fleet.workersAI(body, lang, body.owner_user_id)
+      if (res?.ok && post && path === "/api/nodes/ai-chat") return await this.host.fleet.providerChat(body, lang, modelEffects)
+      if (res?.ok && post && path === "/api/nodes/workers-ai") return await this.host.fleet.workersAI(body, lang, body.owner_user_id, modelEffects)
       if (res?.ok && post && path === "/api/nodes/container" && this.host.fleet.containerBinding) {
         const { node } = await res.clone().json<{ node: Record<string, unknown> }>()
         await this.host.fleet.launch(node, url, body.value)

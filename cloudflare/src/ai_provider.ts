@@ -6,9 +6,21 @@ export type ChatResult = { message: Data; usage?: Data }
 export type ChatAnswer = ChatResult | number
 
 /** The database provides a committed admission before it sends a model request. */
-export interface AppModelEffects {
-  signal(timeoutMs: number): AbortSignal
-  call(step: string, fingerprint: string, user: string, reserve: () => Data, perform: () => Promise<ChatAnswer>): Promise<ChatAnswer>
+export interface WorkerModelScope {
+  node: string
+  token: string
+  claim?: { project: string; task: string; lease: string }
+}
+
+export interface ModelMetering {
+  job: Data
+  reserve: () => Data
+  worker?: WorkerModelScope
+}
+
+export interface ModelEffects {
+  signal(timeoutMs?: number): AbortSignal
+  call(step: string, fingerprint: string, user: string, metering: ModelMetering, perform: () => Promise<ChatAnswer>): Promise<ChatAnswer>
 }
 
 /** The network and response parsing half of a chat. The caller owns usage and audit. */
