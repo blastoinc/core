@@ -605,7 +605,9 @@ def operation(a, route, method, d, http):
         **{k: re.sub(r"{(\w+)}", lambda m: filled[m[1]], v) for k, v in plan["headers"].items()},
     }
     if plan["basic"]:
-        h["Authorization"] = "Basic " + base64.b64encode(f"{plan['basic']}:{filled[plan['secret']]}".encode()).decode()
+        # Some services want the key as the user name. The plan then holds the whole pair and names no secret.
+        pair = f"{plan['basic']}:{filled[plan['secret']]}" if plan["secret"] else plan["basic"].replace("{token}", token)
+        h["Authorization"] = "Basic " + base64.b64encode(pair.encode()).decode()
     ops = CATALOG[p].get("operations", {})
     body = d.get("input", {})
     if route in ("actions/invoke", "test"):

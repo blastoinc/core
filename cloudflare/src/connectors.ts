@@ -500,7 +500,9 @@ async function operation(a: Account, route: string, method: string, d: Data, bas
     "User-Agent": "Blasto Core",
     ...Object.fromEntries(Object.entries(plan.headers).map(([k, v]) => [k, v.replace(/{(\w+)}/g, (_, name) => values[name])])),
   }
-  if (plan.basic) headers.Authorization = "Basic " + b64(encode(plan.basic + ":" + values[plan.secret]))
+  // Some services want the key as the user name. The plan then holds the whole pair and names no secret.
+  if (plan.basic) headers.Authorization = "Basic " + b64(encode(plan.secret ? plan.basic + ":" + values[plan.secret] :
+    plan.basic.replace("{token}", () => token)))
   if (plan.exchange === "aws") Object.assign(headers, await awsHeaders(url, "sts", plan.region, c as AwsKeys))
   const result = await http(url, method, headers, method === "GET" ? undefined : JSON.stringify(body)).catch((e) => {
     if (e instanceof HttpError) e.exchanged = exchanged

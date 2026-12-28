@@ -75,13 +75,13 @@ Use `account_id` in query parameters for reads and JSON for writes. Repeat reque
 | Chat & Messaging | Install Slack, Discord, Teams or Zoom in the target organization. Try Slack channels or Teams teams with the necessary read permissions. |
 | Projects & Docs | Share Notion pages with the integration. For tasks supply the team, board or list as `list_id` for Linear, Monday.com, ClickUp and Trello. Use `project_id` for Asana, and the project key in `project_id` for Jira. Jira sign-in also needs `cloud_id`, and an API token uses the saved site instead. Trello uses manual credentials. |
 | Code & Ops | Authorize GitHub, GitLab, Bitbucket, Sentry, Datadog or PagerDuty. Verify organization access. GitHub supports the repos action. |
-| Business & Billing | Start with a sandbox for HubSpot, Salesforce, Zendesk, Intercom, Stripe Connect, QuickBooks or Shopify. QuickBooks sign-in saves the company ID. A pasted token needs `realm_id`. |
-| Files & Design | Grant file metadata access to Dropbox and Box. Verify Figma using the profile action. Calendly and Airtable, listed under their own categories, use the same action. |
-| Hosting & Cloud | Register the matching Cloudflare, Vercel, Azure, Google Cloud, DigitalOcean, Netlify or Supabase app and verify resource visibility. |
+| Business & Billing | Start with a sandbox for HubSpot, Salesforce, Zendesk, Intercom, Stripe Connect, QuickBooks or Shopify. QuickBooks sign-in saves the company ID. A pasted token needs `realm_id`. Square, WooCommerce, Shippo, EasyPost and Freshdesk take a pasted key. A WooCommerce store must use HTTPS and can be in a folder of a site. |
+| Files & Design | Grant file metadata access to Dropbox and Box. Verify Figma using the profile action. Calendly and Airtable, listed under their own categories, use the same action. Cloudinary and Mux take a key and its secret. |
+| Hosting & Cloud | Register the matching Cloudflare, Vercel, Azure, Google Cloud, DigitalOcean, Netlify or Supabase app and verify resource visibility. bunny.net takes the API key of the account, not the password of a storage zone. |
 
 ### Service details
 
-`GET /api/connectors/providers` lists the `fields` of each service that needs more than one value, with `secret`, `optional`, `alternative`, `multiline`, `options` and `placeholder` where they apply. Send secret fields inside `credentials` and the others inside `settings` when you create or edit the account. An empty value removes a saved one. Core returns `settings`, and the names of saved secrets as `credential_fields`, but never a secret value. Services without `fields` take one `token`.
+`GET /api/connectors/providers` lists the `fields` of each service that needs more than one value, with `secret`, `optional`, `alternative`, `multiline`, `options` and `placeholder` where they apply. Send secret fields inside `credentials` and the others inside `settings` when you create or edit the account. An empty value removes a saved one. Core returns `settings`, and the names of saved secrets as `credential_fields`, but never a secret value. Services without `fields` take one `token`, such as Square, Shippo, EasyPost, bunny.net and Clerk.
 
 | Service | Settings | Credentials |
 |---|---|---|
@@ -97,6 +97,11 @@ Use `account_id` in query parameters for reads and JSON for writes. Repeat reque
 | Railway | `token_type` (`account`, `workspace` or `project`) | `token` |
 | Bitbucket | `username` for an API token or app password | `token` |
 | Shopify | `domain` | `token` |
+| WooCommerce | `site`, `consumer_key` | `token` (the consumer secret) |
+| Freshdesk | `subdomain` | `token` (the API key) |
+| SendGrid | `region` (`us` or `eu`, optional) | `token` (the API key) |
+| Cloudinary | `cloud_name`, `key_id` (the API key) | `token` (the API secret) |
+| Mux | `key_id` (the access token ID) | `token` (its secret key) |
 | Zendesk | `subdomain`, `email` for an API token | `token` |
 | QuickBooks | `realm_id` | `token` |
 

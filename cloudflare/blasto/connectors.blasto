@@ -285,12 +285,30 @@ export function companyId(value: string): string {
     return numeric(digits) && digits.chars() <= 32 ? digits : "";
 }
 
+/// Whether a host name can belong to a site on the internet.
+export function publicHost(host: string): boolean {
+    return host.includes(".") && alnum(host, ".-") && !host.endsWith(".localhost") && !host.endsWith(".internal") &&
+        !host.endsWith(".local") && publicNumber(host);
+}
+
 export function jiraSite(value: string): string {
     const host = hostOf(value);
     if (siteLabel(host) !== "") { return "https://" + host + ".atlassian.net"; }
-    const known = host.includes(".") && alnum(host, ".-") && !host.endsWith(".localhost") && !host.endsWith(".internal") &&
-        !host.endsWith(".local") && publicNumber(host);
-    return known ? "https://" + host : "";
+    return publicHost(host) ? "https://" + host : "";
+}
+
+/// The address of a store, which can be in a folder of a site. Pages of its dashboard are cut off.
+export function wooSite(value: string): string {
+    const host = hostOf(value);
+    let address = part(part(value, "?", 0), "#", 0);
+    if (address.toLowerCase().startsWith("https://")) { address = address.slice(8, address.chars()); }
+    else if (address.toLowerCase().startsWith("http://")) { address = address.slice(7, address.chars()); }
+    let path = "";
+    for (const folder of part(address.stripPrefix(part(address, "/", 0)), "/wp-", 0).split("/")) {
+        if (folder !== "") { path = path + "/" + folder; }
+    }
+    const plain = !address.includes("//") && !path.includes("..") && (path === "" || alnum(path, "._/-"));
+    return publicHost(host) && plain ? "https://" + host + path : "";
 }
 
 export function shopifyDomain(value: string): string {
@@ -313,7 +331,10 @@ export function connectorDetail(provider: string, name: string, given: string): 
     if (provider === "zendesk" && name === "subdomain") { return siteLabel(hostOf(value).stripSuffix(".zendesk.com")); }
     if (provider === "quickbooks" && name === "realm_id") { return companyId(value); }
     if (provider === "datadog" && name === "site") { return datadogSite(value); }
-    if (provider === "newrelic" && name === "region") { return ["us", "eu"].includes(value.toLowerCase()) ? value.toLowerCase() : ""; }
+    if (provider === "woocommerce" && name === "site") { return wooSite(value); }
+    if (provider === "freshdesk" && name === "subdomain") { return siteLabel(hostOf(value).stripSuffix(".freshdesk.com")); }
+    if (["cloud_name", "consumer_key", "key_id"].includes(name)) { return alnum(value, "_-") ? value : ""; }
+    if ((provider === "newrelic" || provider === "sendgrid") && name === "region") { return ["us", "eu"].includes(value.toLowerCase()) ? value.toLowerCase() : ""; }
     if (provider === "railway" && name === "token_type") { return ["account", "workspace", "project"].includes(value) ? value : ""; }
     if (provider === "aws" && name === "region") { return value.includes("-") ? siteLabel(value.toLowerCase()) : ""; }
     if (provider === "twilio" && name === "account_sid") { return value.startsWith("AC") && value.chars() === 34 && alnum(value, "") ? value : ""; }
@@ -327,7 +348,11 @@ export function connectorDetail(provider: string, name: string, given: string): 
 
 /// The details that are not secret for each provider. The host keeps them apart from the credentials and shows them again.
 export function detailNames(provider: string): string {
-    if (provider === "aws" || provider === "newrelic") { return "region"; }
+    if (provider === "aws" || provider === "newrelic" || provider === "sendgrid") { return "region"; }
+    if (provider === "woocommerce") { return "site consumer_key"; }
+    if (provider === "freshdesk") { return "subdomain"; }
+    if (provider === "cloudinary") { return "cloud_name key_id"; }
+    if (provider === "mux") { return "key_id"; }
     if (provider === "azure") { return "tenant_id client_id"; }
     if (provider === "jira") { return "site email"; }
     if (provider === "datadog") { return "site"; }
@@ -490,6 +515,29 @@ export function connectorPlan(value: string): string {
         from = "{company}";
         to = text(m, "/settings/realm_id");
         if (to === "" && !yes(m, "/company")) { return refusal("realm_id", ""); }
+    } else if (["woocommerce", "cloudinary", "mux", "freshdesk"].includes(provider)) {
+        const missing = absent(m, detailNames(provider));
+        if (missing !== "") { return refusal(missing, ""); }
+        if (provider === "woocommerce") { from = "https://{site}"; to = text(m, "/settings/site"); basic = text(m, "/settings/consumer_key"); }
+        if (provider === "cloudinary") { from = "{cloud_name}"; to = text(m, "/settings/cloud_name"); basic = text(m, "/settings/key_id"); }
+        if (provider === "mux") { basic = text(m, "/settings/key_id"); }
+        if (provider === "freshdesk") {
+            from = "{subdomain}";
+            to = text(m, "/settings/subdomain");
+            // The key is the user name, and any password works.
+            basic = "{token}:X";
+            secret = "";
+        }
+    } else if (provider === "sendgrid") {
+        if (text(m, "/settings/region") === "eu") { from = "https://api.sendgrid.com"; to = "https://api.eu.sendgrid.com"; }
+    } else if (provider === "easypost") {
+        // The key is the user name, and the password is empty.
+        basic = "{token}:";
+        secret = "";
+    } else if (provider === "shippo") {
+        headers = header("Authorization", "ShippoToken {token}");
+    } else if (provider === "bunny") {
+        headers = header("AccessKey", "{token}");
     } else if (provider === "railway") {
         const kind = text(m, "/settings/token_type");
         query = "{ me { id } }";
@@ -570,7 +618,7 @@ export function connectorOutcome(value: string): string {
     else if (cause === "exchange") { key = "hub_fail_key"; }
     else if (code === "missing_permissions") { key = "hub_fail_permission"; }
     // These services answer a wrong key with 400 or 403 instead of 401.
-    else if ((status === 403 && ["aws", "datadog"].includes(provider)) ||
+    else if ((status === 403 && ["aws", "datadog", "easypost"].includes(provider)) ||
         (status === 400 && test && ["xai", "gemini", "resend"].includes(provider))) { key = "hub_fail_key"; }
     else if (status === 401) { key = wrong; }
     else if (status === 403) { key = "hub_fail_permission"; }

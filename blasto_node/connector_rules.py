@@ -17,6 +17,11 @@ DETAILS = {
     "quickbooks": ["realm_id"],
     "bitbucket": ["username"],
     "railway": ["token_type"],
+    "sendgrid": ["region"],
+    "woocommerce": ["site", "consumer_key"],
+    "freshdesk": ["subdomain"],
+    "cloudinary": ["cloud_name", "key_id"],
+    "mux": ["key_id"],
 }
 DATADOG = ["datadoghq.com", "us3.datadoghq.com", "us5.datadoghq.com", "datadoghq.eu", "ap1.datadoghq.com",
            "ap2.datadoghq.com", "uk1.datadoghq.com", "ddog-gov.com", "us2.ddog-gov.com"]
@@ -32,10 +37,7 @@ def label(value):
     return value if re.fullmatch(LABEL, value) else ""
 
 
-def jira_site(value):
-    host = host_of(value)
-    if label(host):
-        return "https://" + host + ".atlassian.net"
+def public_host(host):
     if "." not in host or not re.fullmatch("[a-z0-9.-]+", host) or host.endswith((".localhost", ".internal", ".local")):
         return ""
     try:
@@ -43,7 +45,23 @@ def jira_site(value):
             return ""
     except OSError:
         pass  # A name, not a number.
-    return "https://" + host
+    return host
+
+
+def jira_site(value):
+    host = host_of(value)
+    if label(host):
+        return "https://" + host + ".atlassian.net"
+    return "https://" + host if public_host(host) else ""
+
+
+def woo_site(value):
+    """The address of a store, which can be in a folder of a site. Pages of its dashboard are cut off."""
+    host = host_of(value)
+    address = re.split("[?#]", re.sub("^https?://", "", value, flags=re.I))[0]
+    path = ("/" + address.partition("/")[2]).split("/wp-")[0].rstrip("/")
+    plain = "//" not in address and ".." not in path and re.fullmatch("[a-zA-Z0-9._/-]*", path)
+    return "https://" + host + path if public_host(host) and plain else ""
 
 
 def shopify_domain(value):
@@ -77,14 +95,17 @@ def detail(provider, name, given):
     if name == "region":
         return matching("us|eu", value.lower())
     if name == "site":
-        return jira_site(value) if provider == "jira" else datadog_site(value)
+        return {"jira": jira_site, "woocommerce": woo_site}.get(provider, datadog_site)(value)
     if name == "realm_id":
         return matching("[0-9]{1,32}", re.sub("[ -]", "", value))
     if name == "tenant_id":
         return matching(r"(?!.*\.\.)[a-zA-Z0-9][a-zA-Z0-9.-]{0,127}")
     return {
         "domain": lambda: shopify_domain(value),
-        "subdomain": lambda: label(host_of(value).removesuffix(".zendesk.com")),
+        "subdomain": lambda: label(host_of(value).removesuffix("." + provider + ".com")),
+        "cloud_name": lambda: matching("[a-zA-Z0-9_-]+"),
+        "consumer_key": lambda: matching("[a-zA-Z0-9_-]+"),
+        "key_id": lambda: matching("[a-zA-Z0-9_-]+"),
         "token_type": lambda: matching("account|workspace|project"),
         "account_sid": lambda: matching("AC[a-zA-Z0-9]{32}"),
         "api_key_sid": lambda: matching("SK[a-zA-Z0-9]{32}"),
@@ -209,6 +230,28 @@ def plan(e):
         out.update(to=saved.get("realm_id", ""), **{"from": "{company}"})
         if not out["to"] and not e.get("company"):
             return refusal("realm_id")
+    elif provider in ("woocommerce", "cloudinary", "mux", "freshdesk"):
+        # The names of the details that go into the address and before the secret.
+        place, user = {"woocommerce": ("site", "consumer_key"), "cloudinary": ("cloud_name", "key_id"),
+                       "mux": ("", "key_id"), "freshdesk": ("subdomain", "")}[provider]
+        if missing := absent(place + " " + user if place and user else place or user):
+            return refusal(missing)
+        out.update(headers={}, to=saved.get(place, ""), basic=saved.get(user, ""), **{"from": "{" + place + "}" if place else ""})
+        if provider == "woocommerce":
+            out["from"] = "https://{site}"
+        if not user:
+            # The key is the user name, and any password works.
+            out.update(basic="{token}:X", secret="")
+    elif provider == "sendgrid":
+        if saved.get("region") == "eu":
+            out.update(to="https://api.eu.sendgrid.com", **{"from": "https://api.sendgrid.com"})
+    elif provider == "easypost":
+        # The key is the user name, and the password is empty.
+        out.update(headers={}, basic="{token}:", secret="")
+    elif provider == "shippo":
+        out["headers"] = {"Authorization": "ShippoToken {token}"}
+    elif provider == "bunny":
+        out["headers"] = {"AccessKey": "{token}"}
     elif provider == "railway":
         out["query"] = "{ me { id } }"
         if saved.get("token_type") == "workspace":
@@ -280,7 +323,7 @@ def outcome(e):
     elif code == "missing_permissions":
         key = "hub_fail_permission"
     # These services answer a wrong key with 400 or 403 instead of 401.
-    elif status == 403 and provider in ("aws", "datadog") or status == 400 and test and provider in ("xai", "gemini", "resend"):
+    elif status == 403 and provider in ("aws", "datadog", "easypost") or status == 400 and test and provider in ("xai", "gemini", "resend"):
         key = "hub_fail_key"
     elif status == 401:
         key = wrong
