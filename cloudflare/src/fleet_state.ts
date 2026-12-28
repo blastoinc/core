@@ -1,4 +1,5 @@
 import type { Unit } from "./db/unit"
+import type { WorkerModelScope } from "./ai_provider"
 
 /**
  * Where the fleet logic keeps its state. Today that is the Durable Object's SQLite. Once Core
@@ -31,8 +32,10 @@ export interface FleetState {
   alone<T>(work: () => Promise<T>): Promise<T>
   /** Only where requests run side by side: a job was started under this project's limit on running jobs. */
   hold?(project: string): void
-  /** A worker claim must exclude an overlapping model admission that found the worker idle. */
+  /** Fence worker claims and model reservations against a concurrent change to their node. */
   holdNode?(id: string): void
+  /** Confirm the token, worker and any live job still authorize a model reservation. */
+  holdModelWorker?(worker: WorkerModelScope): void
   /**
    * Only for a state that holds part of the document: wrap it so that a field that was not loaded
    * is refused, not read as empty. Such a state is already in its current shape, so the fleet
@@ -121,6 +124,7 @@ export function unitState(unit: Unit): FleetState {
     alone: work => work(),
     hold(project) { unit.hold(project) },
     holdNode(id) { unit.holdNode(id) },
+    holdModelWorker(worker) { unit.holdModelWorker(worker) },
     partial: doc => unit.guarded(doc),
   }
 }

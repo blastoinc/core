@@ -374,13 +374,15 @@ function liveClaim(s: Data, node: string, d: Data, now: number) {
   return jobs.length === 1 ? jobs[0] : undefined
 }
 
-function serveModel(s: Data, node: Data, path: string, d: Data, now: number, ttl: number, lang: Language, current: string, user?: Data) {
+function serveModel(s: Data, node: Data, path: string, d: Data, now: number, ttl: number, lang: Language, current: string, user?: Data,
+    hold?: (server: string) => void) {
   const fail = reject(lang)
   const { nodes } = s
   const c = userConfig(s, current)
   if (path === "/api/nodes/model-release") {
     const r = s.reservations?.[d.reservation_id]
     if (!r || r.worker !== node.node_id) return fail(403)
+    hold?.(r.server)
     if (d.failed) nodes[r.server].retry_at = now + 30
     delete s.reservations[d.reservation_id]
     return json({ ok: true })
@@ -400,6 +402,7 @@ function serveModel(s: Data, node: Data, path: string, d: Data, now: number, ttl
   if (!n) return json({ server: null })
   const timeout = d.timeout ?? Math.max(...eligible.map(([, p]) => p.options?.timeout ?? 120))
   valid(Number.isFinite(timeout) && timeout > 0)
+  hold?.(n.node_id)
   const reservation_id = crypto.randomUUID()
   s.reservations ??= {}
   s.reservations[reservation_id] = { server: n.node_id, worker: node.node_id, started: now, expires: now + Math.max(180, timeout + 60) }
@@ -1770,7 +1773,10 @@ export class Fleet {
         }
         d.owner_user_id = uid
         if (chat) return json({ ok: true })
-        return serveModel(s, node, path, d, now, ttl, lang, uid, this.get("users")?.[uid])
+        return serveModel(s, node, path, d, now, ttl, lang, uid, this.get("users")?.[uid], server => {
+          this.state.holdModelWorker?.({ node: entry.node_id, token: tokenId, claim: held })
+          this.state.holdNode?.(server)
+        })
       }
       if (fetchSecrets) {
         const node = nodes[entry.node_id]

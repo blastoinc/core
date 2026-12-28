@@ -965,7 +965,10 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s16:/api/v1/ai
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s16:/api/v1/ai/route\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s18:/api/nodes/ai-chat\",\"/waits\":\"f\"}") === "ai-worker");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/nodes/workers-ai\",\"/waits\":\"f\"}") === "ai-worker");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/nodes/model-route\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s23:/api/nodes/model-server\",\"/waits\":\"f\"}") === "model-pool");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/nodes/model-route\",\"/waits\":\"f\"}") === "model-pool");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s24:/api/nodes/model-release\",\"/waits\":\"f\"}") === "model-pool");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s22:/api/nodes/model-route\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"t\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s25:/api/nodes/n1/heartbeat/x\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/nodes//heartbeat\",\"/waits\":\"f\"}") === "later");

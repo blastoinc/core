@@ -817,6 +817,56 @@ for (const [backend, skip] of backends) test("shared connector grants recheck th
   assert.deepEqual((await inspect()).history.map(entry => entry.event), ["grant", "request", "completed", "request", "revoke"])
 })
 
+for (const [backend, skip] of backends) test("parallel model reservations respect server capacity on " + backend, { skip }, async t => {
+  const { object, database, late, run, sql } = await pair(t, backend, { ttl: "3600" })
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const post = (body = {}, token) => ({ method: "POST", body, token })
+  async function expect(send, path, request, status = 200) {
+    const answer = await send(path, request)
+    assert.equal(answer.status, status, JSON.stringify([path, answer.body]))
+    return answer.body
+  }
+  const peers = []
+  for (const [node_id, send] of [["inference-one", database], ["inference-two", late]]) {
+    await expect(object, "/api/users", post({ id: node_id, username: node_id }))
+    const headers = { "X-Blasto-User-Id": node_id }
+    await expect(object, "/api/config", { method: "PUT", headers, body: { providers: {
+      model_server: { model: "coder", options: { timeout: 600 } },
+    } } })
+    const { token } = await expect(object, "/api/nodes/tokens", { ...post({ role: "worker" }), headers })
+    await expect(object, "/api/nodes/register", post({ node_id, providers: ["model_server"] }, token))
+    peers.push({ token, send })
+  }
+  const moved = await run("--skip-backup")
+  assert.equal(moved.code, 0, moved.lines.join("\n"))
+  const server = { node_id: "inference-host", endpoint_url: "https://model.test", backend: "ollama" }
+  await expect(database, "/api/nodes/model-server", post({ ...server, models: ["coder"], max_concurrency: 1 }))
+  const reserve = ({ send, token }) => expect(send, "/api/nodes/model-route", post({ model: "coder", timeout: 600 }, token))
+  const release = ({ send, token }, reservation_id, status = 200, failed = false) =>
+    expect(send, "/api/nodes/model-release", post({ reservation_id, failed }, token), status)
+  const answers = await Promise.all(peers.map(reserve))
+  const winner = answers.findIndex(answer => answer.server)
+  assert.ok(winner >= 0)
+  const { reservation_id } = answers[winner]
+  assert.deepEqual(answers[winner].server, server)
+  assert.equal(answers[1 - winner].server, null)
+  assert.deepEqual((await sql("SELECT user_id FROM core_trust WHERE user_id IN (?,?) ORDER BY user_id",
+    ["inference-one", "inference-two"])).map(row => row.user_id), ["inference-one", "inference-two"])
+  const reservations = await sql("SELECT id,data FROM core_reservations WHERE server_id=?", [server.node_id])
+  assert.equal(reservations.length, 1)
+  const [reservation] = reservations
+  assert.equal(reservation.id, reservation_id)
+  const { expires, started } = JSON.parse(reservation.data)
+  assert.ok(expires - started >= 600)
+  await release(peers[1 - winner], reservation_id, 403)
+  await release(peers[winner], reservation_id)
+  const next = await reserve(peers[1 - winner])
+  assert.deepEqual(next.server, server)
+  await release(peers[1 - winner], next.reservation_id, 200, true)
+  assert.equal((await reserve(peers[winner])).server, null)
+  assert.deepEqual(await sql("SELECT id FROM core_reservations WHERE server_id=?", [server.node_id]), [])
+})
+
 for (const [backend, skip] of backends) test("app model calls commit their usage before dispatch on " + backend, { skip }, async t => {
   const owner = "owner", user = "model-user", requests = [], path = "/api/v1/ai/route"
   const research = { api_version: "1", task: "pulse.research", locale: "en", model: "auto", input: { industry: "Retail" } }

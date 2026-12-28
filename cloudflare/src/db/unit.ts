@@ -251,9 +251,10 @@ export class Unit {
 
   /** Load `sections` in one read. A section with nothing stored reads as empty, not as missing. */
   static async open(store: Store, sections: Iterable<string>, tools: Tools) {
-    // Jobs are read last. A request that changes them moves the revision of a row read before, so a count of
-    // jobs is never older than the revision that guards it, also where one batch does not see one moment.
-    const names = [...new Set(sections)].sort((a, b) => Number(a === "doc:queues") - Number(b === "doc:queues"))
+    // Read projects before job counts, and model servers before their reservations. A request changing
+    // either count moves the corresponding revision, including where one batch does not see one moment.
+    const order = (name: string) => name === "doc:queues" ? 2 : name === "doc:reservations" ? 1 : 0
+    const names = [...new Set(sections)].sort((a, b) => order(a) - order(b))
     const shapes = await Promise.all(names.map(shape))
     // A split value is read after the row that points to it. If that row changed in between, the read lost a
     // race, and the storeRetry rule says whether it starts again.
@@ -384,7 +385,7 @@ export class Unit {
 
   holdNode(id: string) { this.holdRow("doc:nodes", "core_nodes", { id }) }
 
-  /** A worker token, node and active claim authorize a paid model request. */
+  /** A worker token, node and active claim authorize a model request. */
   holdModelWorker({ node, token, claim }: WorkerModelScope) {
     this.holdNode(node)
     this.holdRow("doc:tokens", "core_node_tokens", { id: token })
