@@ -158,6 +158,12 @@ export function githubQuery(q: string): boolean {
     return q.chars() <= 256 && !hasControl(q);
 }
 
+/// A provider response may be used only when its HTTP status is in the 2xx range.
+export function providerHttpSuccess(value: string): boolean {
+    const status = whole(parsed(value), "", 0);
+    return status >= 200 && status < 300;
+}
+
 /// Bound repository listing work. GitHub returns up to 100 repositories in each page.
 export function githubRepoPaging(_value: string): string {
     return "{\"pageSize\":100,\"maxPages\":100,\"parallel\":4,\"waitMs\":5000,\"pollMs\":250}";
