@@ -872,6 +872,7 @@ test("a policy failure is never reported as a refused connection", async t => {
     ["connectorExpiry", due.check], ["connectorGrant", due.check], ["connectorStream", cloud.check],
     ["connectorCredentials", () => key.api("accounts/" + key.id, { account_label: "Renamed" }, "PATCH")],
     ["connectorSettings", () => key.api("accounts", { provider: "aws", token: secret, region: "us-east-1" })],
+    ["clientField", () => pending.api("oauth/google/start", {})],
     ["callbackCompany", () => pending.api("oauth/google/callback", { state, code: "code" })]]) {
     const restore = faultBlastoOps([op])
     try {

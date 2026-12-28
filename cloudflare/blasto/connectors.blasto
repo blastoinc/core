@@ -788,6 +788,11 @@ export function connectorStream(value: string): string {
     return yes(m, "/message") ? "message" : "";
 }
 
+/// What a sign-in service calls the client ID. TikTok calls it a client key.
+export function clientField(provider: string): string {
+    return provider === "tiktok" ? "client_key" : "client_id";
+}
+
 /// Whether a sign-in server granted a token, and the status to report when it did not. Some servers, such as GitHub,
 /// report a refusal with status 200. Evidence says whether the reply has a token, never the token.
 export function connectorGrant(value: string): string {

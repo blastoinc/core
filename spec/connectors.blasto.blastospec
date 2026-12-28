@@ -1,7 +1,7 @@
 {
   "spec_version": 5,
   "name": "Blasto Core connectors",
-  "oauth_broker_worker": "cloudflare/oauth-broker/blasto/main.blasto handles dispatch, health metadata, return URLs, start requests with S256 challenges and tenant syntax, state freshness, the QuickBooks company ID and provider denials through WASI.",
+  "oauth_broker_worker": "cloudflare/oauth-broker/blasto/main.blasto handles dispatch, health metadata, return URLs, the name of the client ID field, start requests with S256 challenges and tenant syntax, state freshness, the QuickBooks company ID and provider denials through WASI.",
   "api_version": "2026-12-22",
   "registry": "../blasto_node/catalog.json",
   "base": "/api/connectors",
@@ -128,7 +128,7 @@
     "signature":"HMAC-SHA256",
     "lifetime_seconds":600,
     "exchange":"Core only, S256 verifier",
-    "client":"The catalog names another field for the client ID in oauth.client. TikTok uses client_key",
+    "client":"The policy names the field for the client ID. TikTok uses client_key and every other service uses client_id",
     "company":"A quickbooks callback forwards realmId to return_url when it contains digits only",
     "callback_error":"A provider error or missing code redirects to the signed return_url with error and the original client state"
   },
