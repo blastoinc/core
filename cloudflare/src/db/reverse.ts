@@ -1,0 +1,214 @@
+import { KEYS, legacyRows, limits, LISTS, sha256, type Legacy, type Row } from "./legacy"
+import { MOVED } from "./serve"
+import { marks, StorageUnavailable, type SqlValue, type Store } from "./store"
+import { Unit, type Tools } from "./unit"
+
+/** Written by a future direct freeze coordinator only after requests, alarms and consumers drain. */
+export const REVERSE_FREEZE = "reverse_frozen"
+export type ReverseFreeze = { id: string; object_id: string; frozen_at: number }
+type Data = Record<string, any>
+type TableCheck = { table: string; count: number; sha256: string }
+
+const fields = ["nodes", "tokens", "projects", "reservations", "schedules", "schedule_runs", "free_premium_usage",
+  "config", "worker_updates", "user_configs", "config_version", "paused", "trust_global", "trust_stopped_at", "sso",
+  "recoveries", "tombstones", "project_shares", "trust", "intake", "queues", "workspaces", "file_secrets"]
+const fixedCredentials = ["owner", "users", "idp_sessions", "idp_clients", "idp_codes", "idp_refresh", "sso_links", "sso_audit",
+  "storage", "email_provider", "sso", "mfa_policy", "preferred_language", "user_email_preferences", "user_preferences",
+  "sso_flows", "sso_handoffs", "sso_sessions", "sso_revoked", "mfa_sessions", "mfa_challenges", "qr_challenges", "gh_flow",
+  "browser", "stack_updates", "component-updates", "update", "cutover", "waitlist"]
+
+// Cache data and internal concurrency counters have no meaning in the Durable Object.
+const scratch = new Set(["core_github_repos", "core_github_cache", "core_changes", "core_locks"])
+// The initial mapper cannot restore these. Test for presence without reading large collections.
+const unsupported = new Set(["core_job_archive", "core_telemetry", "core_rate_limits", "core_remote_frames",
+  "core_containers", "core_outbox", "core_tx_guard"])
+const moveKeys = new Set([MOVED, REVERSE_FREEZE])
+
+class ReverseSnapshotRefusal extends StorageUnavailable {}
+const refuse = (reason: string) => new ReverseSnapshotRefusal("reverse snapshot " + reason)
+const text = (value: unknown) => typeof value === "string" && value.length > 0
+const number = (value: unknown) => {
+  const result = Number(value)
+  if (value == null || !Number.isSafeInteger(result)) throw refuse("contains an invalid integer")
+  return result
+}
+function json(value: unknown): any {
+  try { return JSON.parse(String(value)) } catch { throw refuse("contains an unreadable record") }
+}
+
+async function checkFrozen(store: Store, expected: ReverseFreeze) {
+  const rows = await store.query("SELECT k,v,revision FROM core_meta WHERE k IN (?,?,?) ORDER BY k",
+    [REVERSE_FREEZE, MOVED, "legacy_object_id"])
+  const markers = new Map(rows.map(row => [row.k, json(row.v)]))
+  const freeze = markers.get(REVERSE_FREEZE), moved = markers.get(MOVED)
+  if (!text(expected.id) || !text(expected.object_id) || !Number.isSafeInteger(expected.frozen_at) ||
+      freeze?.state !== "frozen" || freeze.id !== expected.id || freeze.object_id !== expected.object_id ||
+      freeze.frozen_at !== expected.frozen_at || freeze.in_flight !== 0 || freeze.dialect !== store.dialect ||
+      moved?.state !== "verified" || moved.object_id !== expected.object_id || !Number.isSafeInteger(moved.frozen_at) ||
+      !(moved.frozen_at > 0 && moved.frozen_at <= expected.frozen_at) || markers.get("legacy_object_id") !== expected.object_id)
+    throw refuse("requires a drained direct freeze for the verified destination")
+  return JSON.stringify(rows)
+}
+
+async function inspectSchema(store: Store) {
+  const rows = await store.query(store.dialect === "d1"
+    ? "SELECT name FROM sqlite_schema WHERE type='table' AND lower(substr(name,1,5))='core_'"
+    : "SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE' AND lower(LEFT(TABLE_NAME,5))='core_'")
+  const tables = new Set(rows.map(row => row.name))
+  for (const table of Object.keys(KEYS)) if (!tables.has(table)) throw refuse("is missing a mapped table")
+  for (const table of tables) {
+    if (Object.hasOwn(KEYS, table) || scratch.has(table)) continue
+    if (!unsupported.has(table)) throw refuse("uses an unknown table")
+    if ((await store.query("SELECT 1 FROM " + table + " LIMIT 1")).length) throw refuse("has records in " + table)
+  }
+  if ((await store.query("SELECT 1 FROM foreman_checkpoints LIMIT 1")).length)
+    throw refuse("has legacy checkpoint history without a restore mapping")
+}
+
+/** Read one page by a table's stable ordering. Only internal calls supply table and column names. */
+async function* ordered(store: Store, table: string, columns: string[], filter = "", args: SqlValue[] = []) {
+  const { rows: rowLimit, chars, part } = limits(), columnsSql = columns.join(",")
+  const pageSize = table === "core_object_chunks" ? Math.max(1, Math.min(rowLimit, Math.floor(chars / part))) : rowLimit
+  let prior: SqlValue[] | undefined
+  for (;;) {
+    const next = prior ? (columns.length === 1 ? columnsSql + ">?" : `(${columnsSql})>(${marks(columns.length)})`) : ""
+    const conditions = [filter, next].filter(Boolean).join(" AND ")
+    const rows = await store.query(`SELECT * FROM ${table}${conditions ? " WHERE " + conditions : ""} ORDER BY ${columnsSql} LIMIT ?`,
+      [...args, ...(prior ?? []), pageSize])
+    for (const row of rows) yield row
+    if (rows.length < pageSize) return
+    const cursor = columns.map(column => rows[rows.length - 1][column])
+    if (cursor.some(value => typeof value !== "string" && !Number.isSafeInteger(value)) ||
+        JSON.stringify(cursor) === JSON.stringify(prior)) throw refuse("cannot continue a table scan")
+    prior = cursor
+  }
+}
+
+async function credentialsAndFleet(store: Store, tools: Tools) {
+  const names = new Set(fixedCredentials)
+  for await (const row of ordered(store, "core_secrets", KEYS.core_secrets)) if (row.kind !== "file_secret") names.add(row.original_key)
+  for await (const row of ordered(store, "core_context", KEYS.core_context)) names.add(row.original_key)
+  for await (const row of ordered(store, "core_checkpoint_heads", KEYS.core_checkpoint_heads))
+    names.add(row.owner_user_id === "owner" ? "checkpoint:" + row.scope_id : `user_checkpoint:${encodeURIComponent(row.owner_user_id)}:${row.scope_id}`)
+  for await (const row of ordered(store, "core_settings", KEYS.core_settings)) if (row.scope === "user" && row.k.startsWith("vcs:"))
+    names.add(row.owner_id === "owner" ? row.k : `${row.k}:${encodeURIComponent(row.owner_id)}`)
+  const unit = await Unit.open(store, [...fields.map(name => "doc:" + name), ...[...names].map(name => "cred:" + name)],
+    { tenant: tools.tenant, open: tools.open, seal: tools.seal })
+  const credentials = Object.fromEntries([...names].flatMap(name => {
+    const saved = unit.get(name)
+    return saved === null ? [] : [[name, saved]]
+  }))
+  return { doc: json(unit.doc), credentials }
+}
+
+async function legacyExtras(store: Store, source: Legacy, frozenAt: number) {
+  const workers: NonNullable<Legacy["workers"]> = [], jobs: NonNullable<Legacy["jobs"]> = []
+  const events: NonNullable<Legacy["events"]> = [], pending: NonNullable<Legacy["pending"]> = []
+  const kv: Record<string, unknown> = Object.create(null), synced: Data = Object.create(null)
+  const partials: Record<string, Record<string, string>> = Object.create(null)
+  for await (const row of ordered(store, "core_sync_workers", ["id"])) workers.push({ id: row.id, seen: row.seen || null, data: row.data })
+  for await (const row of ordered(store, "core_sync_jobs", ["id"])) jobs.push({ id: row.id, worker: row.worker_id || null, data: row.data })
+  for await (const row of ordered(store, "core_sync_events", ["id"])) events.push({ id: number(row.id), job: row.job_id, data: row.data })
+  for await (const row of ordered(store, "core_worker_commands", ["seq"])) pending.push({ id: row.id, worker: row.worker_id, kind: row.kind, data: row.data })
+  for await (const row of ordered(store, "core_node_live", ["node_id"])) {
+    if (!row.node_id.startsWith("sync:")) throw refuse("has an unsupported live worker record")
+    synced[row.node_id.slice(5)] = json(row.data)
+  }
+  for await (const row of ordered(store, "core_job_live", KEYS.core_job_live)) {
+    const job = source.doc.queues?.[row.project_id]?.[row.task_id]
+    if (!job || job.status !== "running" || job.lease_id !== row.lease_id || !text(job.node_id))
+      throw refuse("has an unmatched live job record")
+    const heard = partials[job.node_id] ??= Object.create(null)
+    heard[row.lease_id] = row.partial
+  }
+  const [license] = await store.query("SELECT machine_hash,data FROM core_licenses WHERE tenant_id=?", [source.tenant])
+  if (license) {
+    kv["blasto-license"] = json(license.data)
+    if (license.machine_hash !== null) kv["machine-hash"] = license.machine_hash
+  }
+  for await (const row of ordered(store, "core_objects", ["object_key"])) {
+    if (row.backend !== "local") throw refuse("has an unsupported object record")
+    const objectHash = await sha256("object:" + row.object_key)
+    let next = 0
+    for await (const part of ordered(store, "core_object_chunks", ["part"], "object_hash=?", [objectHash])) {
+      if (number(part.part) !== next) throw refuse("contains incomplete local object parts")
+      kv[`object:${row.object_key}:${String(next++).padStart(6, "0")}`] = part.data
+    }
+    if (!next) throw refuse("contains an object without its parts")
+  }
+  return { workers, jobs, events, pending, kv, live: { at: frozenAt, synced, partials } }
+}
+
+// The Durable Object uses the order and content of these rows. The database also stores its own
+// page cursors and timestamps, which are not inputs to the legacy state or its round-trip proof.
+const directColumns: Record<string, string[]> = {
+  core_jobs: ["created_at", "updated_at", "finished_at"], core_job_events: ["id", "event_key", "lease_id", "created_at"],
+  core_worker_commands: ["seq"],
+  core_objects: ["created_at"], core_job_live: ["updated_at"], core_audit: ["id"], core_recoveries: ["id"],
+}
+
+async function compareProjection(store: Store, projection: Row[], tools: Tools): Promise<TableCheck[]> {
+  const groups = new Map<string, Row[]>()
+  for (const row of projection) {
+    const group = groups.get(row.table) ?? []
+    group.push(row)
+    groups.set(row.table, group)
+  }
+  const checks: TableCheck[] = []
+  for (const [table, keys] of Object.entries(KEYS)) {
+    const expected = groups.get(table) ?? [], lists = LISTS[table]
+    const groupKeys = table === "core_jobs" ? ["project_id"] : table === "core_worker_commands" ? [] : lists?.group ?? keys
+    const key = (row: Data) => JSON.stringify(groupKeys.map(name => String(row[name])))
+    const order = table === "core_jobs" ? ["project_id", "created_at", "task_id"] : table === "core_worker_commands" ? ["seq"]
+      : lists ? [...lists.group, lists.order] : keys
+    const expectedGroups = new Map<string, { seen: number; rows: Row[] }>()
+    for (const row of expected) {
+      const id = key(row.row), grouped = expectedGroups.get(id) ?? { seen: 0, rows: [] }
+      grouped.rows.push(row)
+      expectedGroups.set(id, grouped)
+    }
+    const fingerprints: [string, number, string][] = []
+    for await (const saved of ordered(store, table, order)) {
+      if (table === "core_meta" && moveKeys.has(saved.k)) continue
+      const id = key(saved), matched = expectedGroups.get(id), index = matched?.seen ?? 0
+      const row = matched?.rows[index]
+      if (!matched || !row) throw refuse("has an unmapped record in " + table)
+      if (Object.keys(saved).some(name => !Object.hasOwn(row.row, name) && name !== "revision" &&
+          !directColumns[table]?.includes(name))) throw refuse("has an unmapped column in " + table)
+      matched.seen++
+      const values: (string | null)[] = []
+      for (const name of Object.keys(row.row).sort()) {
+        if (directColumns[table]?.includes(name)) continue
+        const wanted = row.row[name], actual = saved[name]
+        const left = row.sealed && name === "value" ? JSON.stringify(await tools.open(json(wanted))) : wanted
+        const right = row.sealed && name === "value" ? JSON.stringify(await tools.open(json(actual))) : actual
+        if (left === null ? right !== null : right == null || String(left) !== String(right))
+          throw refuse("does not round-trip " + table)
+        values.push(left == null ? null : String(left))
+      }
+      fingerprints.push([id, index, await sha256(JSON.stringify(values))])
+    }
+    if (fingerprints.length !== expected.length) throw refuse("has a different count for " + table)
+    fingerprints.sort(([a, i], [b, j]) => a < b ? -1 : a > b ? 1 : i - j)
+    checks.push({ table, count: fingerprints.length, sha256: await sha256(JSON.stringify(fingerprints)) })
+  }
+  return checks
+}
+
+/** Offline, read-only preparation. The caller must keep the source frozen until the future target verification. */
+export async function readFrozenLegacySnapshot(store: Store, freeze: ReverseFreeze, tools: Tools) {
+  try {
+    const before = await checkFrozen(store, freeze)
+    await inspectSchema(store)
+    const source: Legacy = { tenant: tools.tenant, object_id: freeze.object_id, ...await credentialsAndFleet(store, tools) }
+    Object.assign(source, await legacyExtras(store, source, freeze.frozen_at))
+    const { rows } = await legacyRows(source, value => tools.seal(value))
+    const checks = await compareProjection(store, rows, tools)
+    if (await checkFrozen(store, freeze) !== before) throw refuse("changed freeze generation during the read")
+    return { source, checks }
+  } catch (error) {
+    if (error instanceof ReverseSnapshotRefusal) throw error
+    // Drivers and parsers can include a stored value in their error text.
+    throw refuse("could not be reconstructed")
+  }
+}

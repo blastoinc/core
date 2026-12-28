@@ -86,7 +86,7 @@ The Core Worker is moving from its Durable Object to its own tables on D1 or on 
 
    The script freezes Core, waits for open requests and a running alarm, writes the backup, copies the rows and reads every row back. While Core is frozen, every other request gets `503` with `Retry-After: 30`.
 6. If it stops, run it again with `--resume`. To check again without copying, use `--verify`. The script trusts its state file only for the freeze it was written in. After `--unfreeze` and a new freeze it copies from the start and writes the backup again.
-7. To go back, run it with `--unfreeze`. Core serves from the Durable Object again. `--reverse`, which copies the database back into the Durable Object, is not built yet, so anything written to the database in the meantime stays there.
+7. If the Durable Object still owns every write, `--unfreeze` resumes service there. Once the database has accepted a write, keep both sides frozen until a verified reverse copy is available. The read-only reverse projection checks the verified destination and a separate direct-store freeze receipt, then compares the reconstructed legacy records with the stored rows. It refuses active data it cannot yet restore, including archived jobs and checkpoint history without a current pointer. The `--reverse` command remains unavailable pending a direct-store freeze coordinator, the remaining mappings and a verified writer.
 
 **Serving from the database.** A check that passes from the first row to the last leaves a mark in the database: the `core_meta` row `moved`, with the time of the freeze. The script says so when the mark was not written, which happens when the database holds rows the move did not write. A copy, a new check and `--unfreeze` remove the mark.
 

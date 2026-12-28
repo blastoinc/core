@@ -4,6 +4,7 @@
 import { drain, queued, renewFirst } from "./outbox"
 import { ask, decide } from "../blasto-policy"
 import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown } from "./legacy"
+import { readFrozenLegacySnapshot } from "./reverse"
 import {
   insertIfAbsent, lockGuard, openStore, retrying, revise, storageFailure, upsert,
   Conflict, StorageUnavailable, type SqlValue, type Statement, type Store, type StoreEnv,
@@ -235,6 +236,23 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
     const { rows } = await legacyRows(source, seal)
     return { ...await legacyCheck(store, rows, from, count), counts: (await legacyCounts(store, rows)).filter(row => row.expected !== row.stored) }
   },
+  async reverseSnapshot(store, { freeze, changeMarker }) {
+    let changed = false
+    const fixture = { ...store, async query(sql: string, params?: SqlValue[]) {
+      if (changeMarker && !changed && sql.startsWith("SELECT * FROM core_node_live")) {
+        changed = true
+        await store.run("UPDATE core_meta SET revision=revision+1 WHERE k='reverse_frozen'")
+      }
+      return store.query(sql, params)
+    } }
+    const { source, checks } = await readFrozenLegacySnapshot(fixture, freeze, tools())
+    return { checks, taskOrder: Object.keys(source.doc.queues.default),
+      promptSize: source.doc.queues.default.t1.prompt.length, eventCount: source.doc.queues.default.t1.events.length,
+      commands: source.pending?.map(row => row.id), workerIds: source.workers?.map(row => row.id),
+      eventIds: source.events?.map(row => row.id), objectParts: Object.keys(source.kv ?? {}).filter(key => key.startsWith("object:")),
+      liveWorkers: Object.keys(source.live?.synced ?? {}), liveJobs: Object.keys(source.live?.partials ?? {}),
+      credentialKeys: Object.keys(source.credentials).sort(), target: source.object_id }
+  },
   // The tables the insert-or-update rule refuses.
   twoUniqueKeys: async (_store, tables: string[]) => tables.filter(table => ask("storeUpsert", table)),
   query: (store, [sql, params]) => store.query(sql, params),
@@ -354,7 +372,7 @@ export default {
       if (error instanceof Conflict || error instanceof StorageUnavailable) {
         const response = storageFailure(error)
         // The cause is for a failing test's output. The service never returns it.
-        const cause = (error.cause as Error)?.message
+        const cause = op === "reverseSnapshot" ? error.message : (error.cause as Error)?.message
         return Response.json({ ...await response.json<object>(), fault: error instanceof Conflict ? error.fault : undefined, cause },
           { status: response.status, headers: response.headers })
       }
