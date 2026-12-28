@@ -91,6 +91,16 @@ class DatabaseTests(unittest.TestCase):
         steps[0] = steps[0][:steps[0].index(final) + 1]
         self.assertEqual(self.replay(session, steps), "hub_database_unreachable")
 
+    def test_rabbitmq_without_a_name_signs_in_as_guest_so_it_needs_encryption(self):
+        def connect(address, timeout):
+            raise AssertionError("connected")
+        self.assertEqual(databases.test("rabbitmq", {"connection_url": "amqp://rabbit.example.com"}, {}, urlsplit, None, connect=connect),
+                         "hub_database_encrypt")
+
+    def test_a_password_is_prepared_as_postgresql_and_mongodb_do(self):
+        for typed, sent in (("a\u00adb", "ab"), ("a\u00a0b", "a b"), ("\ufb01x", "fix"), ("\ufb01\u0001", "\ufb01\u0001"), ("\u00ad", "\u00ad"), ("p@ss", "p@ss"), ("\u00aa", "a")):
+            self.assertEqual(databases.prepare(typed), sent)
+
     def test_addresses(self):
         def parts(provider, text):
             found = databases.parse(provider, text)

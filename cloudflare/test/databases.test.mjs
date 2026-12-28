@@ -7,7 +7,7 @@ import { answer, connectorHub, messages } from "./fixtures/connector_hub.mjs"
 
 // Recorded from real servers with synthetic passwords. Python replays them in tests/test_databases.py.
 const sessions = JSON.parse(readFileSync(new URL("../../tests/database_sessions.json", import.meta.url)))
-const { parse, testDatabase } = await import("data:text/javascript;base64," + Buffer.from(buildSync({
+const { parse, prepare, testDatabase } = await import("data:text/javascript;base64," + Buffer.from(buildSync({
   entryPoints: [import.meta.dirname + "/../src/databases.ts"], bundle: true, format: "esm", write: false,
   alias: { "#blasto-program": "./test/fixtures/blasto.mjs" } }).outputFiles[0].text).toString("base64"))
 const hex = data => Buffer.from(data).toString("hex")
@@ -83,6 +83,12 @@ test("a server must prove that it knows the password", async t => {
   assert.equal((await replay(t, session, [steps.slice(0, at + 1)])).found, "hub_database_unreachable")
 })
 
+test("a failed Blasto program is not reported as a private address", async () => {
+  const failure = Object.assign(new Error("unreachable"), { name: "BlastoRuntimeError" })
+  await assert.rejects(testDatabase("redis", { connection_url: "rediss://cache.example.com" }, {}, () => { throw failure }, null, true,
+    () => assert.fail("connected")), error => error === failure)
+})
+
 test("a memcached server without a sign-in never gets the password", async t => {
   const session = sessions.find(x => x.name === "mc ascii without sign-in")
   assert.deepEqual(session.connections[0].filter(x => x[0] === "client"), [["client", hex("version\r\n")]])
@@ -95,6 +101,11 @@ test("a failed handshake after the server agreed to encrypt points to the certif
     close: async () => { throw Error("closed") } })
   assert.equal(await testDatabase("postgres", { connection_url: "postgres://a:b@db.example.com" }, {}, () => {}, null, false, () => wire),
     "hub_database_certificate")
+})
+
+test("a password is prepared as PostgreSQL and MongoDB do", () => {
+  for (const [typed, sent] of [["a\u00adb", "ab"], ["a\u00a0b", "a b"], ["\ufb01x", "fix"], ["\ufb01\u0001", "\ufb01\u0001"], ["\u00ad", "\u00ad"], ["p@ss", "p@ss"], ["\u00aa", "a"]])
+    assert.equal(prepare(typed), sent)
 })
 
 test("database addresses", () => {

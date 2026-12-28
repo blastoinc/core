@@ -9,6 +9,7 @@ import re
 import secrets
 import socket
 import ssl
+import stringprep
 import struct
 import time
 import unicodedata
@@ -100,6 +101,16 @@ def nonce():
     return base64.b64encode(secrets.token_bytes(18)).decode()
 
 
+def prepare(password):
+    """Different ways to type a password give the same text (RFC 4013). One with a forbidden letter stays as it is.
+    Skips the rules for text that mixes directions."""
+    out = "".join(" " if stringprep.in_table_c12(x) else "" if stringprep.in_table_b1(x) else x for x in password)
+    out = unicodedata.normalize("NFKC", out)
+    forbidden = (stringprep.in_table_c12, stringprep.in_table_c21_c22, stringprep.in_table_c3, stringprep.in_table_c4,
+                 stringprep.in_table_c5, stringprep.in_table_c6, stringprep.in_table_c7, stringprep.in_table_c8, stringprep.in_table_c9)
+    return password if not out or any(check(x) for x in out for check in forbidden) else out
+
+
 class Scram:
     """Proves a password without sending it (RFC 5802), and checks that the server knows it too."""
 
@@ -136,11 +147,27 @@ def sign_in(provider, offered="", wanted="", tried="", secure="none"):
     return choice["way"]
 
 
+def talk(provider, to, encrypt=False):
+    """Asks the rules what follows each reply. A refusal ends the test, and so does a reply that does not belong."""
+    def after(step, reply="", early=False):
+        found = rules.database_step(dict(
+            provider=provider, step=step, reply=re.sub("[^ -~]", "?", str(reply)[:60]), encrypt=encrypt, early=early,
+            login=bool(to["user"] or provider == "redis" and to["password"]), named=to["name"] not in ("", "0"), way=to.get("way") or ""))
+        if found.startswith("refused"):
+            raise Refused(found[8:])
+        if not found:
+            raise ConnectionError()
+        return found
+    return after
+
+
 def postgres(line, to, secure):
-    if secure == "start":
+    after = talk("postgres", to, secure == "start")
+    step = after("start")
+    if step == "encrypt":
         line.send(struct.pack(">II", 8, 80877103))
-        if line.take(1) != b"S":
-            raise Refused("unencrypted")
+        reply = line.take(1).decode("latin-1")
+        step = after(step, reply, bool(line.rest))
         line.secure()
 
     def send(kind, body):
@@ -149,47 +176,50 @@ def postgres(line, to, secure):
     user = to["user"] or "postgres"
     fields = b"".join(x.encode() + b"\0" for x in ("user", user, "database", to["name"] or user, "application_name", "Blasto Core"))
     send(b"", struct.pack(">I", 196608) + fields + b"\0")
-    scram, asked = None, False
     while True:
         kind, size = struct.unpack(">cI", line.take(5))
         body = line.take(size - 4)
-        if kind == b"E":
-            raise Refused(dict((x[:1], x[1:].decode("utf-8", "replace")) for x in body.split(b"\0")).get(b"C", ""))
+        reply, way, data = kind.decode("latin-1"), 0, body[4:]
         if kind == b"R":
-            way, data = struct.unpack(">I", body[:4])[0], body[4:]
-            if way == 11 and scram:
-                send(b"p", scram.answer(data.decode()).encode())
-                continue
-            if way == 12 and scram:
-                scram.finish(data.decode())
-                continue
-            if not way:
-                continue
+            way = struct.unpack(">I", body[:4])[0]
+            reply = f"R {way}"
+        elif kind == b"E":
+            reply = "E " + dict((x[:1], x[1:].decode("utf-8", "replace")) for x in body.split(b"\0")).get(b"C", "")
+        then = after(step, reply)
+        if then == "more":
+            continue
+        step = then
+        if step == "done":
+            return send(b"X", b"")
+        if step == "query":
+            send(b"Q", b"SELECT 1\0")
+        elif step == "answer":
+            send(b"p", scram.answer(data.decode()).encode())
+        elif step == "check":
+            scram.finish(data.decode())
+        elif step == "sign in":
             offered = data.decode("utf-8", "replace").replace("\0", " ") if way == 10 else {3: "password", 5: "md5"}.get(way, "")
             chosen = sign_in("postgres", offered, secure=secure)
+            step = "first" if chosen == "SCRAM-SHA-256" else "password"
             if chosen == "password":
                 send(b"p", to["password"].encode() + b"\0")
             elif chosen == "md5":
                 inner = hashlib.md5((to["password"] + user).encode()).hexdigest()
                 send(b"p", b"md5" + hashlib.md5(inner.encode() + data[:4]).hexdigest().encode() + b"\0")
             else:
-                scram = Scram("sha256", user, unicodedata.normalize("NFKC", to["password"]))
+                scram = Scram("sha256", user, prepare(to["password"]))
                 first = scram.first.encode()
                 send(b"p", b"SCRAM-SHA-256\0" + struct.pack(">I", len(first)) + first)
-        elif kind == b"Z":
-            if asked:
-                return send(b"X", b"")
-            asked = True
-            send(b"Q", b"SELECT 1\0")
 
 
 def mysql(line, to, secure):
     def read():
         head = line.take(4)
         body = line.take(int.from_bytes(head[:3], "little"))
-        if body[:1] == b"\xff":
-            raise Refused(int.from_bytes(body[1:3], "little"))
         return head[3], body
+
+    def word(body):
+        return f"255 {int.from_bytes(body[1:3], 'little')}" if body[0] == 255 else f"1 {body[1]}" if body[0] == 1 else str(body[0])
 
     def send(order, body):
         line.send(len(body).to_bytes(3, "little") + bytes([order]) + body)
@@ -207,7 +237,10 @@ def mysql(line, to, secure):
             other = hashlib.sha256(hashlib.sha256(one).digest() + salt).digest()
         return bytes(a ^ b for a, b in zip(one, other))
 
+    after = talk("mysql", to, secure == "start")
     order, body = read()
+    if body[0] == 255:
+        after("start", word(body))
     rest = body[body.index(b"\0", 1) + 5:]
     # The salt comes in two parts, with the abilities of the server between them.
     can = int.from_bytes(rest[9:11] + rest[14:16], "little")
@@ -216,9 +249,8 @@ def mysql(line, to, secure):
     # Long password, protocol 4.1, transactions, secure sign-in, named sign-in, and a database when there is one.
     flags = 0x1 | 0x200 | 0x2000 | 0x8000 | 0x80000 | (0x8 if to["name"] else 0) | (0x800 if secure == "start" else 0)
     hello = struct.pack("<IIB23x", flags, 1 << 24, 45)
-    if secure == "start":
-        if not can & 0x800:
-            raise Refused("unencrypted")
+    step = after("start", "able" if can & 0x800 else "unable", bool(line.rest))
+    if step == "encrypt":
         order += 1
         send(order, hello)
         line.secure()
@@ -226,22 +258,22 @@ def mysql(line, to, secure):
     order += 1
     send(order, hello + to["user"].encode() + b"\0" + bytes([len(answer)]) + answer +
          (to["name"].encode() + b"\0" if to["name"] else b"") + way.encode() + b"\0")
-    while True:
+    step = "sign in"
+    while step != "ping":
         order, body = read()
-        if body[:1] == b"\0":
-            break
-        if body[:1] == b"\xfe":
+        then = after(step, word(body))
+        if then == "switch":
             way, _, salt = body[1:].partition(b"\0")
             way = way.decode()
             send(order + 1, proof(way, salt[:20]))
-        elif body == b"\x01\x04":
+        elif then == "password":
             # The server does not remember this password, so it wants the password itself.
             sign_in("mysql", "password", secure=secure)
             send(order + 1, to["password"].encode() + b"\0")
-        elif body != b"\x01\x03":
-            raise Refused("sign_in")
+        if then in ("password", "ping"):
+            step = then
     send(0, b"\x0e")
-    read()
+    after(step, word(read()[1]))
     send(0, b"\x01")
 
 
@@ -292,38 +324,40 @@ def fields(data):
 def mongodb(line, to, secure):
     if secure == "direct":
         line.secure()
-    count = 0
+    after = talk("mongodb", to)
+    count, step = 0, after("start")
 
     def ask(base, *pairs):
-        nonlocal count
+        nonlocal count, step
         count += 1
         body = b"\0" * 5 + document(*pairs, ("$db", base))
         line.send(struct.pack("<iiii", len(body) + 16, count, 0, 2013) + body)
         size = struct.unpack("<iiii", line.take(16))[0]
         reply = fields(line.take(size - 16)[5:])
-        if not reply.get("ok"):
-            raise Refused(reply.get("code", ""))
+        step = after(step, "ok" if reply.get("ok") else f"no {reply.get('code', '')}")
         return reply
 
     user, password = to["user"], to["password"]
     source = to["options"].get("authsource") or to["name"] or "admin"
     hello = ask("admin", ("hello", 1), *([("saslSupportedMechs", source + "." + user)] if user else []))
-    if not user:
+    if step == "list":
         # A server that wants a sign-in answers "ping" without one, but not this.
         ask("admin", ("listDatabases", 1), ("nameOnly", True))
         return
     way = sign_in("mongodb", " ".join(hello.get("saslSupportedMechs", [])), to["options"].get("authmechanism", ""))
     if way == "SCRAM-SHA-256":
-        scram = Scram("sha256", user, unicodedata.normalize("NFKC", password))
+        scram = Scram("sha256", user, prepare(password))
     else:
         scram = Scram("sha1", user, hashlib.md5(f"{user}:mongo:{password}".encode()).hexdigest())
+    step = "first"
     reply = ask(source, ("saslStart", 1), ("mechanism", way), ("payload", scram.first.encode()),
                 ("options", [("skipEmptyExchange", True)]))
-    talk = ("conversationId", reply["conversationId"])
-    reply = ask(source, ("saslContinue", 1), talk, ("payload", scram.answer(reply["payload"].decode()).encode()))
+    same = ("conversationId", reply["conversationId"])
+    reply = ask(source, ("saslContinue", 1), same, ("payload", scram.answer(reply["payload"].decode()).encode()))
     scram.finish(reply["payload"].decode())
-    if not reply.get("done"):
-        ask(source, ("saslContinue", 1), talk, ("payload", b""))
+    step = after(step, "done" if reply.get("done") else "more")
+    if step == "finish":
+        ask(source, ("saslContinue", 1), same, ("payload", b""))
     ask("admin", ("ping", 1))
 
 
@@ -334,16 +368,13 @@ def redis(line, to, secure):
     def ask(*words):
         line.send(b"".join([b"*%d\r\n" % len(words)] + [b"$%d\r\n%s\r\n" % (len(x), x) for x in (w.encode() for w in words)]))
         reply = line.text()
-        if reply.startswith("-"):
-            raise Refused(" ".join(reply[1:].split(" ")[:3]))
-        if not reply.startswith("+"):
-            raise ConnectionError()
+        return " ".join(reply.split(" ")[:3]) if reply.startswith("-") else reply[:1]
 
-    if to["password"]:
-        ask("AUTH", *([to["user"]] if to["user"] else []), to["password"])
-    if to["name"] not in ("", "0"):
-        ask("SELECT", to["name"])
-    ask("PING")
+    after = talk("redis", to)
+    words = dict(auth=("AUTH", *([to["user"]] if to["user"] else []), to["password"]), select=("SELECT", to["name"]), ping=("PING",))
+    step = after("start")
+    while step != "done":
+        step = after(step, ask(*words[step]))
 
 
 def kafka(line, to, secure):
@@ -359,19 +390,26 @@ def kafka(line, to, secure):
     def short(text):
         return struct.pack(">H", len(text)) + text.encode()
 
-    if not to["user"]:
+    after = talk("kafka", to)
+    step = after("start")
+    if step == "versions":
         reply = ask(18, 0, b"")
+        error = struct.unpack(">H", reply[:2])[0]
+        step = after(step, error or "ok")
         count = struct.unpack_from(">I", reply, 2)[0]
         known = {key: high for key, _, high in struct.iter_unpack(">hhh", reply[6:6 + 6 * count])}
         # A server that wants a sign-in answers the first question and hangs up on this one.
         try:
             ask(3, min(known.get(3, 4), 4), struct.pack(">I?", 0, False))
+            found = "ok"
         except OSError:
-            raise Refused("key") from None
+            found = "closed"
+        after(step, found)
         return None
-    way = to.get("way") or sign_in("kafka")
+    way = to["way"] = to.get("way") or sign_in("kafka")
     reply = ask(17, 1, short(way))
-    if struct.unpack(">h", reply[:2])[0]:
+    step = after(step, struct.unpack(">H", reply[:2])[0])
+    if step == "sign in":
         offered, at = [], 6
         for _ in range(struct.unpack_from(">I", reply, 2)[0]):
             size = struct.unpack_from(">H", reply, at)[0]
@@ -380,17 +418,18 @@ def kafka(line, to, secure):
         return sign_in("kafka", " ".join(offered), tried=way)
 
     def prove(text):
+        nonlocal step
         data = text.encode()
         reply = ask(36, 0, struct.pack(">I", len(data)) + data)
-        error, size = struct.unpack(">hh", reply[:4])
-        if error:
-            raise Refused(error)
+        error, size = struct.unpack(">Hh", reply[:4])
+        step = after(step, error)
         return reply[4 + max(size, 0) + 4:].decode()
 
-    if way == "PLAIN":
+    if step == "plain":
         prove("\0" + to["user"] + "\0" + to["password"])
         return None
-    scram = Scram("sha512" if way.endswith("512") else "sha256", to["user"], unicodedata.normalize("NFKC", to["password"]))
+    # Kafka takes the password as it is typed.
+    scram = Scram("sha512" if way.endswith("512") else "sha256", to["user"], to["password"])
     scram.finish(prove(scram.answer(prove(scram.first))))
     return None
 
@@ -403,17 +442,21 @@ def rabbitmq(line, to, secure):
         body = struct.pack(">HH", 10, method) + body
         line.send(b"\x01\0\0" + struct.pack(">I", len(body)) + body + b"\xce")
 
-    def read(method):
+    after = talk("rabbitmq", to)
+    step = after("start")
+
+    def read():
+        nonlocal step
         while True:
             kind, size = struct.unpack(">BxxI", line.take(7))
             body = line.take(size + 1)[:-1]
-            if kind == 8:
-                continue  # A sign of life
-            group, given = struct.unpack(">HH", body[:4])
-            if (group, given) == (10, 50):
-                raise Refused(struct.unpack(">H", body[4:6])[0])
-            if (group, given) != (10, method):
-                raise ConnectionError()
+            reply = "8" if kind == 8 else "{} {}".format(*struct.unpack(">HH", body[:4]))
+            if reply.endswith(" 50"):
+                reply += f" {struct.unpack('>H', body[4:6])[0]}"
+            then = after(step, reply)
+            if then == "more":
+                continue
+            step = then
             return body[4:]
 
     def long(data):
@@ -423,45 +466,41 @@ def rabbitmq(line, to, secure):
         return bytes([len(data)]) + data
 
     line.send(b"AMQP\0\0\x09\x01")
-    body = read(10)
+    body = read()
     at = 2 + 4 + struct.unpack(">I", body[2:6])[0]
     sign_in("rabbitmq", body[at + 4:at + 4 + struct.unpack(">I", body[at:at + 4])[0]].decode())
     # Ask the server to say why it refuses, instead of only hanging up.
     able = short(b"capabilities") + b"F" + long(short(b"authentication_failure_close") + b"t\x01")
     user, password = (to["user"], to["password"]) if to["user"] else ("guest", "guest")
     send(11, long(able) + short(b"PLAIN") + long(f"\0{user}\0{password}".encode()) + short(b"en_US"))
-    send(31, read(30)[:6] + b"\0\0")
+    send(31, read()[:6] + b"\0\0")
     send(40, short((to["name"] or "/").encode()) + b"\0\0")
-    read(41)
+    read()
     send(50, struct.pack(">H", 200) + b"\0" + b"\0" * 4)
-    read(51)
+    read()
 
 
 def memcached(line, to, secure):
     if secure == "direct":
         line.secure()
     wanted = to["options"].get("protocol", "")
-    if to["user"] and sign_in("memcached", wanted=wanted) == "PLAIN":
+    after = talk("memcached", to)
+    step = after("start")
+    if step == "sign in" and sign_in("memcached", wanted=wanted) == "PLAIN":
         key, value = b"PLAIN", f"\0{to['user']}\0{to['password']}".encode()
         line.send(struct.pack(">BBHBBHIIQ", 0x80, 0x21, len(key), 0, 0, 0, len(key) + len(value), 0, 0) + key + value)
         magic, status, size = struct.unpack(">B5xHI12x", line.take(24))
-        if magic != 0x81:
-            raise ConnectionError()
-        line.take(size)
-        if status:
-            raise Refused(status)
+        after("plain", f"{magic} {status}")
         return
-    if to["user"]:
+    if step == "sign in":
         # Only a server that wants a sign-in takes this as one. Any other would store it.
         line.send(b"version\r\n")
         sign_in("memcached", line.text().split(" ")[0], wanted, "version")
         login = f"{to['user']} {to['password']}".encode()
         line.send(b"set auth 0 0 %d\r\n%s\r\n" % (len(login), login))
-        if line.text() != "STORED":
-            raise Refused("key")
+        step = after("set", line.text())
     line.send(b"version\r\n")
-    if not line.text().startswith("VERSION"):
-        raise Refused("key")
+    after(step, line.text().split(" ")[0])
 
 
 CHECKS = dict(postgres=postgres, mysql=mysql, mongodb=mongodb, redis=redis, kafka=kafka, rabbitmq=rabbitmq, memcached=memcached)
