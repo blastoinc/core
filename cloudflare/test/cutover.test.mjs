@@ -153,18 +153,22 @@ for (const [backend, skip] of backends) test("freeze, copy, verify and thaw on "
     const manifest = await (await bucket.get(manifestKey)).json()
     assert.deepEqual([manifest.version, manifest.cipher, manifest.kdf], [1, "AES-256-GCM", "HKDF-SHA-256"])
     assert.deepEqual(Object.keys(manifest.tables), ["fleet", "credentials", "workers", "jobs", "events", "pending", "cutover_live", "kv"])
-    const key = Buffer.from(hkdfSync("sha256", secret, Buffer.from(manifest.salt, "base64"), manifest.info, 32))
-    let lines = []
-    for (const entry of manifest.files) {
-      const sealed = Buffer.from(await (await bucket.get(entry.key)).arrayBuffer())
-      const decipher = createDecipheriv("aes-256-gcm", key, sealed.subarray(0, 12))
-      decipher.setAuthTag(sealed.subarray(sealed.length - 16))
-      const plain = Buffer.concat([decipher.update(sealed.subarray(12, sealed.length - 16)), decipher.final()])
-      assert.equal(createHash("sha256").update(plain).digest("hex"), entry.sha256)
-      // The stored text holds no secret in the clear.
-      assert.ok(!sealed.includes("Write the report"))
-      lines = lines.concat(plain.toString("utf8").trimEnd().split("\n").map(line => JSON.parse(line)))
+    const read = async manifest => {
+      const key = Buffer.from(hkdfSync("sha256", secret, Buffer.from(manifest.salt, "base64"), manifest.info, 32))
+      let lines = []
+      for (const entry of manifest.files) {
+        const sealed = Buffer.from(await (await bucket.get(entry.key)).arrayBuffer())
+        const decipher = createDecipheriv("aes-256-gcm", key, sealed.subarray(0, 12))
+        decipher.setAuthTag(sealed.subarray(sealed.length - 16))
+        const plain = Buffer.concat([decipher.update(sealed.subarray(12, sealed.length - 16)), decipher.final()])
+        assert.equal(createHash("sha256").update(plain).digest("hex"), entry.sha256)
+        // The stored text holds no secret in the clear.
+        assert.ok(!sealed.includes("Write the report"))
+        lines = lines.concat(plain.toString("utf8").trimEnd().split("\n").map(line => JSON.parse(line)))
+      }
+      return lines
     }
+    const lines = await read(manifest)
     for (const [table, described] of Object.entries(manifest.tables)) {
       const mine = lines.filter(line => line.table === table)
       assert.equal(mine.length, described.rows, table)
@@ -172,6 +176,16 @@ for (const [backend, skip] of backends) test("freeze, copy, verify and thaw on "
     }
     assert.ok(lines.some(line => line.table === "fleet" && line.row.data.includes("Write the report")))
     assert.ok(lines.some(line => line.table === "kv" && line.row.key.endsWith("/notes.bin:000000")))
+
+    // A second export has a key of its own. It writes beside the first and replaces only the list of files,
+    // so the first can still be read with the list that named it, as it could if the second had failed midway.
+    assert.equal((await call("POST", "export")).status, 200)
+    const second = await (await bucket.get(manifestKey)).json()
+    assert.notEqual(second.attempt, manifest.attempt)
+    assert.notEqual(second.salt, manifest.salt)
+    assert.ok(second.files.every(entry => !manifest.files.some(first => first.key === entry.key)))
+    assert.deepEqual(await read(manifest), lines)
+    assert.deepEqual(await read(second), lines)
   })
 
   // What is kept lives in the Durable Object's own storage, the same for both databases. Miniflare leaves the

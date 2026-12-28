@@ -62,7 +62,7 @@ export function serviceTools(env: Env, store: Store): Tools {
 export async function withFleet<T>(env: Env, sections: string[], work: (fleet: Fleet, unit: Unit) => T | Promise<T>, kind?: string): Promise<T> {
   const store = await openStore(env)
   try {
-    const names = new Set([...sections, ...kind === undefined ? [] : seen.get(kind) ?? []])
+    const names = new Set([...sections, ...ACCOUNTS, ...kind === undefined ? [] : seen.get(kind) ?? []])
     const value = await onStore(store, env, serviceTools(env, store), names, work)
     if (kind !== undefined) learn(kind, names)
     return value
@@ -78,7 +78,11 @@ function onStore<T>(store: Store, env: Env, tools: Tools, names: Set<string>, wo
       const unit = await Unit.open(store, names, tools)
       let value: T | undefined, failed: { error: unknown } | undefined
       try {
-        value = await work(Fleet.on(env, unitState(unit)), unit)
+        // The Durable Object reads the saved accounts and keys once, when it starts. Here each piece of work has
+        // a fleet of its own, which reads them from its own state before the work runs.
+        const fleet = Fleet.on(env, unitState(unit))
+        await fleet.loadConnections()
+        value = await work(fleet, unit)
       } catch (error) {
         failed = { error }
       }
@@ -101,6 +105,10 @@ export type FleetCalls = {
   [K in keyof Fleet as Fleet[K] extends (...args: any[]) => any ? K : never]:
     Fleet[K] extends (...args: infer A) => infer R ? (...args: A) => Promise<Awaited<R>> : never
 }
+
+// Where the saved accounts and keys are, which every piece of work reads first. If the fleet logic comes to
+// read them elsewhere, that is found like any other state the work reaches for.
+const ACCOUNTS = ["under:connectors", "under:ai_key", "under:workers_ai", "cred:connections"]
 
 // What each kind of work was seen to load. Only names from the code are remembered, since there is a
 // fixed number of those: fields of the fleet document, prefixes, and saved keys with no colon. A key
@@ -126,7 +134,7 @@ export function fleetCalls(env: Env, store: Store): FleetCalls {
   let turn: Promise<unknown> = Promise.resolve()
   return new Proxy({}, {
     get: (_, method) => (...args: unknown[]) => {
-      const name = String(method), names = new Set(seen.get(name))
+      const name = String(method), names = new Set([...ACCOUNTS, ...seen.get(name) ?? []])
       if (holds("storeOutside", name)) return Promise.reject(new TypeError(name + " reaches outside Core and is not run on the database"))
       const call = turn.then(() => onStore(store, env, tools, names, fleet => (fleet as any)[name](...args)))
       turn = call.then(() => learn(name, names), () => {})

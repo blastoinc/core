@@ -251,6 +251,14 @@ for (const [backend, skip] of backends) test("request-scoped state on " + backen
     assert.deepEqual([answer.error, answer.section], ["not_loaded", "doc:paused"])
   })
 
+  await t.test("more sections than one batch holds are read in several", async () => {
+    // Each of these is one statement, and a D1 batch takes a hundred.
+    const sections = ["doc:nodes", ...Array.from({ length: 150 }, (_, index) => "sync:web/none-" + index), "sync:t1", "doc:projects"]
+    const read = await ok("unitRead", { sections })
+    assert.deepEqual(Object.keys(read.doc).sort(), ["nodes", "projects"])
+    assert.deepEqual(read.doc, (await ok("unitRead", { sections: ["doc:nodes", "doc:projects"] })).doc)
+  })
+
   await t.test("an empty database reads as a new installation", async () => {
     for (const table of [...TABLES, "core_locks"]) await ok("run", ["DELETE FROM " + table])
     // The first project and its queue come from the starting document until something is stored.

@@ -83,6 +83,10 @@ for (const [backend, skip] of backends) test("the fleet logic on request-scoped 
     assert.equal((await node("n1")).retry_at, 9)
   })
 
+  // From here on each piece of work reads the saved accounts and keys first, as the service does. The stand-ins
+  // above are not real ciphertext, which a real Core never holds, so they go.
+  await ok("run", ["DELETE FROM core_secrets WHERE original_key='connections' OR original_key LIKE 'ai_key:%'"])
+
   await t.test("a whole request loads, changes and commits, and runs again when it loses a race", async () => {
     const request = input => ok("request", input)
     assert.deepEqual(await request({ sections: ["doc:nodes"], calls: [["saveFileNodes", { n1: { retry_at: 11 } }]] }), { results: [null], tries: 1 })
@@ -135,6 +139,16 @@ for (const [backend, skip] of backends) test("the fleet logic on request-scoped 
     // A method that calls another service is refused: a piece of work may run twice.
     const [[outside]] = await calls([[["github", "/api/github/repos", "GET", {}]]])
     assert.match(outside.threw, /reaches outside Core/)
+  })
+
+  await t.test("each piece of work knows the saved accounts", async () => {
+    assert.deepEqual((await ok("accounts", {})).ids, [])
+    // Saved by one piece of work, known to the next, which is a fleet of its own.
+    await ok("calls", { groups: [[["put", "connections", [{ id: "a1", provider: "github" }, { id: "a2", provider: "gitlab", owner_user_id: "u1" }]]]] })
+    assert.deepEqual((await ok("accounts", {})).ids, ["a1"])
+    assert.deepEqual((await ok("accounts", { current: "u1" })).ids, ["a2"])
+    await ok("calls", { groups: [[["put", "connections", null]]] })
+    assert.deepEqual((await ok("accounts", {})).ids, [])
   })
 
   await t.test("a review changes the jobs of sync workers one row each", async () => {

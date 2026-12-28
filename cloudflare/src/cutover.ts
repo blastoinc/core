@@ -198,6 +198,9 @@ export class Cutover {
    * holds lines of JSON, encrypted with AES-256-GCM under a key derived from the migration secret
    * with HKDF-SHA-256. The first 12 bytes of a file are its nonce. manifest.json lists the files,
    * and the rows and SHA-256 of every table.
+   *
+   * Each export has its own key, so its files go in a folder of their own and manifest.json is
+   * replaced last, in one write. An export that fails leaves the backup before it readable.
    */
   private async backup(secret: string) {
     const bucket = this.env.STORAGE_BUCKET ?? this.env.R2_BUCKET
@@ -210,7 +213,7 @@ export class Cutover {
       { name: "HKDF", hash: "SHA-256", salt, info: encoder.encode("blasto-core-cutover-backup") },
       await crypto.subtle.importKey("raw", encoder.encode(secret), "HKDF", false, ["deriveKey"]),
       { name: "AES-GCM", length: 256 }, false, ["encrypt"])
-    const prefix = "cutover/" + this.ctx.id.toString() + "/" + (this.state.frozen_at ?? 0) + "/"
+    const prefix = "cutover/" + this.ctx.id.toString() + "/" + (this.state.frozen_at ?? 0) + "/", attempt = crypto.randomUUID()
     const tables: Record<string, { rows: number, sha256: string }> = {}, files: { key: string, lines: number, sha256: string }[] = []
     let lines: string[] = [], size = 0
     const flush = async () => {
@@ -220,7 +223,7 @@ export class Cutover {
       const body = new Uint8Array(12 + sealed.length)
       body.set(nonce)
       body.set(sealed, 12)
-      const name = prefix + String(files.length + 1).padStart(6, "0") + ".ndjson.enc"
+      const name = prefix + attempt + "/" + String(files.length + 1).padStart(6, "0") + ".ndjson.enc"
       await bucket.put(name, body)
       files.push({ key: name, lines: lines.length, sha256: await sha256(plain) })
       lines = [], size = 0
@@ -237,7 +240,7 @@ export class Cutover {
     await flush()
     const manifest = {
       version: 1, object_id: this.ctx.id.toString(), frozen_at: this.state.frozen_at ?? 0, cipher: "AES-256-GCM",
-      kdf: "HKDF-SHA-256", info: "blasto-core-cutover-backup", salt: base64(salt), tables, files,
+      kdf: "HKDF-SHA-256", info: "blasto-core-cutover-backup", salt: base64(salt), attempt, tables, files,
     }
     await bucket.put(prefix + "manifest.json", JSON.stringify(manifest))
     return { prefix, files: files.length, tables }

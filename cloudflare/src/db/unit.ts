@@ -260,14 +260,24 @@ export class Unit {
   private static async load(store: Store, names: string[], shapes: Shape[], tools: Tools) {
     const unit = new Unit(store, tools)
     const reads = shapes.flatMap(item => item.reads), locks = [...new Set(tools.locks ?? [])]
-    const found = reads.length + locks.length ? await store.atomic([
-      ...reads.map(read => ({
-        sql: "SELECT " + (read.columns ?? "*") + " FROM " + read.table + (read.where ? " WHERE " + read.where : "") +
-          " ORDER BY " + (read.order ?? KEYS[read.table].join(", ")),
-        params: read.params,
-      })),
-      ...locks.map(name => ({ sql: "SELECT revision FROM core_locks WHERE name=?", params: [name] })),
-    ]) : []
+    const asked = (read: Read): Statement => ({
+      sql: "SELECT " + (read.columns ?? "*") + " FROM " + read.table + (read.where ? " WHERE " + read.where : "") +
+        " ORDER BY " + (read.order ?? KEYS[read.table].join(", ")),
+      params: read.params,
+    })
+    // A batch holds as many statements as the storeBatch rule allows. The reads of one section always share a
+    // batch, since its rows are put together. Two sections in different batches may be read a moment apart, and
+    // what is written is still guarded row by row.
+    const room = Number(ask("storeBatch", store.dialect))
+    if (reads.length + locks.length && !(room >= 1)) throw new RangeError("no batch size for " + store.dialect)
+    const batches: Statement[][] = [[]]
+    for (const together of [...shapes.map(item => item.reads.map(asked)),
+      locks.map(name => ({ sql: "SELECT revision FROM core_locks WHERE name=?", params: [name] }))]) {
+      if (batches.at(-1)!.length && batches.at(-1)!.length + together.length > room) batches.push([])
+      batches.at(-1)!.push(...together)
+    }
+    const found: Awaited<ReturnType<Store["atomic"]>> = []
+    for (const batch of batches) if (batch.length) found.push(...await store.atomic(batch))
     // A lock nobody has held yet reads as -1 and is created by the commit.
     locks.forEach((name, index) => unit.locks.set(name, Number(found[reads.length + index].rows[0]?.revision ?? -1)))
 

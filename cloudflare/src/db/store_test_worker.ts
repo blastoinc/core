@@ -85,6 +85,13 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
     return { status: response?.status ?? 0, body: response ? await response.json() : null, tries }
   },
 
+  // The saved provider accounts that a request's fleet logic knows.
+  async accounts(_, { current = "owner" }, env) {
+    let tries = 0
+    const ids = await withFleet(env as Env, [], fleet => (tries++, fleet.connections("", current).accounts.map(account => account.id)))
+    return { ids, tries }
+  },
+
   // The review of jobs that sync workers reported, on a request's own state.
   async review(_, { project, body }, env) {
     let tries = 0
