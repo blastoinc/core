@@ -10,6 +10,10 @@ jobs:
   database:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        plan: [preload, separate, serial]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -20,6 +24,7 @@ jobs:
       - name: Trace the D1 connector deletion
         env:
           CI: 'true'
+          PROBE_MODE: ${{ matrix.plan }}
           WRANGLER_SEND_METRICS: 'false'
-        run: timeout --kill-after=5s 140s node --test --test-force-exit --test-name-pattern ' on d1$' test/connector_settings_direct.test.mjs
+        run: timeout --kill-after=5s 65s node --test --test-force-exit --test-name-pattern ' on d1$' test/connector_settings_direct.test.mjs
         working-directory: cloudflare

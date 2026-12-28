@@ -13,7 +13,8 @@ for (const [backend, skip] of backends) test("connector settings use the selecte
   note("fixture setup started")
   const { object, database, late, run, sql: fixtureSql } = await pair(t, backend, {
     httpDispatch: true,
-    extraBindings: { BLASTO_CONNECTOR_KEY: "settings-fixture-key", BLASTO_OAUTH_GITHUB_CLIENT_ID: "settings-client",
+    extraBindings: { CONNECTOR_DELETE_PROBE: process.env.PROBE_MODE ?? "trace",
+      BLASTO_CONNECTOR_KEY: "settings-fixture-key", BLASTO_OAUTH_GITHUB_CLIENT_ID: "settings-client",
       BLASTO_OAUTH_GITHUB_CLIENT_SECRET: "github-settings-secret" },
     outbound: async request => {
       if (request.url.startsWith("https://license.test/")) return

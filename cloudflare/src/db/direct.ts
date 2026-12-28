@@ -129,6 +129,7 @@ async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
 async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string,
     reader = { user: "" }, deferred?: DeferredRequest): Promise<Response> {
   const deleteProbe = request.method === "DELETE" && new URL(request.url).pathname.startsWith("/api/connectors/custom/")
+  const plan = (env as Env & { CONNECTOR_DELETE_PROBE?: string }).CONNECTOR_DELETE_PROBE
   if (deleteProbe) console.log("DELETE_PROBE direct body start", request.body !== null)
   const body = request.body ? await request.arrayBuffer() : undefined
   if (deleteProbe) console.log("DELETE_PROBE direct body end", body?.byteLength)
@@ -145,7 +146,22 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
   const store: Store = !deleteProbe ? opened : {
     ...opened, query: (sql, params) => trace(() => opened.query(sql, params), sqlLabel(sql)),
     run: (sql, params) => trace(() => opened.run(sql, params), sqlLabel(sql)),
-    atomic: statements => trace(() => opened.atomic(statements), statements.map(({ sql }) => sqlLabel(sql)).join(",")),
+    async atomic(statements) {
+      const labels = statements.map(({ sql }) => sqlLabel(sql))
+      const start = labels.indexOf("SELECT core_trust")
+      if ((plan === "separate" || plan === "serial") && start >= 0 && labels[start + 2] === "SELECT core_audit"
+          && labels.every(label => label.startsWith("SELECT "))) {
+        const found = await trace(() => opened.atomic(statements.slice(0, start)), labels.slice(0, start).join(","))
+        const group = statements.slice(start, start + 3)
+        if (plan === "separate") found.push(...await trace(() => opened.atomic(group), labels.slice(start, start + 3).join(",")))
+        else for (const { sql, params } of group)
+          found.push({ rows: await trace(() => opened.query(sql, params), sqlLabel(sql)), changes: 0 })
+        if (labels.length > start + 3)
+          found.push(...await trace(() => opened.atomic(statements.slice(start + 3)), labels.slice(start + 3).join(",")))
+        return found
+      }
+      return trace(() => opened.atomic(statements), labels.join(","))
+    },
   }
   const auth = authEffects(store)
   const broker = kind === "sso" || kind === "github-browser" ? databaseSso(store) : undefined
@@ -374,7 +390,8 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       subscription = subscribed
       last = fleet
       return answer
-    }, signIn ? ["sso"] : [], !signIn, connectionList ? CONNECTION_LIST_SECTIONS : [])
+    }, signIn ? ["sso"] : [], !signIn, connectionList ? CONNECTION_LIST_SECTIONS :
+      deleteProbe && plan === "preload" ? ["doc:trust", "doc:trust_global", "doc:trust_stopped_at"] : [])
     const attempt = async () => {
       const answer = await run()
       if (!(answer instanceof Response)) {
