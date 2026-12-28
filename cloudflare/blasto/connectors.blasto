@@ -304,7 +304,8 @@ export function wooSite(value: string): string {
     if (address.toLowerCase().startsWith("https://")) { address = address.slice(8, address.chars()); }
     else if (address.toLowerCase().startsWith("http://")) { address = address.slice(7, address.chars()); }
     let path = "";
-    for (const folder of part(address.stripPrefix(part(address, "/", 0)), "/wp-", 0).split("/")) {
+    for (const folder of address.stripPrefix(part(address, "/", 0)).split("/")) {
+        if (["wp-admin", "wp-json", "wp-login.php"].includes(folder)) { break; }
         if (folder !== "") { path = path + "/" + folder; }
     }
     const plain = !address.includes("//") && !path.includes("..") && (path === "" || alnum(path, "._/-"));

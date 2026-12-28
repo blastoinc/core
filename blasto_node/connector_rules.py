@@ -59,7 +59,7 @@ def woo_site(value):
     """The address of a store, which can be in a folder of a site. Pages of its dashboard are cut off."""
     host = host_of(value)
     address = re.split("[?#]", re.sub("^https?://", "", value, flags=re.I))[0]
-    path = ("/" + address.partition("/")[2]).split("/wp-")[0].rstrip("/")
+    path = re.split("/wp-(?:admin|json|login[.]php)(?:/|$)", "/" + address.partition("/")[2])[0].rstrip("/")
     plain = "//" not in address and ".." not in path and re.fullmatch("[a-zA-Z0-9._/-]*", path)
     return "https://" + host + path if public_host(host) and plain else ""
 
