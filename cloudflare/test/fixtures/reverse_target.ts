@@ -127,6 +127,7 @@ export class ReverseTargetFixture extends DurableObject<Env> {
       return Response.json(await cutover.reverseImport.stage(expected, input.secret ?? secret,
         { id: envelope.id, salt: binary(envelope.salt), manifest: binary(envelope.manifest) }, index, binary(page)))
     } catch (error) {
+      if (input.op === "transport") throw error
       return Response.json({ error: error instanceof Error ? error.name : "unexpected" }, { status: error instanceof Error && error.name === "Conflict" ? 409 : 503 })
     }
   }
