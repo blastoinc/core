@@ -12,7 +12,9 @@ function local(t) {
   t.after(() => mf.dispose())
   const call = async (op, input = {}, location = "target") => {
     const reply = await mf.dispatchFetch("https://core.test/" + location, { method: "POST", body: JSON.stringify({ op, ...input }) })
-    return { status: reply.status, data: await reply.json() }
+    const body = await reply.text()
+    assert.match(reply.headers.get("Content-Type") ?? "", /application\/json/, body.slice(0, 300))
+    return { status: reply.status, data: JSON.parse(body) }
   }
   const ok = async (...args) => {
     const response = await call(...args)
