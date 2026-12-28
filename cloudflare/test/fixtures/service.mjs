@@ -8,6 +8,8 @@ import { checkin, licenseEnv, modules } from "../licensed.mjs"
 
 export const origin = "https://core.test"
 export const unavailable = { error: "storage_unavailable" }
+const httpTargets = ["object", "database", "late"]
+const fixtureHost = name => name + ".core-fixture.test"
 
 // Inspect or change Core while its outbound fixture holds the provider reply.
 export function providerGate(t) {
@@ -43,7 +45,7 @@ export function providerGate(t) {
 
 // Miniflare keeps one Hyperdrive proxy for each binding name, whichever Worker has it, and closes only the last
 // one made. So on MySQL each Worker here gets a name of its own, and this entry hands it to Core as HYPERDRIVE.
-const workerEntry = mysql => `
+const workerEntry = (mysql, host) => `
   import worker, { ForemanState as Base } from "./index.js"
   export * from "./index.js"
   ${mysql ? `
@@ -58,6 +60,10 @@ const workerEntry = mysql => `
     async fetch(request, env, ctx) {
       const trace = request.headers.get("X-Core-Fixture-Trace")
       if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " worker")
+      ${host ? `
+      const url = new URL(request.url)
+      if (url.hostname === ${JSON.stringify(host)}) request = new Request(${JSON.stringify(origin)} + url.pathname + url.search, request)
+      ` : ""}
       const probe = request.headers.has("X-Fixture-Telemetry-Stream")
       let read = false
       if (probe) {
@@ -78,10 +84,10 @@ const workerEntry = mysql => `
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-export function directWorker(name, backend, telemetryStream = false, trace = false) {
+export function directWorker(name, backend, telemetryStream = false, trace = false, host) {
   const mysql = backend === "mysql"
   return {
-    name, modules: [...(mysql || telemetryStream || trace ? [{ type: "ESModule", path: "entry.js", contents: workerEntry(mysql) }] : []),
+    name, modules: [...(mysql || telemetryStream || trace || host ? [{ type: "ESModule", path: "entry.js", contents: workerEntry(mysql, host) }] : []),
       ...modules(bundle())],
     compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
     d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
@@ -143,41 +149,31 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
     if (event) traces.get(Number(event[1]))?.push(event[2])
     else output.write(line + "\n")
   })
-  const shared = name => ({
-    ...directWorker(name, backend, telemetryStream, trace),
-    ...(name === "object" ? { routes: ["core.test/*"] } : {}),
-    outboundService: async request => {
-      if (github && new URL(request.url).origin === "https://api.github.com") return github(request)
-      // The mail provider keeps what it was asked to send.
-      if (mail && request.url === "https://api.cloudflare.com/client/v4/accounts/acct/email/sending/send")
-        return (mail.push(await request.json()), Response.json({ success: true }))
-      // Blasto Admin is down when a test says so, and counts who asked.
-      if (admin?.down && request.url === "https://license.test/api/v1/licenses/checkin") return (admin.calls++, new Response("down", { status: 503 }))
-      return checkin(request) ?? await outbound?.(request) ?? Response.error()
-    },
-  })
+  const shared = name => {
+    const host = httpDispatch && httpTargets.includes(name) ? fixtureHost(name) : undefined
+    const routes = [...(name === "object" ? ["core.test/*"] : []), ...(host ? [host + "/*"] : [])]
+    return {
+      ...directWorker(name, backend, telemetryStream, trace, host),
+      ...(routes.length ? { routes } : {}),
+      outboundService: async request => {
+        if (github && new URL(request.url).origin === "https://api.github.com") return github(request)
+        // The mail provider keeps what it was asked to send.
+        if (mail && request.url === "https://api.cloudflare.com/client/v4/accounts/acct/email/sending/send")
+          return (mail.push(await request.json()), Response.json({ success: true }))
+        // Blasto Admin is down when a test says so, and counts who asked.
+        if (admin?.down && request.url === "https://license.test/api/v1/licenses/checkin") return (admin.calls++, new Response("down", { status: 503 }))
+        return checkin(request) ?? await outbound?.(request) ?? Response.error()
+      },
+    }
+  }
   // A lease of five seconds: long enough for a slow machine to freeze Core first, and short enough to wait for.
   const bindings = { ...licenseEnv, ...extraBindings, CORE_API_TOKEN: "admin-token", BLASTO_DATABASE: backend === "mysql" ? "hyperdrive_mysql" : "d1",
     CORE_MIGRATION_SECRET: secret, LEASE_TTL: ttl, ...(mail ? { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
       CLOUDFLARE_EMAIL_API_TOKEN: "mail-token", EMAIL_FROM: "core@example.test" } : {}) }
-  // Dispatch through HTTP without changing the origin shared by the Workers.
-  const router = { name: "fixture-router", modules: true,
-    serviceBindings: { object: "object", database: "database", late: "late" }, script: `
-      export default { async fetch(request, env) {
-        const url = new URL(request.url), end = url.pathname.indexOf("/", 1)
-        const worker = env[url.pathname.slice(1, end)]
-        const trace = request.headers.get("X-Core-Fixture-Trace")
-        if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " router")
-        const response = await worker.fetch(new Request(${JSON.stringify(origin)} + url.pathname.slice(end) + url.search, request))
-        if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " router-" + response.status)
-        return response
-      } }
-    ` }
   const mf = new Miniflare({ ...(trace && { handleRuntimeStdio(stdout, stderr) {
     watch(stdout, process.stdout)
     watch(stderr, process.stderr)
   } }), workers: [
-    ...(httpDispatch ? [router] : []),
     { ...shared("object"), bindings, durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } },
     { ...shared("database"), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
       durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
@@ -193,16 +189,18 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
   const sql = httpDispatch ? (statement, params) =>
     withinFixtureDeadline(() => fixtureQuery(statement, params), 30_000, "Fixture database query timed out") : fixtureQuery
   const request = async name => {
-    if (httpDispatch && ["object", "database", "late"].includes(name)) {
+    if (httpDispatch && httpTargets.includes(name)) {
       const endpoint = await mf.ready
       return async (path, init = {}) => {
         const id = trace ? ++traceId : undefined, stages = id ? [] : undefined
         if (id) traces.set(id, stages)
         const label = (init.method ?? "GET") + " " + path.split("?")[0]
         const headers = Object.fromEntries(new Headers(init.headers))
+        // Select the Worker at the local HTTP entry point and let its fixture entry restore the canonical origin.
+        headers.host = fixtureHost(name)
         if (id) headers["X-Core-Fixture-Trace"] = String(id)
         try {
-          return await withinFixtureDeadline(signal => loopback(new URL("/" + name + path, endpoint),
+          return await withinFixtureDeadline(signal => loopback(new URL(path, endpoint),
             { ...init, headers, signal: init.signal ? AbortSignal.any([signal, init.signal]) : signal }, stages),
           30_000, label + " timed out")
         } catch (error) {
