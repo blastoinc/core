@@ -235,7 +235,7 @@ test("a reader sees the message while it is being written", async t => {
   assert.deepEqual([long.length, long.slice(-8)], [20000, "xthe end"])
   await beat("use token=abc123 and sk-live-12345678 here")
   assert.equal((await api("jobs/job")).partial, "use [REDACTED] and [REDACTED] here")
-  for (const wrong of ["", 5, null, { a: 1 }]) {
+  for (const wrong of ["", 5, true, null, ["a"], { a: 1 }, { length: 5 }]) {
     await beat(wrong)
     assert.equal("partial" in await api("jobs/job"), false)
   }

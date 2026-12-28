@@ -135,10 +135,12 @@ export function jobWait(value: string): i64 {
     return within(d, "/mine", 0, 19) && within(d, "/total", 0, 199) ? wait * 1000 : 0;
 }
 
-/// How many characters Core keeps of the message an agent is writing now. It keeps the end. blasto_node/fleet.py has
-/// the same limit.
+/// How many characters Core keeps of the message an agent is writing now. It keeps the end, and nothing of a value
+/// that is not text. blasto_node/fleet.py has the same rule.
 export function partialText(value: string): i64 {
-    const length = whole(parsed(value), "/length", 0);
+    const d = parsed(value);
+    if (text(d, "/type") !== "string") { return 0; }
+    const length = whole(d, "/length", 0);
     return length > 20000 ? 20000 : length;
 }
 

@@ -2196,8 +2196,8 @@ export class Fleet {
           }
           j.events = events
           const text = d.partials?.[j.lease_id]
-          if (text && typeof text === "string")
-            partials[j.lease_id] = text.slice(-Number(decide("partialText", { length: text.length })))
+          const kept = text == null ? 0 : Number(decide("partialText", { type: typeof text, length: text.length }))
+          if (kept) partials[j.lease_id] = text.slice(-kept)
         }
       return json({
         ok: true,
