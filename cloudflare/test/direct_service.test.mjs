@@ -142,19 +142,22 @@ for (const [backend, skip] of backends) test("container lifecycle dispatches aft
   const waitFor = async expected => {
     for (let attempt = 0; attempt < 100; attempt++) {
       if (await state() === expected) return
-      await sleep(30)
+      await sleep(50)
     }
     assert.equal(await state(), expected)
   }
   await waitFor("failed")
   await sql("UPDATE core_outbox SET lease_until=0 WHERE topic='container-launch'")
-  await pair_.tick()
+  await Promise.all([pair_.tick(), pair_.tick(), pair_.tick()])
   await waitFor("running")
   assert.deepEqual(await sql("SELECT value FROM core_secrets WHERE kind='container_launch'"), [])
   assert.equal((await send("/api/nodes/local-container/revoke")).status, 200)
   await waitFor("stopped")
   assert.deepEqual(calls.map(row => row.operation), ["/launch", "/launch", "/stop"])
   assert.equal(new Set(calls.map(row => row.id)).size, 1)
+  const unbound = await pair_.late(route, { method: "POST", body: { ...body, name: "setup-only-container" } })
+  assert.equal(unbound.body.status, "setup_required")
+  assert.deepEqual(await sql("SELECT node_id FROM core_containers WHERE node_id=?", ["setup-only-container"]), [])
 })
 
 for (const [backend, skip] of backends) test("the Worker answers from the database once the move is checked, on " + backend, { skip }, async t => {
