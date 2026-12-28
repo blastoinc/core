@@ -166,6 +166,12 @@ jobs:
       - name: Run the Worker on the database, on D1 and MySQL
         working-directory: cloudflare
         run: node --test test/direct_service.test.mjs
+      - name: Verify connector settings in a separate Worker process on D1 and MySQL
+        working-directory: cloudflare
+        run: node --test test/connector_settings_direct.test.mjs
+      - name: Verify GitHub repository and pull request operations on D1 and MySQL
+        working-directory: cloudflare
+        run: node --test test/github_service_direct.test.mjs
       - name: Verify GitHub repository caching on D1 and MySQL
         working-directory: cloudflare
         run: node --test test/github_cache.test.mjs
