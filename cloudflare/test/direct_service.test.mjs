@@ -204,6 +204,13 @@ for (const [backend, skip] of backends) test("trust stops scope commands and upd
   const release = await late("/api/update/check")
   assert.deepEqual([release.status, release.body.latest_version, release.body.update_available], [200, "9.0.0", true])
   assert.equal(requested, 1)
+  assert.deepEqual(await late("/api/update/check"), release)
+  assert.equal((await late("/api/update/check", { token: "wrong" })).status, 401)
+  assert.equal(requested, 1)
+  assert.deepEqual(await late("/api/update/check?refresh=1"), release)
+  assert.equal(requested, 2)
+  assert.deepEqual(await late("/api/update/check"), release)
+  assert.equal(requested, 2)
 })
 
 for (const [backend, skip] of backends) test("browser sessions and viewers reload saved changes on " + backend, { skip }, async t => {

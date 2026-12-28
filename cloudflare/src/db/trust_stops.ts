@@ -1,4 +1,4 @@
-import { ask } from "../blasto-policy"
+import { ask, decide } from "../blasto-policy"
 import { ownsSyncWorker } from "../core_service"
 import { CHUNKS } from "./legacy"
 import { Conflict, marks, StorageUnavailable, type Statement, type Store } from "./store"
@@ -6,10 +6,12 @@ import type { Unit } from "./unit"
 
 /** Publish stop commands with the trust action that authorized them. */
 export async function stopSynced(store: Store, unit: Unit, user: string, stop: Record<string, string>) {
+  const scope = stop.scope
+  const plan = decide("syncStopPlan", { kind: "scope", scope })
+  if (!plan) return
   const workers = (await store.query("SELECT id,revision FROM core_sync_workers ORDER BY id"))
-    .filter(row => stop.scope === "global" || ownsSyncWorker(String(row.id), user))
-  const reset = ["global", "tenant", "user"].includes(stop.scope)
-  const filter = ["bot", "store", "org"].includes(stop.scope) && stop.scope + "_id"
+    .filter(row => decide("syncStopPlan", { kind: "worker", scope, owned: ownsSyncWorker(String(row.id), user) }) === "selected")
+  const reset = plan === "reset"
   const commands: { worker: string; kind: "control" | "task"; data: object }[] = []
   for (const { id } of workers) {
     if (reset) commands.push({ worker: id, kind: "control", data: { action: "pause" } })
@@ -28,8 +30,8 @@ export async function stopSynced(store: Store, unit: Unit, user: string, stop: R
       }
       let job
       try { job = JSON.parse(data) } catch (error) { throw new StorageUnavailable("invalid synced job", error) }
-      if (filter && job[filter] !== stop.scope_id) continue
-      if (["waiting", "running", "needs_human"].includes(job.status))
+      const status = typeof job?.status === "string" ? job.status.slice(0, 24) : undefined
+      if (decide("syncStopPlan", { kind: "job", scope, status, target_match: reset || typeof stop.scope_id === "string" && job?.[plan] === stop.scope_id }) === "stop")
         commands.push({ worker: id, kind: "task", data: { action: "stop", task_id: job.task_id } })
     }
   }

@@ -267,7 +267,7 @@
     },
     {
       "id": "control-plane-release-check",
-      "rule": "Cloudflare Control Plane release checks read blastoinc/core with CORE_RELEASES_TOKEN when set, otherwise a Connections and Secrets GitHub token for project default. They never retry GitHub anonymously after 401 or 403. Missing or unauthorized tokens return a clear error that names the required access. CORE_RELEASES_TOKEN is redacted and never logged.",
+      "rule": "Cloudflare Control Plane release checks read blastoinc/core with CORE_RELEASES_TOKEN when set, otherwise a Connections and Secrets GitHub token for project default. They never retry GitHub anonymously after 401 or 403. Missing or unauthorized tokens return a clear error that names the required access. Authorized database requests share completed lookups within their deployment and current credential scope. A refresh bypasses the cache. CORE_RELEASES_TOKEN is redacted and never logged.",
       "severity": "must"
     },
     {

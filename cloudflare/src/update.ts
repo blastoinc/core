@@ -26,6 +26,11 @@ interface Release {
   error?: string
 }
 
+type CachedRelease = { release: Release; expires: number }
+// A database request only keeps its Updater for one attempt. Share completed release lookups
+// within its deployment and check the current credential before reusing them.
+const deploymentReleases = new WeakMap<Env, CachedRelease & { key: string }>()
+
 interface Job {
   revision?: string
   state: "running" | "succeeded" | "failed"
@@ -61,7 +66,7 @@ function notice(key: Parameters<typeof t>[0], value = "") {
 
 /** Checks for releases and redeploys this Worker. Errors never include the token or hook URL. */
 export class Updater {
-  private cached?: { expires: number; release: Release }
+  private cached?: CachedRelease
 
   constructor(private env: Env, private fleet: Fleet, private read?: UpdateRead,
     private storage?: ComponentStore, private connectedToken?: () => string | undefined) {}
@@ -107,8 +112,14 @@ export class Updater {
     const release: Release = {
       current_version: VERSION, latest_version: null, update_available: false, release_url: null, method: this.method,
     }
+    let cacheKey: string | undefined
     try {
       const path = UPSTREAM + "/releases/latest", token = this.releasesToken
+      if (this.read) {
+        cacheKey = await hash(JSON.stringify([release.method, token]))
+        const cached = deploymentReleases.get(this.env)
+        if (!refresh && cached?.key === cacheKey && cached.expires > Date.now()) return this.localize(cached.release, lang)
+      }
       // blastoinc/core is private. An unauthenticated retry hits GitHub's shared
       // Worker rate limit (403) or a private-repo 404, so require a usable token.
       if (!token) release.error = t("release_token_missing")
@@ -138,7 +149,9 @@ export class Updater {
       release.error = t("release_error")
     }
     // Jitter keeps dashboards that started together from checking GitHub together.
-    this.cached = { release, expires: Date.now() + (release.error ? 60000 : 3600000) * (1 + Math.random() / 4) }
+    const cached = { release, expires: Date.now() + (release.error ? 60000 : 3600000) * (1 + Math.random() / 4) }
+    if (!this.read) this.cached = cached
+    else if (cacheKey !== undefined) deploymentReleases.set(this.env, { ...cached, key: cacheKey })
     return this.localize(release, lang)
   }
 

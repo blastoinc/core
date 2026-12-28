@@ -31,7 +31,7 @@ import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, 
 import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, callbackCompany, connectionProjects, connectionLabel, connectionName, clientField, databasePlan, databaseSignIn, databaseStep, databaseOutcome } from "./connectors.blasto";
 import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
-import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
+import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, syncStopPlan, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
 
 function sized(m: Map<string,string>, key: string, limit: i64): boolean {
     return filled(m, key) && trimmedSize(m, key) <= limit;
@@ -2500,6 +2500,21 @@ test(trustStop("{\"\":\"o4\",\"/scope\":\"s3:org\",\"/user\":\"s3:ann\",\"/scope
 test(trustStop("{\"\":\"o4\",\"/scope\":\"s5:store\",\"/user\":\"s3:ann\",\"/scope_id\":\"s1:b\",\"/context\":\"o0\"}") === "{\"code\":\"\",\"target\":\"b\",\"id\":\"store:b\"}");
 test(trustStop("{\"\":\"o4\",\"/scope\":\"s5:store\",\"/user\":\"s3:ann\",\"/scope_id\":\"s3:ann\",\"/context\":\"o0\"}") === "{\"code\":\"\",\"target\":\"ann\",\"id\":\"store:ann\"}");
 test(trustStop("{\"\":\"o4\",\"/scope\":\"s3:org\",\"/user\":\"s3:ann\",\"/scope_id\":\"s6:global\",\"/context\":\"o0\"}") === "{\"code\":\"\",\"target\":\"global\",\"id\":\"org:global\"}");
+test(syncStopPlan("{\"\":\"o2\",\"/kind\":\"s5:scope\",\"/scope\":\"s6:global\"}") === "reset");
+test(syncStopPlan("{\"\":\"o2\",\"/kind\":\"s5:scope\",\"/scope\":\"s6:tenant\"}") === "reset");
+test(syncStopPlan("{\"\":\"o2\",\"/kind\":\"s5:scope\",\"/scope\":\"s4:user\"}") === "reset");
+test(syncStopPlan("{\"\":\"o2\",\"/kind\":\"s5:scope\",\"/scope\":\"s3:bot\"}") === "bot_id");
+test(syncStopPlan("{\"\":\"o2\",\"/kind\":\"s5:scope\",\"/scope\":\"s5:store\"}") === "store_id");
+test(syncStopPlan("{\"\":\"o2\",\"/kind\":\"s5:scope\",\"/scope\":\"s3:org\"}") === "org_id");
+test(syncStopPlan("{\"\":\"o2\",\"/kind\":\"s5:scope\",\"/scope\":\"s5:other\"}") === "");
+test(syncStopPlan("{\"\":\"o3\",\"/kind\":\"s6:worker\",\"/scope\":\"s6:global\",\"/owned\":\"f\"}") === "selected");
+test(syncStopPlan("{\"\":\"o3\",\"/kind\":\"s6:worker\",\"/scope\":\"s4:user\",\"/owned\":\"f\"}") === "");
+test(syncStopPlan("{\"\":\"o3\",\"/kind\":\"s6:worker\",\"/scope\":\"s3:bot\",\"/owned\":\"t\"}") === "selected");
+test(syncStopPlan("{\"\":\"o4\",\"/kind\":\"s3:job\",\"/scope\":\"s5:store\",\"/target_match\":\"t\",\"/status\":\"s7:waiting\"}") === "stop");
+test(syncStopPlan("{\"\":\"o4\",\"/kind\":\"s3:job\",\"/scope\":\"s3:org\",\"/target_match\":\"t\",\"/status\":\"s11:needs_human\"}") === "stop");
+test(syncStopPlan("{\"\":\"o4\",\"/kind\":\"s3:job\",\"/scope\":\"s3:bot\",\"/target_match\":\"t\",\"/status\":\"s7:running\"}") === "stop");
+test(syncStopPlan("{\"\":\"o4\",\"/kind\":\"s3:job\",\"/scope\":\"s3:bot\",\"/target_match\":\"f\",\"/status\":\"s7:running\"}") === "");
+test(syncStopPlan("{\"\":\"o4\",\"/kind\":\"s3:job\",\"/scope\":\"s6:global\",\"/target_match\":\"t\",\"/status\":\"s9:completed\"}") === "");
 test(breakerRule("{\"\":\"o2\",\"/threshold\":\"i1\",\"/window_seconds\":\"i1\"}") === true);
 test(breakerRule("{\"\":\"o2\",\"/threshold\":\"i1\",\"/window_seconds\":\"z\"}") === false);
 test(breakerRule("{\"\":\"o2\",\"/threshold\":\"i10000\",\"/window_seconds\":\"i60\"}") === true);
@@ -3026,6 +3041,7 @@ function main(op: string, value: string): void {
     if (op === "carplayAllows") { console.log(carplayAllows(value)); }
     if (op === "trustRoute") { console.log(trustRoute(value)); }
     if (op === "trustStop") { console.log(trustStop(value)); }
+    if (op === "syncStopPlan") { console.log(syncStopPlan(value)); }
     if (op === "breakerRule") { console.log(breakerRule(value)); }
     if (op === "signalCount") { console.log(signalCount(value)); }
     if (op === "leaseTerm") { console.log(leaseTerm(value)); }
