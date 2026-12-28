@@ -9,7 +9,7 @@ import { faultBlastoOps } from "./fixtures/blasto_fault.mjs"
 globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
 const source = buildSync({ stdin: { contents: 'export * from "./src/email";export * from "./src/auth"', resolveDir: process.cwd() },
   bundle: true, format: "esm", write: false, alias }).outputFiles[0].text
-const { account, mailRoute, notifier, outbox, send, signedIn, transport } =
+const { account, mailRoute, notifier, outbox, send, signedIn, smtpDeliver, transport } =
   await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"))
 
 function workspace() {
@@ -179,6 +179,85 @@ test("gmail, graph, apple and smtp sending paths", async () => {
   assert.equal((await (await call("email/test", {})).json()).mode, "smtp")
   assert.equal(delivered.at(-1).host, "smtp.example.org")
   assert.equal(JSON.stringify(fleet.get("email_provider")).includes("smtp-secret"), false)
+})
+
+// A mail server that answers each line. It records what it got before and after encryption, and can split its replies.
+function mailServer({ replies = {}, split = false, close = false } = {}) {
+  const got = { address: null, options: null, plain: [], secret: [], closed: 0 }
+  const answers = { EHLO: "250-mail.example.org\r\n250-SIZE 1000\r\n250 AUTH LOGIN\r\n", STARTTLS: "220 go\r\n", AUTH: "334 VXNlcm5hbWU6\r\n",
+    MAIL: "250 ok\r\n", RCPT: "250 ok\r\n", DATA: "354 go\r\n", BODY: "250 queued\r\n", QUIT: "221 bye\r\n", USER: "334 UGFzc3dvcmQ6\r\n", PASS: "235 ok\r\n", ...replies }
+  const wire = (lines, greeting) => {
+    let out, text = "", next = "", ended = false
+    const say = reply => {
+      const bytes = new TextEncoder().encode(reply)
+      if (split) for (const byte of bytes) out.enqueue(Uint8Array.of(byte))
+      else if (bytes.length) out.enqueue(bytes)
+    }
+    return {
+      readable: new ReadableStream({ start(controller) { out = controller; say(greeting) } }),
+      writable: new WritableStream({ write(chunk) {
+        text += new TextDecoder().decode(chunk)
+        const end = next === "BODY" ? "\r\n.\r\n" : "\r\n"
+        for (let at; !ended && (at = text.indexOf(end)) >= 0;) {
+          const line = text.slice(0, at)
+          text = text.slice(at + end.length)
+          lines.push(line)
+          const verb = next || line.split(" ")[0]
+          next = { AUTH: "USER", USER: "PASS", DATA: "BODY" }[verb] || ""
+          if (close === verb) { ended = true; out.close() } else say(answers[verb])
+        }
+      } }),
+      startTls: () => wire(got.secret, ""),
+      close: async () => { got.closed++ },
+    }
+  }
+  return { got, connect: (address, options) => { Object.assign(got, { address, options }); return wire(got.plain, "220 ready\r\n") } }
+}
+const smtpConfig = { provider: "smtp", smtp_host: "smtp.example.org", smtp_port: 2525, username: "sam", password: "test_secret" }
+const letter = { to: "ana@example.org", from: { email: "core@example.org", name: "Core" }, replyTo: "help@example.org",
+  subject: "Hello", html: "<p>Hi</p>", text: "Hi\n.\n.hidden" }
+
+test("smtp mail signs in only after encryption and reads replies that arrive in pieces", async () => {
+  for (const split of [false, true]) {
+    const { got, connect } = mailServer({ split })
+    assert.equal(await smtpDeliver(smtpConfig, letter, connect), true)
+    assert.deepEqual(got.address, { hostname: "smtp.example.org", port: 2525 })
+    assert.equal(got.options.secureTransport, "starttls")
+    assert.deepEqual(got.plain, ["EHLO blasto.core", "STARTTLS"])
+    assert.deepEqual(got.secret.slice(0, 7), ["EHLO blasto.core", "AUTH LOGIN", btoa("sam"), btoa("test_secret"),
+      "MAIL FROM:<core@example.org>", "RCPT TO:<ana@example.org>", "DATA"])
+    // A line that is only a dot would end the message, so it gets a second one.
+    assert.match(got.secret[7], /\r\n\r\nHi\r\n\.\.\r\n\.\.hidden\r\n--blasto\r\n/)
+    assert.deepEqual(got.secret.slice(8), ["QUIT"])
+    assert.equal(got.closed, 1)
+  }
+})
+
+test("smtp mail stops when the server refuses a step, and never signs in without encryption", async () => {
+  const stops = [["STARTTLS", "454 not now\r\n", 2, 0], ["STARTTLS", "220 go\r\n250 injected\r\n", 2, 0], ["PASS", "535 no\r\n", 2, 4],
+    ["RCPT", "550 unknown\r\n", 2, 6], ["BODY", "554 spam\r\n", 2, 8]]
+  for (const [step, reply, plain, secret] of stops) {
+    const { got, connect } = mailServer({ replies: { [step]: reply } })
+    await assert.rejects(smtpDeliver(smtpConfig, letter, connect), { message: "smtp" }, step)
+    assert.deepEqual([got.plain.length, got.secret.length, got.closed], [plain, secret, 1], step)
+  }
+  const gone = mailServer({ close: "AUTH" })
+  await assert.rejects(smtpDeliver(smtpConfig, letter, gone.connect), { message: "smtp" })
+  // The server already has the message when it hangs up on the goodbye.
+  const quit = mailServer({ close: "QUIT" })
+  assert.equal(await smtpDeliver(smtpConfig, letter, quit.connect), true)
+})
+
+test("a policy that fails while mail is sent is a server error, not a refused message", async () => {
+  const { fleet, call } = workspace()
+  fleet.put("owner", { email: "owner@example.org" })
+  await call("email/config", { ...smtpConfig, from: "owner@example.org" }, "PUT")
+  transport.smtp = (config, payload) => smtpDeliver(config, payload, mailServer().connect)
+  assert.equal((await (await call("email/test", {})).json()).ok, true)
+  const restore = faultBlastoOps(["mailStep"])
+  try {
+    await assert.rejects(call("email/test", {}), error => error.name === "BlastoRuntimeError")
+  } finally { restore() }
 })
 
 test("password reset accepts the owner user email when it differs from the saved recovery email", async () => {
