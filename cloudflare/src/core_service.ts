@@ -32,7 +32,7 @@ import { clientIp, guard, loginCsp, siteKey } from "./turnstile"
 import type { Env } from "./index"
 import { tenantRoute, validateUserId, userKey } from "./tenants"
 import { BrowserSessions, reply } from "./browser"
-import { Fleet, transition } from "./fleet"
+import { Fleet, transition, type IntakeOptions } from "./fleet"
 import { taskTitle } from "./titles"
 import { API, Busy, ComponentUpdates } from "./component_updates"
 import { StackUpdates, stackPath } from "./stack_updates"
@@ -122,6 +122,9 @@ export interface Host {
   renewOAuth?: (origin: string, user: string) => Promise<void> | void
   localObjects?: LocalObjects
   fileEffect?: ReturnType<typeof requestEffects>["run"]
+  admitTelemetry?: (current: string) => Promise<number>
+  telemetryIntake?: (current: string) => IntakeOptions
+  propagateStorageErrors?: boolean
 }
 
 /** Core's request handling: sign-in, permissions and every route. It keeps nothing between requests. */
@@ -237,7 +240,7 @@ export class CoreService {
         return context ? contextError(401, "unauthorized", t("context_unauthorized", lang)) : refuse(401)
       // Check for room before the license check-in, the body and the state, which all cost time under load.
       if (post && caller && path === "/api/intake/telemetry") {
-        const wait = this.host.telemetry.admit(current)
+        const wait = "admitTelemetry" in this.host ? await this.host.admitTelemetry!(current) : this.host.telemetry.admit(current)
         if (wait) return telemetryBusy(wait, lang)
       }
       if ((intake || !get || /^\/api\/nodes\/.*(claim|heartbeat|complete|register)$/.test(path)) &&
@@ -278,7 +281,8 @@ export class CoreService {
           this.host.access.authorize(caller, request.method, intake, "default", verified)
           if (!get && (bound || source === "carplay")) throw new Reject("carplay_forbidden")
           const intakeUrl = path === url.pathname ? url : new URL(path + url.search, url)
-          const result = await this.host.fleet.intake(intakeUrl, request.method, body, current, caller.user, !!token, lang)
+          const options = "telemetryIntake" in this.host ? this.host.telemetryIntake!(current) : undefined
+          const result = await this.host.fleet.intake(intakeUrl, request.method, body, current, caller.user, !!token, lang, options)
           if (!get) {
             const database = this.host.fleet.get("storage")?.database
             if (database && database !== "durable_object") await this.host.scheduleAlarm(Date.now() + 1000)
@@ -622,7 +626,10 @@ export class CoreService {
       if (isRequestEffectPause(e)) throw e
       if (e instanceof RequestEffectChanged) return failure(409, t("invalid_request", lang))
       // The database could not answer, or a part of Core has not moved to it. Never an invalid request.
-      if (e instanceof StorageUnavailable || e instanceof Conflict) return storageFailure(e)
+      if (e instanceof StorageUnavailable || e instanceof Conflict) {
+        if (this.host.propagateStorageErrors) throw e
+        return storageFailure(e)
+      }
       if (e && typeof e === "object" && "response" in e && (e as { response: Response }).response instanceof Response)
         return (e as { response: Response }).response
       if (e instanceof Reject) return e.response(lang)

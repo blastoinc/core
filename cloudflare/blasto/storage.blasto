@@ -225,6 +225,7 @@ export function storeRoute(value: string): string {
     if (!isText(m, "/method") || !isText(m, "/path") || !isFlag(m, "/waits")) { return "later"; }
     const method = text(m, "/method");
     const path = text(m, "/path");
+    if (method === "POST" && path === "/api/intake/telemetry") { return "telemetry"; }
     if (["GET", "PUT", "POST", "DELETE"].includes(method) && (path === "/api/files" || path.startsWith("/api/files/"))) {
         return "files";
     }

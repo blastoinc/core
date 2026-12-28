@@ -31,6 +31,7 @@ export interface FleetState {
   alone<T>(work: () => Promise<T>): Promise<T>
   /** Only where requests run side by side: a job was started under this project's limit on running jobs. */
   hold?(project: string): void
+  useIntake?(owner: string): void
   /**
    * Only for a state that holds part of the document: wrap it so that a field that was not loaded
    * is refused, not read as empty. Such a state is already in its current shape, so the fleet
@@ -118,6 +119,7 @@ export function unitState(unit: Unit): FleetState {
     // Requests do not wait for each other here. The commit decides which of two that clash is kept.
     alone: work => work(),
     hold(project) { unit.hold(project) },
+    useIntake: owner => unit.useIntake(owner),
     partial: doc => unit.guarded(doc),
   }
 }

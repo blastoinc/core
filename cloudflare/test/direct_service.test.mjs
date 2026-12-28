@@ -95,9 +95,13 @@ async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
   return { object, database, unknown, late, stale, call, run, sql, tick, mark, raw }
 }
 
-for (const [backend, skip] of backends) test("files remain private after moving to " + backend, { skip }, async t => {
-  const { raw, sql, run } = await pair(t, backend)
+for (const [backend, skip] of backends) test("files and telemetry remain private after moving to " + backend, { skip }, async t => {
+  const { raw, sql, run, object, database, late } = await pair(t, backend)
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const telemetry = "/api/intake/telemetry"
+  const error = { message: "Failed for private@example.test", exception_class: "FixtureError", status_code: 500 }
+  const upload = { method: "POST", body: { events: [error] } }
+  assert.equal((await object(telemetry, upload)).body.item.occurrences, 1)
   const headers = { Authorization: "Bearer admin-token" }
   const bytes = new Uint8Array([0, 42, 127, 128, 255]), path = "/api/files/folder/example.bin"
   assert.equal((await raw("object", path, { method: "PUT", headers, body: bytes })).status, 200)
@@ -111,6 +115,14 @@ for (const [backend, skip] of backends) test("files remain private after moving 
   assert.deepEqual(new Uint8Array(await (await send(path)).arrayBuffer()), new Uint8Array([3, 4]))
   assert.equal((await send(path, "DELETE")).status, 200)
   assert.equal((await send(path)).status, 404)
+  const [first, second] = await Promise.all([database(telemetry, upload), late(telemetry, upload)])
+  assert.deepEqual([first.status, second.status], [200, 200])
+  assert.deepEqual([first.body.item.occurrences, second.body.item.occurrences].sort(), [2, 3])
+  const peer = await database(telemetry, { ...upload, headers: { "X-Blasto-User-Id": "file-peer" } })
+  assert.equal(peer.body.item.occurrences, 1)
+  const batches = await sql("SELECT owner_user_id,payload FROM core_telemetry ORDER BY owner_user_id,id")
+  assert.deepEqual(batches.map(row => row.owner_user_id), ["file-peer", "owner", "owner"])
+  assert.ok(batches.every(row => !row.payload.includes("private@example.test")))
 })
 
 for (const [backend, skip] of backends) test("the Worker answers from the database once the move is checked, on " + backend, { skip }, async t => {

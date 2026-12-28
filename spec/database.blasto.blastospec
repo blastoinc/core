@@ -128,6 +128,7 @@
         "File server secrets were plain text in the fleet document and are encrypted on the way.",
         "A value over 500,000 characters is stored as parts in core_object_chunks, with a pointer in its place. A part never ends in the middle of a character.",
         "The local object repository uses the same core_objects and core_object_chunks format as the forward move. It replaces an object's metadata and parts atomically, and verifies the stored size and digest on reads.",
+        "File routes run storage I/O once per request after authorization. Replays recheck the caller and storage configuration before returning a saved result.",
         "A locally stored object keeps its size in bytes and the SHA-256 of its bytes. An uploaded file was stored with one character for each byte. A checkpoint that a record points to was stored as text, and so was anything with a character no byte can hold: those are measured as UTF-8.",
         "A credential that Core cleared to null is left behind and reported."
       ],

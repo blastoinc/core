@@ -58,6 +58,21 @@ const same = (saved: unknown, value: unknown) => value === null || value === und
 const where = (table: string, row: Found) =>
   ({ sql: KEYS[table].map(column => column + "=?").join(" AND "), params: KEYS[table].map(column => row[column] as SqlValue) })
 
+function intakeShape(read: Read): Shape {
+  return { reads: [read], build: ([rows], state) => {
+    const intake: Record<string, any> = {}
+    for (const row of rows) {
+      const entry = intake[row.owner_user_id === "owner" ? "intake" : "intake:" + encodeURIComponent(row.owner_user_id)] ??= {}
+      const data = parse(row.data)
+      if (row.kind === "settings") entry.settings = data
+      else if (row.kind === "row") ((entry.store ??= {}).rows ??= []).push(data)
+      else if (row.kind === "store") (entry.store ??= {})[row.id] = data
+      else entry[row.id] = data
+    }
+    if (rows.length) Object.assign(state.doc.intake ??= {}, intake)
+  } }
+}
+
 /** How one section is read and how its rows become state again: the reverse of legacyRows. */
 async function shape(name: string): Promise<Shape> {
   const cut = name.indexOf(":"), kind = name.slice(0, cut), id = name.slice(cut + 1)
@@ -77,6 +92,7 @@ async function shape(name: string): Promise<Shape> {
   })
   const unknown = () => new RangeError("no such state: " + name)
 
+  if (kind === "intake") return intakeShape(one("core_intake", "owner_user_id=?", [id], "created_at, id"))
   if (kind === "doc") switch (id) {
     case "nodes": return table(all("core_nodes"), "id", field(id), true)
     case "tokens": return table(all("core_node_tokens"), "id", field(id), true)
@@ -118,18 +134,7 @@ async function shape(name: string): Promise<Shape> {
         if (users.length) state.doc.trust = trust
       },
     }
-    case "intake": return { reads: [all("core_intake", "owner_user_id, created_at, id")], build: ([rows], state) => {
-      const intake: Record<string, any> = {}
-      for (const row of rows) {
-        const entry = intake[row.owner_user_id === "owner" ? "intake" : "intake:" + encodeURIComponent(row.owner_user_id)] ??= {}
-        const data = parse(row.data)
-        if (row.kind === "settings") entry.settings = data
-        else if (row.kind === "row") ((entry.store ??= {}).rows ??= []).push(data)
-        else if (row.kind === "store") (entry.store ??= {})[row.id] = data
-        else entry[row.id] = data
-      }
-      if (rows.length) state.doc.intake = intake
-    } }
+    case "intake": return intakeShape(all("core_intake", "owner_user_id, created_at, id"))
     case "queues": return {
       // Every project has a queue, even an empty one. The dependency rows only index what each job holds.
       reads: [all("core_jobs", "project_id, created_at, task_id"), all("core_job_events", "project_id, task_id, event_key"),
@@ -233,6 +238,7 @@ export class Unit {
   private sealed = new Map<string, unknown>()
   private locks = new Map<string, number>()
   private counted = new Set<string>()
+  private intakeOwners = new Set<string>()
   private changed = false
   private done = false
   private extra: Statement[] = []
@@ -264,7 +270,8 @@ export class Unit {
 
   private static async load(store: Store, names: string[], shapes: Shape[], tools: Tools) {
     const unit = new Unit(store, tools)
-    const reads = shapes.flatMap(item => item.reads), locks = [...new Set(tools.locks ?? [])]
+    const reads = shapes.flatMap(item => item.reads), intake = names.filter(name => name.startsWith("intake:"))
+    const locks = [...new Set([...(tools.locks ?? []), ...intake])].sort()
     const asked = (read: Read): Statement => ({
       sql: "SELECT " + (read.columns ?? "*") + " FROM " + read.table + (read.where ? " WHERE " + read.where : "") +
         " ORDER BY " + (read.order ?? KEYS[read.table].join(", ")),
@@ -276,24 +283,25 @@ export class Unit {
     const room = Number(ask("storeBatch", store.dialect))
     if (reads.length + locks.length && !(room >= 1)) throw new RangeError("no batch size for " + store.dialect)
     const batches: Statement[][] = [[]]
-    for (const together of [...shapes.map(item => item.reads.map(asked)),
-      locks.map(name => ({ sql: "SELECT revision FROM core_locks WHERE name=?", params: [name] }))]) {
+    for (const together of [locks.map(name => ({ sql: "SELECT revision FROM core_locks WHERE name=?", params: [name] })),
+      ...shapes.map(item => item.reads.map(asked))]) {
       if (batches.at(-1)!.length && batches.at(-1)!.length + together.length > room) batches.push([])
       batches.at(-1)!.push(...together)
     }
     const found: Awaited<ReturnType<Store["atomic"]>> = []
     for (const batch of batches) if (batch.length) found.push(...await store.atomic(batch))
     // A lock nobody has held yet reads as -1 and is created by the commit.
-    locks.forEach((name, index) => unit.locks.set(name, Number(found[reads.length + index].rows[0]?.revision ?? -1)))
+    locks.forEach((name, index) => unit.locks.set(name, Number(found[index].rows[0]?.revision ?? -1)))
 
     // A value that was split into parts is read whole before anything is rebuilt. The stored row keeps its pointer.
     const state: Loaded = { doc: {}, credentials: new Map(), jobs: new Map() }
     const split: { table: string, row: Found, column: string, pointer: string, held?: Map<string, Found> }[] = []
-    let next = 0
+    let next = locks.length
     const rows = shapes.map((item, index) => {
-      const under = names[index].startsWith("under:"), whole = new Map<string, Found>()
-      if (under) unit.prefixes.add(names[index].slice(6))
-      else unit.stored.set(names[index], whole)
+      const name = names[index], under = name.startsWith("under:"), scoped = name.startsWith("intake:")
+      const whole = under ? new Map<string, Found>() : unit.section(scoped ? "doc:intake" : name)
+      if (under) unit.prefixes.add(name.slice(6))
+      if (scoped) unit.intakeOwners.add(name.slice(7))
       return item.reads.map(read => found[next++].rows.map(row => {
         // Under a prefix each key is a section of its own, as it is when loaded alone.
         const held = under ? unit.section("cred:" + row.original_key) : whole
@@ -345,6 +353,10 @@ export class Unit {
   }
 
   has(section: string) { return this.stored.has(section) || (section.startsWith("under:") && this.prefixes.has(section.slice(6))) }
+
+  useIntake(owner: string) {
+    if (!this.intakeOwners.has(owner)) throw this.miss("intake:" + owner)
+  }
 
   private section(name: string) {
     let held = this.stored.get(name)

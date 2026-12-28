@@ -12,6 +12,7 @@ import { openLocalObjects } from "./objects"
 import { drain, queued, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
 import { requestEffects } from "./request_effects"
+import { admitTelemetry, intakeJobs, processedTelemetry } from "./telemetry"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
 import { NotLoaded } from "./unit"
 
@@ -116,6 +117,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       refusal.error = undefined
       for (const [node, partials] of heard ?? []) fleet.hear(node, partials)
       const projects = new Set<string>(), staged = new Map<string, unknown>(), waiting: string[] = []
+      const telemetry = { permit: undefined as Awaited<ReturnType<typeof admitTelemetry>> | undefined }
       // Work for the outbox. Its row is written with what this run changes, and a run that is thrown away queues nothing.
       const afterwards = (effect: Effect, key: string) => {
         const { id, statement } = queued(store.dialect, effect, key)
@@ -124,7 +126,23 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       }
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
+        propagateStorageErrors: true,
         ...(kind === "files" ? { localObjects: openLocalObjects(() => openStore(env)), fileEffect: effects!.run } : {}),
+        ...(kind === "telemetry" ? {
+          admitTelemetry: async (current: string) => {
+            telemetry.permit = await admitTelemetry(store, current)
+            if (!telemetry.permit.allowed) return telemetry.permit.retryAfter
+            unit.beside(telemetry.permit.statements)
+            return 0
+          },
+          telemetryIntake: (current: string) => ({
+            jobs: () => intakeJobs(store, current),
+            accepted: async (batch: Parameters<typeof processedTelemetry>[2]) => {
+              if (!telemetry.permit?.allowed || telemetry.permit.owner !== current) throw new Conflict("revision")
+              unit.beside(await processedTelemetry(store, telemetry.permit, batch, ticket))
+            },
+          }),
+        } : {}),
         ctx: only<DurableObjectState>({
           waitUntil: (promise: Promise<unknown>) => exec.waitUntil(promise),
           // What the handler saves here is written with the state it changed, or not at all.

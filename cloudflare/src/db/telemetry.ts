@@ -1,7 +1,7 @@
 import { ask, verdict } from "../blasto-policy"
 import type { IntakeBatch } from "../intake-bridge"
 import { CHUNKS, limits, sha256, splitStoredText } from "./legacy"
-import { insertIfAbsent, marks, StorageUnavailable, type Statement, type Store } from "./store"
+import { Conflict, insertIfAbsent, marks, StorageUnavailable, type Statement, type Store } from "./store"
 
 interface TelemetryPermit {
   allowed: true
@@ -11,6 +11,30 @@ interface TelemetryPermit {
 }
 
 type TelemetryWindow = { start: number; limit: number; retry_after: number }
+
+/** Plan intake against the caller's default queue without loading other users or projects. */
+export async function intakeJobs(store: Store, owner: string) {
+  const rows = await store.query("SELECT task_id,status,revision,data FROM core_jobs WHERE project_id='default' AND owner_user_id=?", [owner])
+  const jobs = []
+  for (const row of rows) {
+    let data = String(row.data)
+    if (data.startsWith(CHUNKS)) {
+      const [hash, count] = data.slice(CHUNKS.length).split(":")
+      const parts = await store.query("SELECT part,data FROM core_object_chunks WHERE object_hash=? ORDER BY part", [hash])
+      const [same] = await store.query("SELECT 1 FROM core_jobs WHERE project_id='default' AND task_id=? AND owner_user_id=? AND revision=?",
+        [row.task_id, owner, row.revision])
+      if (!same) throw new Conflict("revision")
+      if (parts.length !== Number(count) || parts.some((part, i) => Number(part.part) !== i))
+        throw new StorageUnavailable("invalid intake job record")
+      data = parts.map(part => part.data).join("")
+    }
+    let job
+    try { job = JSON.parse(data) } catch { throw new StorageUnavailable("invalid intake job record") }
+    jobs.push({ task_id: row.task_id, status: row.status, pr: job.pr || (!job.pr_unlinked && job.pr_url),
+      merge_status: job.merge_status })
+  }
+  return jobs
+}
 
 /** Check admission before parsing the body. Commit the returned guard with the intake changes. */
 export async function admitTelemetry(store: Store, owner: string, now = Date.now()):
