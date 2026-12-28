@@ -59,12 +59,15 @@ const workerEntry = (mysql, host) => `
   export default {
     async fetch(request, env, ctx) {
       const trace = request.headers.get("X-Core-Fixture-Trace")
+      const deleteProbe = request.method === "DELETE" && new URL(request.url).pathname.startsWith("/api/connectors/custom/")
+      if (deleteProbe) console.log("DELETE_PROBE Worker entry", request.body !== null)
       if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " worker")
       ${host ? `
       const url = new URL(request.url)
       if (url.hostname === ${JSON.stringify(host)}) request = new Request(${JSON.stringify(origin)} + url.pathname + url.search, request)
       ` : ""}
       const response = await worker.fetch(request, named(env), ctx)
+      if (deleteProbe) console.log("DELETE_PROBE Worker reply", response.status)
       if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " worker-" + response.status)
       return response
     },

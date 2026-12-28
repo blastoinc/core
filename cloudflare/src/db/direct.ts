@@ -128,9 +128,25 @@ async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
  */
 async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string,
     reader = { user: "" }, deferred?: DeferredRequest): Promise<Response> {
+  const deleteProbe = request.method === "DELETE" && new URL(request.url).pathname.startsWith("/api/connectors/custom/")
+  if (deleteProbe) console.log("DELETE_PROBE direct body start", request.body !== null)
   const body = request.body ? await request.arrayBuffer() : undefined
+  if (deleteProbe) console.log("DELETE_PROBE direct body end", body?.byteLength)
   if (kind === "secrets") await renewSecrets(request, env, body)
-  const store = await openStore(env)
+  const opened = await openStore(env)
+  if (deleteProbe) console.log("DELETE_PROBE store opened")
+  const trace = async <T>(work: () => Promise<T>, label: string) => {
+    console.log("DELETE_PROBE SQL start", label)
+    const value = await work()
+    console.log("DELETE_PROBE SQL end", label)
+    return value
+  }
+  const sqlLabel = (sql: string) => sql.split(" ", 1)[0] + " " + (/ (?:FROM|INTO|UPDATE) ([a-z_]+)/.exec(sql)?.[1] ?? "")
+  const store: Store = !deleteProbe ? opened : {
+    ...opened, query: (sql, params) => trace(() => opened.query(sql, params), sqlLabel(sql)),
+    run: (sql, params) => trace(() => opened.run(sql, params), sqlLabel(sql)),
+    atomic: statements => trace(() => opened.atomic(statements), statements.map(({ sql }) => sqlLabel(sql)).join(",")),
+  }
   const auth = authEffects(store)
   const broker = kind === "sso" || kind === "github-browser" ? databaseSso(store) : undefined
   const githubBrowser = kind === "github-browser" && broker ? databaseGithubBrowser(store, broker.effects) : undefined
@@ -332,7 +348,9 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       }, later, "host")
       let answer: Response
       try {
+        if (deleteProbe) console.log("DELETE_PROBE CoreService start")
         answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }), reader)
+        if (deleteProbe) console.log("DELETE_PROBE CoreService end", answer.status)
       } catch (error) {
         // A provider admission commits before dispatch. Earlier pauses, such as OAuth renewal, discard the attempt.
         const admitted = admission && providerPause === error
