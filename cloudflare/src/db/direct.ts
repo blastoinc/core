@@ -147,7 +147,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         } : {}),
         ...(kind === "telemetry" || kind === "intake" ? {
           telemetryIntake: (current: string) => ({
-            jobs: () => intakeJobs(store, current),
+            jobs: (linked: string[]) => intakeJobs(store, current, linked),
             ...(kind === "telemetry" ? { accepted: async (batch: Parameters<typeof processedTelemetry>[2]) => {
               if (!telemetry.permit?.allowed || telemetry.permit.owner !== current) throw new Conflict("revision")
               unit.beside(await processedTelemetry(store, telemetry.permit, batch, ticket))

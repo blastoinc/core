@@ -1,5 +1,6 @@
 import { ask, verdict } from "../blasto-policy"
 import type { IntakeBatch } from "../intake-bridge"
+import policy from "../../../blasto_node/intake.json"
 import { CHUNKS, limits, sha256, splitStoredText } from "./legacy"
 import { Conflict, insertIfAbsent, marks, StorageUnavailable, type Statement, type Store } from "./store"
 
@@ -12,28 +13,43 @@ interface TelemetryPermit {
 
 type TelemetryWindow = { start: number; limit: number; retry_after: number }
 
-/** Plan intake against the caller's default queue without loading other users or projects. */
-export async function intakeJobs(store: Store, owner: string) {
-  const rows = await store.query("SELECT task_id,status,revision,data FROM core_jobs WHERE project_id='default' AND owner_user_id=?", [owner])
-  const jobs = []
-  for (const row of rows) {
-    let data = String(row.data)
-    if (data.startsWith(CHUNKS)) {
-      const [hash, count] = data.slice(CHUNKS.length).split(":")
-      const parts = await store.query("SELECT part,data FROM core_object_chunks WHERE object_hash=? ORDER BY part", [hash])
-      const [same] = await store.query("SELECT 1 FROM core_jobs WHERE project_id='default' AND task_id=? AND owner_user_id=? AND revision=?",
-        [row.task_id, owner, row.revision])
-      if (!same) throw new Conflict("revision")
-      if (parts.length !== Number(count) || parts.some((part, i) => Number(part.part) !== i))
-        throw new StorageUnavailable("invalid intake job record")
-      data = parts.map(part => part.data).join("")
+const pendingCeiling = policy.limits.find(rule => rule.name === "max_pending_queue_depth")!.high
+type IntakeJob = { task_id: string, status: string, pr?: boolean, merge_status?: string }
+
+/** Intake needs status for linked jobs and a count of waiting jobs up to its highest cap. */
+export async function intakeJobs(store: Store, owner: string, linked: string[]) {
+  const project = " WHERE project_id='default' AND owner_user_id=?"
+  const waiting = await store.query("SELECT task_id,status FROM core_jobs" + project + " AND status='waiting' ORDER BY task_id LIMIT ?", [owner, pendingCeiling])
+  const jobs = new Map<string, IntakeJob>(waiting.map(row => [row.task_id, { task_id: row.task_id, status: row.status }]))
+  const read = [...new Set(linked)]
+  // D1 accepts at most 100 bindings. All joins use known table names and the same user and project.
+  const limit = Math.floor(Number(ask("storeValues", store.dialect)) / 2) - 1
+  if (!(limit > 0)) throw new StorageUnavailable("missing intake job batch size")
+  for (let from = 0; from < read.length; from += limit) {
+    const ids = read.slice(from, from + limit), lookup = project + " AND task_id IN (" + marks(ids.length) + ")"
+    const columns = "SELECT task_id,status,revision,data, "
+    const rows = await store.query(columns + "'archive' AS source FROM core_job_archive" + lookup + " UNION ALL " +
+      columns + "'live' AS source FROM core_jobs" + lookup, [owner, ...ids, owner, ...ids])
+    for (const row of rows) {
+      const table = row.source === "archive" ? "core_job_archive" : "core_jobs"
+      let data = String(row.data)
+      if (data.startsWith(CHUNKS)) {
+        const [hash, count] = data.slice(CHUNKS.length).split(":")
+        const parts = await store.query("SELECT part,data FROM core_object_chunks WHERE object_hash=? ORDER BY part", [hash])
+        const [same] = await store.query("SELECT 1 FROM " + table + " WHERE project_id='default' AND task_id=? AND owner_user_id=? AND revision=?",
+          [row.task_id, owner, row.revision])
+        if (!same) throw new Conflict("revision")
+        if (parts.length !== Number(count) || parts.some((part, i) => Number(part.part) !== i))
+          throw new StorageUnavailable("invalid intake job record")
+        data = parts.map(part => part.data).join("")
+      }
+      let job
+      try { job = JSON.parse(data) } catch { throw new StorageUnavailable("invalid intake job record") }
+      jobs.set(row.task_id, { task_id: row.task_id, status: row.status, pr: Boolean(job.pr || (!job.pr_unlinked && job.pr_url)),
+        merge_status: job.merge_status })
     }
-    let job
-    try { job = JSON.parse(data) } catch { throw new StorageUnavailable("invalid intake job record") }
-    jobs.push({ task_id: row.task_id, status: row.status, pr: job.pr || (!job.pr_unlinked && job.pr_url),
-      merge_status: job.merge_status })
   }
-  return jobs
+  return [...jobs.values()]
 }
 
 /** Check admission before parsing the body. Commit the returned guard with the intake changes. */

@@ -48,7 +48,7 @@ import { ensureReview, updateReviews, type ReviewJob } from "./review"
 
 type Data = Record<string, any>
 export interface IntakeOptions {
-  jobs: () => Promise<Data[]>
+  jobs: (linked: string[]) => Promise<Data[]>
   accepted?: (batch: IntakeBatch) => Promise<void>
   uploads?: (uploads: IntakeUpload[]) => Promise<void>
 }
@@ -1246,7 +1246,8 @@ export class Fleet {
       const { s } = this.read()
       this.restore(s)
       const saved = s.intake?.[key] ?? {}
-      const jobs = options ? await options.jobs() : Object.values<Data>(s.queues.default).filter(j => (j.owner_user_id ?? "owner") === uid)
+      const jobs = options ? await options.jobs((saved.store?.rows ?? []).map((row: Data) => row.task_id).filter(Boolean))
+        : Object.values<Data>(s.queues.default).filter(j => (j.owner_user_id ?? "owner") === uid)
       const { attachments, ...rest } = data
       const body = vault.redact(rest, true)
       if (attachments !== undefined) body.attachments = attachments
