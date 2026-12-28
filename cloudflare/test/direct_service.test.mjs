@@ -96,7 +96,11 @@ async function pair(t, backend, { ttl = "1", admin, mail, extraBindings = {}, lo
     return async (path, { method = "GET", body, token = "admin-token", headers = {} } = {}) => {
       const response = await raw(path, { method, body: body && JSON.stringify(body),
         headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", ...headers } })
-      return { status: response.status, retry: response.headers.get("Retry-After"), body: await response.json().catch(() => null) }
+      const text = await response.text()
+      let parsed
+      try { parsed = JSON.parse(text) } catch { parsed = null }
+      return { status: response.status, retry: response.headers.get("Retry-After"), body: parsed,
+        ...(loadRouter && response.status >= 500 && !parsed ? { detail: text.slice(0, 1024) } : {}) }
     }
   }
   const object = await sender("object"), database = await sender("database"), unknown = await sender("unknown")
@@ -128,7 +132,8 @@ for (const [backend, skip] of backends) test("direct migration load with concurr
   skip: skip || (process.env.CORE_DIRECT_LOAD !== "1" && "Set CORE_DIRECT_LOAD=1 to run concurrent claims"), timeout: 15 * 60_000,
 }, async t => {
   if (backend === "mysql") assert.match(new URL(url).hostname, /^(localhost|127\.0\.0\.1|\[::1\])$/)
-  const fixture = await pair(t, backend, { ttl: "120", loadRouter: true })
+  // Registration is sequential. Keep those workers live throughout this claim-only workload.
+  const fixture = await pair(t, backend, { ttl: "900", loadRouter: true })
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox", "core_job_archive"])
     await fixture.sql("DELETE FROM " + table)
   await exerciseConcurrentClaims(fixture)

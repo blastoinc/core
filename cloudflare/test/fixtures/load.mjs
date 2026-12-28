@@ -81,7 +81,8 @@ export async function exerciseConcurrentClaims({ object, database, run, sql }) {
   while (done.size < jobs.length) {
     const claimed = await Promise.all(workers.map(async worker => {
       const result = await call(worker, "claim")
-      assert.ok(result.status === 200 || result.status === 409, "claim status " + result.status)
+      assert.ok(result.status === 200 || result.status === 409,
+        "claim status " + result.status + " " + (result.detail ?? JSON.stringify(result.body)))
       return result.status === 200 && result.body.task ? { worker, lease: result.body.lease_id, task: result.body.task.task_id } : null
     }))
     const leases = claimed.filter(Boolean)
