@@ -42,7 +42,7 @@ for (const [backend, skip] of backends) test("GitHub repository responses reuse 
   assert.equal((await database("/api/connections/" + connection.body.id, { method: "PATCH", body: { account_label: "New label" } })).status, 200)
   assert.deepEqual(await sql("SELECT full_name FROM core_github_repos WHERE owner_user_id='owner'"), [])
   malformed = true
-  assert.ok((await database("/api/github/repos")).status >= 500, "an oversized name refuses the snapshot")
+  assert.equal((await database("/api/github/repos")).status, 400, "an oversized name refuses the snapshot")
   assert.deepEqual(await sql("SELECT full_name FROM core_github_repos WHERE owner_user_id='owner'"), [])
   malformed = false
   assert.equal((await database("/api/github/repos?q=core")).body[0].full_name, "example/core")
