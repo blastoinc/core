@@ -123,14 +123,6 @@ export async function exerciseDirectLoad({ send, object, database, run, sql, ori
   assert.equal(loggedIn.status, 200)
   const cookie = loggedIn.headers.getSetCookie().find(value => value.startsWith("blasto_core="))?.split(";")[0]
   assert.ok(cookie, "fixture session cookie")
-  const verifier = randomBytes(32).toString("base64url")
-  const query = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: redirect, scope: "openid", state: "load",
-    code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256" })
-  const authorized = await legacy("/authorize?" + query, { redirect: "manual", headers: { Cookie: cookie } })
-  assert.equal(authorized.status, 302)
-  const code = new URL(authorized.headers.get("Location")).searchParams.get("code")
-  assert.ok(code)
-
   const jobs = Array.from({ length: 72 }, (_, index) => ({ id: "load-active-" + index,
     prompt: "Record the synthetic load test run. ".repeat(2350) + index }))
   assert.ok(Buffer.byteLength(JSON.stringify(jobs)) >= 5.44 * 1024 * 1024)
@@ -147,16 +139,6 @@ export async function exerciseDirectLoad({ send, object, database, run, sql, ori
   }
   const [archived] = await sql("SELECT COUNT(*) AS n FROM core_job_archive")
   assert.equal(Number(archived.n), 10_000)
-
-  const form = { client_id: clientId, client_secret: client.body.client_secret }
-  const postForm = values => ({ method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ ...form, ...values }), signal: AbortSignal.timeout(20_000) })
-  const token = await direct("/token", postForm({ grant_type: "authorization_code", code, redirect_uri: redirect, code_verifier: verifier }))
-  assert.equal(token.status, 200)
-  const { access_token: access } = await token.json()
-  const check = await direct("/introspect", postForm({ token: access }))
-  assert.equal(check.status, 200)
-  assert.equal((await check.json()).active, true)
 
   const workers = []
   for (let index = 0; index < 100; index++) {
@@ -175,8 +157,40 @@ export async function exerciseDirectLoad({ send, object, database, run, sql, ori
     assert.equal(response.status, 200, "separate users can each send telemetry batches")
     await response.arrayBuffer()
   }
+
+  // The copied session survives setup, but a code lasts one minute and the access token lasts five.
+  const verifier = randomBytes(32).toString("base64url")
+  const query = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: redirect, scope: "openid", state: "load",
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256" })
+  const authorized = await direct("/authorize?" + query, { redirect: "manual", headers: { Cookie: cookie } })
+  assert.equal(authorized.status, 302)
+  const code = new URL(authorized.headers.get("Location")).searchParams.get("code")
+  assert.ok(code)
+  const form = { client_id: clientId, client_secret: client.body.client_secret }
+  const postForm = values => ({ method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ ...form, ...values }), signal: AbortSignal.timeout(20_000) })
+  let tokens, refreshAt = 0, renewal
+  const exchange = async grant => {
+    const response = await direct("/token", postForm(grant))
+    assert.equal(response.status, 200, "fixture token exchange")
+    tokens = await response.json()
+    assert.ok(tokens.access_token && tokens.refresh_token && Number.isFinite(tokens.expires_in))
+    refreshAt = performance.now() + tokens.expires_in * 800
+  }
+  await exchange({ grant_type: "authorization_code", code, redirect_uri: redirect, code_verifier: verifier })
+  const introspect = async () => {
+    if (performance.now() >= refreshAt) {
+      renewal ??= exchange({ grant_type: "refresh_token", refresh_token: tokens.refresh_token }).finally(() => { renewal = undefined })
+      await renewal
+    }
+    return direct("/introspect", postForm({ token: tokens.access_token }))
+  }
+  const check = await introspect()
+  assert.equal(check.status, 200)
+  assert.equal((await check.json()).active, true)
+
   return runLoad([
-    { name: "introspection", allowed: [200], request: () => direct("/introspect", postForm({ token: access })) },
+    { name: "introspection", allowed: [200], request: introspect },
     { name: "job", allowed: [200], request: (client, round) => direct("/api/jobs/" +
       (round % 2 ? jobs[client % jobs.length].id : "load-archived-" + (client * 100 + round % 100)), { headers: admin }) },
     { name: "heartbeat", allowed: [200], request: (client) => {
