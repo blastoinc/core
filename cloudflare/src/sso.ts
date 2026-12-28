@@ -157,6 +157,7 @@ export const isBrokerPause = (error: unknown): error is BrokerPause => error ins
 export interface BrokerEffects {
   run<T>(step: string, input: unknown, call: () => Promise<T>): Promise<T>
   takeFlow(state: string, validate: (pending: Data) => void): Promise<Data>
+  configure(revision: unknown, call: () => Promise<Data>): Promise<Data>
 }
 
 export async function route(fleet: Fleet, access: Access, request: Request, caller: Caller | null, error: string, effects?: BrokerEffects) {
@@ -171,7 +172,8 @@ export async function route(fleet: Fleet, access: Access, request: Request, call
       check(caller?.user.core_role === "owner" && fleet.get("owner"))
       if (request.method === "PUT") {
         const data = await request.json<Data>()
-        const next = await outside("configure",[c,data],() => configure(c,data))
+        const update = () => configure(c,data)
+        const next = await outside("configure",[c,data],() => effects ? effects.configure(c.revision,update) : update())
         check(c.revision === fleet.get("sso")?.revision)
         fleet.put("sso",c = next)
         fleet.put("sso_flows",{})
