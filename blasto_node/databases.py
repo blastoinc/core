@@ -128,6 +128,14 @@ class Scram:
             raise ConnectionError()
 
 
+def sign_in(provider, offered="", wanted="", tried="", secure="none"):
+    """The way to sign in that the rules choose."""
+    choice = rules.database_sign_in(dict(provider=provider, offered=offered, wanted=wanted, tried=tried, encrypted=secure != "none"))
+    if choice["advice"]:
+        raise Refused(choice["advice"])
+    return choice["way"]
+
+
 def postgres(line, to, secure):
     if secure == "start":
         line.send(struct.pack(">II", 8, 80877103))
@@ -149,23 +157,25 @@ def postgres(line, to, secure):
             raise Refused(dict((x[:1], x[1:].decode("utf-8", "replace")) for x in body.split(b"\0")).get(b"C", ""))
         if kind == b"R":
             way, data = struct.unpack(">I", body[:4])[0], body[4:]
-            if way == 3:
+            if way == 11 and scram:
+                send(b"p", scram.answer(data.decode()).encode())
+                continue
+            if way == 12 and scram:
+                scram.finish(data.decode())
+                continue
+            if not way:
+                continue
+            offered = data.decode("utf-8", "replace").replace("\0", " ") if way == 10 else {3: "password", 5: "md5"}.get(way, "")
+            chosen = sign_in("postgres", offered, secure=secure)
+            if chosen == "password":
                 send(b"p", to["password"].encode() + b"\0")
-            elif way == 5:
+            elif chosen == "md5":
                 inner = hashlib.md5((to["password"] + user).encode()).hexdigest()
                 send(b"p", b"md5" + hashlib.md5(inner.encode() + data[:4]).hexdigest().encode() + b"\0")
-            elif way == 10:
-                if b"SCRAM-SHA-256" not in data.split(b"\0"):
-                    raise Refused("sign_in")
+            else:
                 scram = Scram("sha256", user, unicodedata.normalize("NFKC", to["password"]))
                 first = scram.first.encode()
                 send(b"p", b"SCRAM-SHA-256\0" + struct.pack(">I", len(first)) + first)
-            elif way == 11 and scram:
-                send(b"p", scram.answer(data.decode()).encode())
-            elif way == 12 and scram:
-                scram.finish(data.decode())
-            elif way:
-                raise Refused("sign_in")
         elif kind == b"Z":
             if asked:
                 return send(b"X", b"")
@@ -186,8 +196,7 @@ def mysql(line, to, secure):
 
     def proof(way, salt):
         password = to["password"].encode()
-        if way not in ("mysql_native_password", "caching_sha2_password"):
-            raise Refused("sign_in")
+        way = sign_in("mysql", way, secure=secure)
         if not password:
             return b""
         if way == "mysql_native_password":
@@ -227,8 +236,7 @@ def mysql(line, to, secure):
             send(order + 1, proof(way, salt[:20]))
         elif body == b"\x01\x04":
             # The server does not remember this password, so it wants the password itself.
-            if secure == "none":
-                raise Refused("encrypt")
+            sign_in("mysql", "password", secure=secure)
             send(order + 1, to["password"].encode() + b"\0")
         elif body != b"\x01\x03":
             raise Refused("sign_in")
@@ -304,8 +312,7 @@ def mongodb(line, to, secure):
         # A server that wants a sign-in answers "ping" without one, but not this.
         ask("admin", ("listDatabases", 1), ("nameOnly", True))
         return
-    way = to["options"].get("authmechanism") or (
-        "SCRAM-SHA-256" if "SCRAM-SHA-256" in hello.get("saslSupportedMechs", []) else "SCRAM-SHA-1")
+    way = sign_in("mongodb", " ".join(hello.get("saslSupportedMechs", [])), to["options"].get("authmechanism", ""))
     if way == "SCRAM-SHA-256":
         scram = Scram("sha256", user, unicodedata.normalize("NFKC", password))
     else:
@@ -362,7 +369,7 @@ def kafka(line, to, secure):
         except OSError:
             raise Refused("key") from None
         return None
-    way = to.get("way") or "SCRAM-SHA-512"
+    way = to.get("way") or sign_in("kafka")
     reply = ask(17, 1, short(way))
     if struct.unpack(">h", reply[:2])[0]:
         offered, at = [], 6
@@ -370,10 +377,7 @@ def kafka(line, to, secure):
             size = struct.unpack_from(">H", reply, at)[0]
             offered.append(reply[at + 2:at + 2 + size].decode())
             at += 2 + size
-        way = next((x for x in ("SCRAM-SHA-512", "SCRAM-SHA-256", "PLAIN") if x in offered and x != way), "")
-        if not way or to.get("way"):
-            raise Refused("sign_in")
-        return way
+        return sign_in("kafka", " ".join(offered), tried=way)
 
     def prove(text):
         data = text.encode()
@@ -421,8 +425,7 @@ def rabbitmq(line, to, secure):
     line.send(b"AMQP\0\0\x09\x01")
     body = read(10)
     at = 2 + 4 + struct.unpack(">I", body[2:6])[0]
-    if b"PLAIN" not in body[at + 4:at + 4 + struct.unpack(">I", body[at:at + 4])[0]].split(b" "):
-        raise Refused("sign_in")
+    sign_in("rabbitmq", body[at + 4:at + 4 + struct.unpack(">I", body[at:at + 4])[0]].decode())
     # Ask the server to say why it refuses, instead of only hanging up.
     able = short(b"capabilities") + b"F" + long(short(b"authentication_failure_close") + b"t\x01")
     user, password = (to["user"], to["password"]) if to["user"] else ("guest", "guest")
@@ -437,7 +440,8 @@ def rabbitmq(line, to, secure):
 def memcached(line, to, secure):
     if secure == "direct":
         line.secure()
-    if to["user"] and to["options"].get("protocol") != "ascii":
+    wanted = to["options"].get("protocol", "")
+    if to["user"] and sign_in("memcached", wanted=wanted) == "PLAIN":
         key, value = b"PLAIN", f"\0{to['user']}\0{to['password']}".encode()
         line.send(struct.pack(">BBHBBHIIQ", 0x80, 0x21, len(key), 0, 0, 0, len(key) + len(value), 0, 0) + key + value)
         magic, status, size = struct.unpack(">B5xHI12x", line.take(24))
@@ -448,6 +452,9 @@ def memcached(line, to, secure):
             raise Refused(status)
         return
     if to["user"]:
+        # Only a server that wants a sign-in takes this as one. Any other would store it.
+        line.send(b"version\r\n")
+        sign_in("memcached", line.text().split(" ")[0], wanted, "version")
         login = f"{to['user']} {to['password']}".encode()
         line.send(b"set auth 0 0 %d\r\n%s\r\n" % (len(login), login))
         if line.text() != "STORED":
@@ -479,6 +486,18 @@ def look_up(host, http):
     return servers, {k.lower(): v for k, v in parse_qsl(text) if k.lower() == "authsource"}
 
 
+def reach(name, port, validate, connect):
+    """Connect to the first address of a name that answers. Each one is checked right before it is used."""
+    found = list(dict.fromkeys(x[4][0] for x in socket.getaddrinfo(name, port, type=socket.SOCK_STREAM)))[:4]
+    for i, address in enumerate(found):
+        try:
+            validate("https://" + (f"[{address}]" if ":" in address else address))
+            return connect((address, port), 10 if i == len(found) - 1 else 3)
+        except (OSError, ValueError):
+            continue
+    raise ConnectionError()
+
+
 def test(provider, credentials, settings, validate, http, local=False, connect=socket.create_connection):
     """Sign in once. Returns the message for what failed, or "" when the sign-in worked."""
     to = parse(provider, credentials.get("connection_url") or "")
@@ -505,9 +524,7 @@ def test(provider, credentials, settings, validate, http, local=False, connect=s
         for _ in range(2):
             line = None
             try:
-                address = socket.getaddrinfo(name, port, type=socket.SOCK_STREAM)[0][4][0]
-                validate("https://" + (f"[{address}]" if ":" in address else address))
-                line = Line(connect((address, port), 10), name, time.monotonic() + 10)
+                line = Line(reach(name, port, validate, connect), name, time.monotonic() + 10)
                 to["way"] = CHECKS[provider](line, to, plan["secure"])
                 if not to["way"]:
                     return ""

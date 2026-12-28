@@ -83,6 +83,12 @@ test("a server must prove that it knows the password", async t => {
   assert.equal((await replay(t, session, [steps.slice(0, at + 1)])).found, "hub_database_unreachable")
 })
 
+test("a memcached server without a sign-in never gets the password", async t => {
+  const session = sessions.find(x => x.name === "mc ascii without sign-in")
+  assert.deepEqual(session.connections[0].filter(x => x[0] === "client"), [["client", hex("version\r\n")]])
+  assert.equal((await replay(t, session, session.connections)).found, "hub_database_key")
+})
+
 test("a failed handshake after the server agreed to encrypt points to the certificate", async () => {
   const wire = server([["client", "0000000804d2162f"], ["server", "53"], ["encrypt"]]).wire
   wire.startTls = () => ({ readable: new ReadableStream({ start: x => x.error(Error("TLS")) }), writable: new WritableStream(),

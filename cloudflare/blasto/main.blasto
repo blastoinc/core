@@ -28,7 +28,7 @@ import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute } from "./mail.blasto";
-import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, taskGithub, grantDue, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, clientField, databasePlan, databaseOutcome, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, callbackCompany, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
+import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, taskGithub, grantDue, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, clientField, databasePlan, databaseSignIn, databaseOutcome, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, callbackCompany, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
 import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
 import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
@@ -2185,6 +2185,35 @@ test(databasePlan("{\"\":\"o7\",\"/provider\":\"s9:memcached\",\"/valid\":\"t\",
 test(databasePlan("{\"\":\"o7\",\"/provider\":\"s9:memcached\",\"/valid\":\"t\",\"/scheme\":\"s8:memcache\",\"/login\":\"f\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"\",\"secure\":\"none\",\"port\":11211,\"lookup\":false}");
 test(databasePlan("{\"\":\"o7\",\"/provider\":\"s9:memcached\",\"/valid\":\"t\",\"/scheme\":\"s8:memcache\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"hub_database_encrypt\",\"secure\":\"\",\"port\":0,\"lookup\":false}");
 test(databasePlan("{\"\":\"o7\",\"/provider\":\"s6:github\",\"/valid\":\"t\",\"/scheme\":\"s6:github\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"hub_database_address\",\"secure\":\"\",\"port\":0,\"lookup\":false}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s8:postgres\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s32:SCRAM-SHA-256-PLUS SCRAM-SHA-256\",\"/encrypted\":\"t\"}") === "{\"way\":\"SCRAM-SHA-256\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s8:postgres\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s3:md5\",\"/encrypted\":\"t\"}") === "{\"way\":\"md5\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s8:postgres\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s8:password\",\"/encrypted\":\"t\"}") === "{\"way\":\"password\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s8:postgres\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s18:SCRAM-SHA-256-PLUS\",\"/encrypted\":\"t\"}") === "{\"way\":\"\",\"advice\":\"sign_in\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s8:postgres\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s0:\",\"/encrypted\":\"t\"}") === "{\"way\":\"\",\"advice\":\"sign_in\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:mysql\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s21:caching_sha2_password\",\"/encrypted\":\"t\"}") === "{\"way\":\"caching_sha2_password\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:mysql\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s21:mysql_native_password\",\"/encrypted\":\"t\"}") === "{\"way\":\"mysql_native_password\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:mysql\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s15:sha256_password\",\"/encrypted\":\"t\"}") === "{\"way\":\"\",\"advice\":\"sign_in\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:mysql\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s8:password\",\"/encrypted\":\"t\"}") === "{\"way\":\"password\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:mysql\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s8:password\",\"/encrypted\":\"f\"}") === "{\"way\":\"\",\"advice\":\"encrypt\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s7:mongodb\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s25:SCRAM-SHA-1 SCRAM-SHA-256\",\"/encrypted\":\"t\"}") === "{\"way\":\"SCRAM-SHA-256\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s7:mongodb\",\"/wanted\":\"s7:DEFAULT\",\"/tried\":\"s0:\",\"/offered\":\"s25:SCRAM-SHA-1 SCRAM-SHA-256\",\"/encrypted\":\"t\"}") === "{\"way\":\"SCRAM-SHA-256\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s7:mongodb\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s0:\",\"/encrypted\":\"t\"}") === "{\"way\":\"SCRAM-SHA-1\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s7:mongodb\",\"/wanted\":\"s11:SCRAM-SHA-1\",\"/tried\":\"s0:\",\"/offered\":\"s25:SCRAM-SHA-1 SCRAM-SHA-256\",\"/encrypted\":\"t\"}") === "{\"way\":\"SCRAM-SHA-1\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s7:mongodb\",\"/wanted\":\"s13:SCRAM-SHA-256\",\"/tried\":\"s0:\",\"/offered\":\"s0:\",\"/encrypted\":\"t\"}") === "{\"way\":\"SCRAM-SHA-256\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s7:mongodb\",\"/wanted\":\"s5:PLAIN\",\"/tried\":\"s0:\",\"/offered\":\"s5:PLAIN\",\"/encrypted\":\"t\"}") === "{\"way\":\"\",\"advice\":\"sign_in\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:kafka\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s0:\",\"/encrypted\":\"t\"}") === "{\"way\":\"SCRAM-SHA-512\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:kafka\",\"/wanted\":\"s0:\",\"/tried\":\"s13:SCRAM-SHA-512\",\"/offered\":\"s19:PLAIN SCRAM-SHA-256\",\"/encrypted\":\"t\"}") === "{\"way\":\"SCRAM-SHA-256\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:kafka\",\"/wanted\":\"s0:\",\"/tried\":\"s13:SCRAM-SHA-512\",\"/offered\":\"s5:PLAIN\",\"/encrypted\":\"t\"}") === "{\"way\":\"PLAIN\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:kafka\",\"/wanted\":\"s0:\",\"/tried\":\"s13:SCRAM-SHA-512\",\"/offered\":\"s6:GSSAPI\",\"/encrypted\":\"t\"}") === "{\"way\":\"\",\"advice\":\"sign_in\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:kafka\",\"/wanted\":\"s0:\",\"/tried\":\"s5:PLAIN\",\"/offered\":\"s19:PLAIN SCRAM-SHA-256\",\"/encrypted\":\"t\"}") === "{\"way\":\"\",\"advice\":\"sign_in\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s8:rabbitmq\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s14:AMQPLAIN PLAIN\",\"/encrypted\":\"t\"}") === "{\"way\":\"PLAIN\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s8:rabbitmq\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s8:EXTERNAL\",\"/encrypted\":\"t\"}") === "{\"way\":\"\",\"advice\":\"sign_in\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s9:memcached\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s0:\",\"/encrypted\":\"t\"}") === "{\"way\":\"PLAIN\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s9:memcached\",\"/wanted\":\"s5:ascii\",\"/tried\":\"s0:\",\"/offered\":\"s0:\",\"/encrypted\":\"t\"}") === "{\"way\":\"version\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s9:memcached\",\"/wanted\":\"s5:ascii\",\"/tried\":\"s7:version\",\"/offered\":\"s12:CLIENT_ERROR\",\"/encrypted\":\"t\"}") === "{\"way\":\"set\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s9:memcached\",\"/wanted\":\"s5:ascii\",\"/tried\":\"s7:version\",\"/offered\":\"s7:VERSION\",\"/encrypted\":\"t\"}") === "{\"way\":\"\",\"advice\":\"key\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:redis\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s5:PLAIN\",\"/encrypted\":\"t\"}") === "{\"way\":\"\",\"advice\":\"sign_in\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s6:github\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s5:PLAIN\",\"/encrypted\":\"t\"}") === "{\"way\":\"\",\"advice\":\"sign_in\"}");
 test(databaseOutcome("postgres 28P01") === "hub_database_key");
 test(databaseOutcome("postgres 28000") === "hub_database_key");
 test(databaseOutcome("mysql 1045") === "hub_database_key");
@@ -2797,6 +2826,7 @@ function main(op: string, value: string): void {
     if (op === "connectorGrant") { console.log(connectorGrant(value)); }
     if (op === "clientField") { console.log(clientField(value)); }
     if (op === "databasePlan") { console.log(databasePlan(value)); }
+    if (op === "databaseSignIn") { console.log(databaseSignIn(value)); }
     if (op === "databaseOutcome") { console.log(databaseOutcome(value)); }
     if (op === "connectorToolsReply") { console.log(connectorToolsReply(value)); }
     if (op === "connectorSecret") { console.log(connectorSecret(value)); }

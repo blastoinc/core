@@ -509,6 +509,45 @@ def database_plan(e):
     return dict(advice="", secure=secure, port=5671 if scheme == "amqps" else port, lookup=scheme == "mongodb+srv")
 
 
+def database_sign_in(e):
+    """Which sign-in to use with a database, or a word for database_outcome. See databaseSignIn."""
+    provider, wanted, tried, offered = e["provider"], e["wanted"], e["tried"], e["offered"].split(" ")
+
+    def first(*ways):
+        return next((x for x in ways if x in offered), "")
+
+    way, advice = "", "sign_in"
+    if provider == "postgres":
+        way = first("SCRAM-SHA-256", "md5", "password")
+    elif provider == "mysql":
+        way = first("password", "caching_sha2_password", "mysql_native_password")
+        # This server asks for the password itself when it does not remember it.
+        if way == "password" and not e["encrypted"]:
+            way, advice = "", "encrypt"
+    elif provider == "mongodb":
+        if wanted in ("", "DEFAULT"):
+            way = first("SCRAM-SHA-256") or "SCRAM-SHA-1"
+        elif wanted in ("SCRAM-SHA-1", "SCRAM-SHA-256"):
+            way = wanted
+    elif provider == "kafka":
+        # Kafka names its ways only after a wrong guess, so there is one more try.
+        if not tried:
+            way = "SCRAM-SHA-512"
+        elif tried == "SCRAM-SHA-512":
+            way = first("SCRAM-SHA-256", "PLAIN")
+    elif provider == "rabbitmq":
+        way = first("PLAIN")
+    elif provider == "memcached":
+        # The text sign-in is a "set". A server without a sign-in would store the password, so ask for its version first.
+        if wanted != "ascii":
+            way = "PLAIN"
+        elif not tried:
+            way = "version"
+        else:
+            way, advice = "set" if first("CLIENT_ERROR") else "", "key"
+    return dict(way=way, advice="" if way else advice)
+
+
 REFUSED = {
     "hub_database_key": "postgres 28P01, postgres 28000, mysql 1045, mysql 1698, mongodb 13, mongodb 18, mongodb 8000, redis WRONGPASS, "
                         "redis NOAUTH, redis ERR invalid password, kafka 58, rabbitmq 403, memcached 8, memcached 32",

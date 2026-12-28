@@ -1,6 +1,7 @@
 // Sign in to a database or message server to check its address, matching blasto_node/databases.py.
 // Each check signs in, asks for something harmless and hangs up. It never reads or changes anything that is stored.
 import { ask, verdict } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import type { MessageKey } from "./i18n"
 
 type Bytes = Uint8Array<ArrayBuffer>
@@ -175,6 +176,14 @@ class Scram {
   }
 }
 
+/** The way to sign in that the policy chooses. */
+function signIn(provider: string, { offered = "", wanted = "", tried = "", secure = "none" }) {
+  const choice = verdict<{ way: string; advice: string }>("databaseSignIn",
+    { provider, offered, wanted, tried, encrypted: secure !== "none" })
+  if (choice.advice || !choice.way) throw new Refused(choice.advice || "sign_in")
+  return choice.way
+}
+
 const postgres: Check = async (line, to, secure) => {
   if (secure === "start") {
     await line.send(big(8), big(80877103))
@@ -199,17 +208,19 @@ const postgres: Check = async (line, to, secure) => {
     }
     if (kind !== "R") continue
     const way = number(body), data = body.slice(4)
-    if (way === 3) await send("p", to.password + "\0")
-    else if (way === 5) {
+    if (way === 11 && scram) await send("p", await scram.answer(decode(data)))
+    else if (way === 12 && scram) scram.finish(decode(data))
+    if (!way || (scram && way > 10)) continue
+    const offered = way === 10 ? decode(data).replaceAll("\0", " ") : { 3: "password", 5: "md5" }[way] || ""
+    const chosen = signIn("postgres", { offered, secure })
+    if (chosen === "password") await send("p", to.password + "\0")
+    else if (chosen === "md5") {
       const inner = hex(await hash("MD5", to.password + user))
       await send("p", "md5" + hex(await hash("MD5", inner, data.slice(0, 4))) + "\0")
-    } else if (way === 10) {
-      if (!decode(data).split("\0").includes("SCRAM-SHA-256")) throw new Refused("sign_in")
+    } else {
       scram = new Scram("SHA-256", user, to.password.normalize("NFKC"))
-      await send("p", "SCRAM-SHA-256\0", big(scram.first.length), scram.first)
-    } else if (way === 11 && scram) await send("p", await scram.answer(decode(data)))
-    else if (way === 12 && scram) scram.finish(decode(data))
-    else if (way) throw new Refused("sign_in")
+      await send("p", "SCRAM-SHA-256\0", big(encode(scram.first).length), scram.first)
+    }
   }
 }
 
@@ -226,7 +237,7 @@ const mysql: Check = async (line, to, secure) => {
     return line.send(little(body.length, 3), [++order], body)
   }
   const proof = async (way: string, salt: Uint8Array) => {
-    if (!["mysql_native_password", "caching_sha2_password"].includes(way)) throw new Refused("sign_in")
+    way = signIn("mysql", { offered: way, secure })
     if (!to.password) return new Uint8Array(0)
     if (way === "mysql_native_password") {
       const one = await hash("SHA-1", to.password)
@@ -261,7 +272,7 @@ const mysql: Check = async (line, to, secure) => {
       await send(await proof(way, salt))
     } else if (body[0] === 1 && body[1] === 4) {
       // The server does not remember this password, so it wants the password itself.
-      if (secure === "none") throw new Refused("encrypt")
+      signIn("mysql", { offered: "password", secure })
       await send(to.password + "\0")
     } else if (body[0] !== 1 || body[1] !== 3) throw new Refused("sign_in")
   }
@@ -322,8 +333,7 @@ const mongodb: Check = async (line, to) => {
     await command("admin", ["listDatabases", 1], ["nameOnly", true])
     return
   }
-  let way = to.options.authmechanism
-  if (!way || way === "DEFAULT") way = hello.saslSupportedMechs?.includes("SCRAM-SHA-256") ? "SCRAM-SHA-256" : "SCRAM-SHA-1"
+  const way = signIn("mongodb", { offered: (hello.saslSupportedMechs || []).join(" "), wanted: to.options.authmechanism })
   const scram = way === "SCRAM-SHA-256" ? new Scram("SHA-256", user, password.normalize("NFKC")) :
     new Scram("SHA-1", user, hex(await hash("MD5", user + ":mongo:" + password)))
   let reply = await command(source, ["saslStart", 1], ["mechanism", way], ["payload", encode(scram.first)],
@@ -364,7 +374,7 @@ const kafka: Check = async (line, to) => {
     await command(3, version, big(0), [0]).catch(() => { throw new Refused("key") })
     return
   }
-  const way = to.way || "SCRAM-SHA-512"
+  const way = to.way || signIn("kafka", {})
   const known = await command(17, 1, short(way))
   if (number(known, 0, 2)) {
     const offered: string[] = []
@@ -373,9 +383,7 @@ const kafka: Check = async (line, to) => {
       offered.push(decode(known.slice(at + 2, at + 2 + size)))
       at += 2 + size
     }
-    const next = ["SCRAM-SHA-512", "SCRAM-SHA-256", "PLAIN"].find((x) => x !== way && offered.includes(x))
-    if (!next || to.way) throw new Refused("sign_in")
-    return next
+    return signIn("kafka", { offered: offered.join(" "), tried: way })
   }
   const prove = async (text: string) => {
     const reply = await command(36, 0, big(encode(text).length), text)
@@ -414,7 +422,7 @@ const rabbitmq: Check = async (line, to) => {
   }
   await line.send("AMQP", [0, 0, 9, 1])
   const body = await read(10), at = 6 + number(body, 2)
-  if (!decode(body.slice(at + 4, at + 4 + number(body, at))).split(" ").includes("PLAIN")) throw new Refused("sign_in")
+  signIn("rabbitmq", { offered: decode(body.slice(at + 4, at + 4 + number(body, at))) })
   // Ask the server to say why it refuses, instead of only hanging up.
   const able = long(short("capabilities"), "F", long(short("authentication_failure_close"), "t", [1]))
   const [user, password] = to.user ? [to.user, to.password] : ["guest", "guest"]
@@ -427,7 +435,8 @@ const rabbitmq: Check = async (line, to) => {
 }
 
 const memcached: Check = async (line, to) => {
-  if (to.user && to.options.protocol !== "ascii") {
+  const wanted = to.options.protocol
+  if (to.user && signIn("memcached", { wanted }) === "PLAIN") {
     const value = encode("\0" + to.user + "\0" + to.password)
     await line.send([0x80, 0x21], big(5, 2), big(0), big(5 + value.length), new Uint8Array(12), "PLAIN", value)
     const head = await line.take(24)
@@ -437,6 +446,9 @@ const memcached: Check = async (line, to) => {
     return
   }
   if (to.user) {
+    // Only a server that wants a sign-in takes this as one. Any other would store it.
+    await line.send("version\r\n")
+    signIn("memcached", { offered: (await line.text()).split(" ")[0], wanted, tried: "version" })
     const login = to.user + " " + to.password
     await line.send("set auth 0 0 " + encode(login).length + "\r\n" + login + "\r\n")
     if (await line.text() !== "STORED") throw new Refused("key")
@@ -508,6 +520,7 @@ export async function testDatabase(provider: string, credentials: Record<string,
         to.way = await Promise.race([checks[provider](line, to, plan.secure), late]) || ""
         if (!to.way) return ""
       } catch (e) {
+        if (isBlastoRuntimeError(e)) throw e
         if (e instanceof Refused) return outcome(e.code)
         // A Worker does not say why encryption failed. After the server agreed to it, the certificate is the likely cause.
         if (line?.securing && !(e instanceof Late)) return outcome("certificate")

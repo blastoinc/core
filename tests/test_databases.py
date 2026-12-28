@@ -9,7 +9,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from blasto_node import databases
-from blasto_node.connectors import Hub
+from blasto_node.connectors import Hub, validate_url
 from blasto_node.i18n import t
 
 # Recorded from real servers with synthetic passwords. The Worker replays them in cloudflare/test/databases.test.mjs.
@@ -157,6 +157,21 @@ class DatabaseConnections(unittest.TestCase):
         with patch.object(socket, "getaddrinfo", return_value=[(0, 0, 0, "", ("127.0.0.1", 6379))]), \
                 patch.object(socket, "create_connection", side_effect=AssertionError):
             self.refused("redis", "rediss://cache.example.com", "unreachable")
+
+    def test_the_next_address_of_a_name_is_tried(self):
+        places = [(0, 0, 0, "", (x, 6379)) for x in ("2606:4700::1", "127.0.0.1", "93.184.216.34", "93.184.216.34")]
+        with patch.object(socket, "getaddrinfo", return_value=places), \
+                patch.object(databases, "CHECKS", dict(redis=lambda line, to, secure: None)):
+            tried = []
+
+            def connect(address, timeout):
+                tried.append(address[0])
+                if ":" in address[0]:
+                    raise OSError()
+                return socket.socket()
+
+            found = databases.test("redis", {"connection_url": "rediss://cache.example.com"}, {}, validate_url, None, connect=connect)
+        self.assertEqual((found, tried), ("", ["2606:4700::1", "93.184.216.34"]))
 
     def test_a_working_sign_in(self):
         with patch.object(databases, "test", return_value="") as tested:

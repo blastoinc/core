@@ -749,6 +749,50 @@ export function databasePlan(value: string): string {
     return databaseAnswer("", secure, scheme === "amqps" ? 5671 : databasePort(provider), scheme === "mongodb+srv");
 }
 
+/// Which sign-in to use with a database: {"way":...} with its name, or {"advice":...} with a word for databaseOutcome.
+/// Evidence has the way that the address asks for ("wanted"), the ways that the server offers, the way that it refused
+/// before ("tried") and whether the connection is encrypted. It never has a user name or a password.
+export function databaseSignIn(value: string): string {
+    const m = parsed(value);
+    const provider = text(m, "/provider");
+    const wanted = text(m, "/wanted");
+    const tried = text(m, "/tried");
+    const offered = text(m, "/offered").split(" ");
+    let way = "";
+    let advice = "sign_in";
+    if (provider === "postgres") {
+        way = offered.includes("SCRAM-SHA-256") ? "SCRAM-SHA-256" : offered.includes("md5") ? "md5" : offered.includes("password") ? "password" : "";
+    }
+    else if (provider === "mysql") {
+        // This server asks for the password itself when it does not remember it.
+        if (offered.includes("password")) {
+            if (yes(m, "/encrypted")) { way = "password"; } else { advice = "encrypt"; }
+        }
+        else {
+            way = offered.includes("caching_sha2_password") ? "caching_sha2_password" :
+                offered.includes("mysql_native_password") ? "mysql_native_password" : "";
+        }
+    }
+    else if (provider === "mongodb") {
+        if (wanted === "SCRAM-SHA-1" || wanted === "SCRAM-SHA-256") { way = wanted; }
+        else if (wanted === "" || wanted === "DEFAULT") { way = offered.includes("SCRAM-SHA-256") ? "SCRAM-SHA-256" : "SCRAM-SHA-1"; }
+    }
+    // Kafka names its ways only after a wrong guess, so there is one more try.
+    else if (provider === "kafka" && tried === "") { way = "SCRAM-SHA-512"; }
+    else if (provider === "kafka" && tried === "SCRAM-SHA-512") {
+        way = offered.includes("SCRAM-SHA-256") ? "SCRAM-SHA-256" : offered.includes("PLAIN") ? "PLAIN" : "";
+    }
+    else if (provider === "rabbitmq") { way = offered.includes("PLAIN") ? "PLAIN" : ""; }
+    else if (provider === "memcached") {
+        // The text sign-in is a "set". A server without a sign-in would store the password, so ask for its version first.
+        if (wanted !== "ascii") { way = "PLAIN"; }
+        else if (tried === "") { way = "version"; }
+        else if (offered.includes("CLIENT_ERROR")) { way = "set"; }
+        else { advice = "key"; }
+    }
+    return "{\"way\":" + quoted(way) + ",\"advice\":" + quoted(way === "" ? advice : "") + "}";
+}
+
 /// What the refusal of a database means, as a catalog message. The answer is its name and its own code, such as
 /// "postgres 28P01", or a word from Core, such as "unreachable" or "certificate".
 export function databaseOutcome(answer: string): string {
