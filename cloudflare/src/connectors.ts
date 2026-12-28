@@ -723,8 +723,8 @@ export class Hub {
     return change === "replace" && account ? this.providerTarget(account, target.kind) : undefined
   }
 
-  private credentialVersion({ account_label, updated_at, ...credential }: Account) {
-    // A label edit can reorder fields while an OAuth provider rotates a single-use refresh token.
+  private credentialVersion({ account_label, updated_at, health, ...credential }: Account) {
+    // A label edit or health update can commit while an OAuth provider rotates a single-use refresh token.
     return hash(JSON.stringify(credential, (_, value) => value && typeof value === "object" && !Array.isArray(value)
       ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value))
   }

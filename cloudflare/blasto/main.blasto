@@ -28,7 +28,7 @@ import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute, mailStep } from "./mail.blasto";
-import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorProviderDispatch, connectorProviderWrite, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, connectionCallback, callbackCompany, connectionProjects, connectionLabel, connectionName, clientField, databasePlan, databaseSignIn, databaseStep, databaseOutcome } from "./connectors.blasto";
+import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, githubPullLinkAccept, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorProviderDispatch, connectorProviderWrite, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, connectionCallback, callbackCompany, connectionProjects, connectionLabel, connectionName, clientField, databasePlan, databaseSignIn, databaseStep, databaseOutcome } from "./connectors.blasto";
 import { idpRoute, idpManages, indexedIntrospectionUser, indexedIntrospectionService, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
 import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
@@ -1944,6 +1944,13 @@ test(githubAccount("{\"\":\"o1\",\"/accounts\":\"a1\",\"/accounts/0\":\"o5\",\"/
 test(githubAccount("{\"\":\"o1\",\"/accounts\":\"a1\",\"/accounts/0\":\"o5\",\"/accounts/0/id\":\"s2:x1\",\"/accounts/0/source\":\"s5:other\",\"/accounts/0/is_default\":\"f\",\"/accounts/0/everywhere\":\"t\",\"/accounts/0/in_project\":\"f\"}") === "");
 test(githubAccount("{\"\":\"o1\",\"/accounts\":\"a1\",\"/accounts/0\":\"o5\",\"/accounts/0/id\":\"s0:\",\"/accounts/0/source\":\"s5:saved\",\"/accounts/0/is_default\":\"f\",\"/accounts/0/everywhere\":\"t\",\"/accounts/0/in_project\":\"f\"}") === "");
 test(githubAccount("{\"\":\"o1\",\"/accounts\":\"a0\"}") === "");
+test(githubPullLinkAccept("{\"\":\"o5\",\"/present\":\"t\",\"/authorized\":\"t\",\"/same_pull\":\"t\",\"/same_head\":\"t\",\"/same_unlinked\":\"t\"}") === true);
+test(githubPullLinkAccept("{\"\":\"o5\",\"/present\":\"f\",\"/authorized\":\"t\",\"/same_pull\":\"t\",\"/same_head\":\"t\",\"/same_unlinked\":\"t\"}") === false);
+test(githubPullLinkAccept("{\"\":\"o5\",\"/present\":\"t\",\"/authorized\":\"f\",\"/same_pull\":\"t\",\"/same_head\":\"t\",\"/same_unlinked\":\"t\"}") === false);
+test(githubPullLinkAccept("{\"\":\"o5\",\"/present\":\"t\",\"/authorized\":\"t\",\"/same_pull\":\"f\",\"/same_head\":\"t\",\"/same_unlinked\":\"t\"}") === false);
+test(githubPullLinkAccept("{\"\":\"o5\",\"/present\":\"t\",\"/authorized\":\"t\",\"/same_pull\":\"t\",\"/same_head\":\"f\",\"/same_unlinked\":\"t\"}") === false);
+test(githubPullLinkAccept("{\"\":\"o5\",\"/present\":\"t\",\"/authorized\":\"t\",\"/same_pull\":\"t\",\"/same_head\":\"t\",\"/same_unlinked\":\"f\"}") === false);
+test(githubPullLinkAccept("{\"\":\"o4\",\"/present\":\"t\",\"/authorized\":\"t\",\"/same_pull\":\"t\",\"/same_head\":\"t\"}") === false);
 test(taskGithub("{\"\":\"o4\",\"/repo\":\"s8:team/app\",\"/bot\":\"f\",\"/requested\":\"f\",\"/saved\":\"f\"}") === true);
 test(taskGithub("{\"\":\"o4\",\"/repo\":\"z\",\"/bot\":\"f\",\"/requested\":\"f\",\"/saved\":\"f\"}") === false);
 test(taskGithub("{\"\":\"o4\",\"/repo\":\"s0:\",\"/bot\":\"f\",\"/requested\":\"f\",\"/saved\":\"f\"}") === false);
@@ -3248,6 +3255,7 @@ function main(op: string, value: string): void {
     if (op === "connectionCallback") { console.log(connectionCallback(value)); }
     if (op === "githubLink") { console.log(githubLink(value)); }
     if (op === "githubAccount") { console.log(githubAccount(value)); }
+    if (op === "githubPullLinkAccept") { console.log(githubPullLinkAccept(value)); }
     if (op === "taskGithub") { console.log(taskGithub(value)); }
     if (op === "connectionProjects") { console.log(connectionProjects(value)); }
     if (op === "connectionLabel") { console.log(connectionLabel(value)); }
