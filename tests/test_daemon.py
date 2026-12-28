@@ -204,12 +204,15 @@ class WaveTests(DaemonTestCase):
 
     def test_plain_run_respects_stream_caps(self):
         self.source.write_text(json.dumps([["A", "a"]] * 5))
-        lock, active, peak = threading.Lock(), Counter(), Counter()
+        lock, both, active, peak = threading.Lock(), threading.Event(), Counter(), Counter()
 
         def behave(prompt, cwd, cancel):
             with lock:
                 active["a"] += 1
                 peak["a"] = max(peak["a"], active["a"])
+                if active["a"] == 2:
+                    both.set()
+            both.wait(WAIT_S)  # A slow machine may take a while to start the second one.
             time.sleep(0.02)
             with lock:
                 active["a"] -= 1
