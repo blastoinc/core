@@ -19,6 +19,7 @@ import { fleetCalls, withFleet } from "./request"
 import { updateReviews } from "../review"
 import { hash } from "../auth"
 import { recoverWorkers } from "./recovery"
+import { scheduled } from "../background"
 
 type Row = Record<string, SqlValue>
 // A statement as the tests write it: plain SQL, or one of the portable builders.
