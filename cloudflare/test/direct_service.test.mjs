@@ -78,7 +78,7 @@ async function fixtureSql(t, backend, mf, name) {
   return async (text, params = []) => (await db.prepare(text).bind(...params).all()).results
 }
 
-async function pair(t, backend, { ttl = "5", admin, mail, extraBindings, outbound } = {}) {
+async function pair(t, backend, { ttl = "5", admin, mail, extraBindings, outbound, authHttp = false } = {}) {
   const shared = name => ({
     ...directWorker(name, backend),
     ...(name === "object" ? { routes: ["core.test/*"] } : {}),
@@ -97,7 +97,17 @@ async function pair(t, backend, { ttl = "5", admin, mail, extraBindings, outboun
   const bindings = { ...licenseEnv, ...extraBindings, CORE_API_TOKEN: "admin-token", BLASTO_DATABASE: backend === "mysql" ? "hyperdrive_mysql" : "d1",
     CORE_MIGRATION_SECRET: secret, LEASE_TTL: ttl, ...(mail ? { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
       CLOUDFLARE_EMAIL_API_TOKEN: "mail-token", EMAIL_FROM: "core@example.test" } : {}) }
+  // Use HTTP for sign-in fixtures while keeping all Workers on the same origin for cookies and OIDC.
+  const authRouter = { name: "auth-fixture-router", routes: ["auth-fixture.test/*"], modules: true,
+    serviceBindings: { object: "object", database: "database", late: "late" }, script: `
+      export default { fetch(request, env) {
+        const url = new URL(request.url), end = url.pathname.indexOf("/", 1)
+        const worker = env[url.pathname.slice(1, end)]
+        return worker.fetch(new Request(${JSON.stringify(origin)} + url.pathname.slice(end) + url.search, request))
+      } }
+    ` }
   const mf = new Miniflare({ workers: [
+    ...(authHttp ? [authRouter] : []),
     { ...shared("object"), bindings, durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } },
     { ...shared("database"), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
       durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
@@ -111,6 +121,8 @@ async function pair(t, backend, { ttl = "5", admin, mail, extraBindings, outboun
   t.after(() => mf.dispose())
   const sql = await fixtureSql(t, backend, mf, "object")
   const request = async name => {
+    if (authHttp && ["object", "database", "late"].includes(name))
+      return (path, init) => mf.dispatchFetch("https://auth-fixture.test/" + name + path, init)
     const worker = await mf.getWorker(name)
     return (path, init) => worker.fetch(origin + path, init)
   }
@@ -478,7 +490,7 @@ for (const [backend, skip] of backends) test("sign-in and account state stay con
       return Response.json({ login: "sam" })
     }
   }
-  const { request, run, sql } = await pair(t, backend, { extraBindings: { BLASTO_INVITE_CODES: "TEST" }, outbound })
+  const { request, run, sql } = await pair(t, backend, { extraBindings: { BLASTO_INVITE_CODES: "TEST" }, outbound, authHttp: true })
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
   const legacy = authRequests(await request("object"))
   const first = authRequests(await request("database"))
