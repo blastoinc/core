@@ -1,4 +1,4 @@
-import { allows } from "./blasto-policy"
+import { allows, MAX_ENTRIES, verdict } from "./blasto-policy"
 
 const root = "https://api.github.com"
 const path = "/user/repos"
@@ -49,13 +49,21 @@ export async function fetchGitHubRepositories(token: string,
     } })
     if (!response.ok) throw new GitHubRepositoryError(response.status)
     const data: unknown = await response.json()
-    if (!Array.isArray(data)) throw new GitHubRepositoryError(502)
-    return { data, last: page === 1 ? lastPage(response.headers.get("Link"), pageSize) : undefined }
+    const rows = Array.isArray(data) ? data : null, length = rows?.length ?? 0
+    const accepted: any[] = []
+    // Use bounded facts and send only the length of each string name to the policy.
+    for (let start = 0; start < Math.max(1, length); start += MAX_ENTRIES) {
+      const batch = rows?.slice(start, start + MAX_ENTRIES) ?? []
+      const names = rows && batch.map(row => typeof row?.full_name === "string" ? row.full_name.length : null)
+      const kept = verdict<number[] | null>("githubRepoPageResult", names)
+      if (kept === null) throw new GitHubRepositoryError(502)
+      for (const index of kept) accepted.push(batch[index])
+    }
+    return { data: accepted, length, last: page === 1 ? lastPage(response.headers.get("Link"), pageSize) : undefined }
   }
   const repositories: GitHubRepository[] = []
   const append = (data: any[]) => {
     for (const row of data) {
-      if (typeof row?.full_name !== "string" || !row.full_name) continue
       repositories.push({
         full_name: row.full_name, private: row.private, html_url: row.html_url, name: row.name,
         owner: typeof row.owner === "string" ? row.owner : row.owner?.login, default_branch: row.default_branch,
@@ -70,11 +78,11 @@ export async function fetchGitHubRepositories(token: string,
       const pages = await Promise.all(Array.from({ length: Math.min(parallel, end + 1 - next) }, (_, i) => read(next + i)))
       for (const page of pages) append(page.data)
     }
-  } else if (first.data.length === pageSize) {
+  } else if (first.length === pageSize) {
     for (let next = 2; next <= maxPages; next++) {
       const page = await read(next)
       append(page.data)
-      if (page.data.length < pageSize) break
+      if (page.length < pageSize) break
     }
   }
   return repositories
