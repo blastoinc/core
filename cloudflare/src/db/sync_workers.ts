@@ -1,4 +1,4 @@
-import { ask } from "../blasto-policy"
+import { allows, ask, verdict } from "../blasto-policy"
 import { ownsSyncWorker, type Heartbeat } from "../core_service"
 import { syncJobId, syncWorkerName } from "../sync_heartbeat"
 import { CHUNKS, limits, sha256, splitStoredText } from "./legacy"
@@ -38,6 +38,7 @@ interface CommandRow extends StoredText {
 }
 
 type Command = { kind: "answer" | "append" | "control" | "task", data: object }
+type JobStorage = { row: JobRow, action: "conflict" | "outside" | "keep" | "remove" }
 
 export interface SyncWorkerState {
   scope: SyncScope
@@ -70,6 +71,19 @@ function groups<T>(items: readonly T[], limit: number): T[][] {
   const result: T[][] = []
   for (let index = 0; index < items.length; index += limit) result.push(items.slice(index, index + limit))
   return result
+}
+
+/** Put comparison facts through the storage policy without passing job IDs or payloads. */
+export function syncStoredJobs(state: SyncWorkerState, incoming: ReadonlySet<string>): JobStorage[] {
+  const { worker, project, owner } = state.scope
+  return groups([...state.jobs.values()], 100).flatMap(rows => {
+    const plan = verdict<JobStorage["action"][]>("syncStorageJobs", rows.map(row => ({
+      incoming: incoming.has(row.id), worker: row.worker_id === worker,
+      project: row.project_id === project, owner: row.owner_user_id === owner,
+    })))
+    if (plan.length !== rows.length) throw new StorageUnavailable("incomplete sync storage plan")
+    return rows.map((row, index) => ({ row, action: plan[index] }))
+  })
 }
 
 type TextTable = "core_sync_workers" | "core_sync_jobs" | "core_sync_events" | "core_worker_commands" | "core_node_live"
@@ -199,20 +213,21 @@ export async function syncCommandWrites(store: Store, state: Pick<SyncWorkerStat
 }
 
 /** Build the complete atomic write, suitable for Unit.beside when the heartbeat changes fleet state too. */
-export async function syncHeartbeatWrites(store: Store, state: SyncWorkerState, write: SyncWorkerWrite) {
+export async function syncHeartbeatWrites(store: Store, state: SyncWorkerState, write: SyncWorkerWrite,
+    planned?: readonly JobStorage[]) {
   const { project, owner, worker } = state.scope
   const values = Number(ask("storeValues", store.dialect))
   const data = JSON.stringify(write.summary), chunks: TextPart[] = []
   const incoming = new Map(write.jobs.map(job => [syncJobId(project, job.task_id), { ...job, owner_user_id: owner }]))
-  const removed = [...state.jobs.values()].filter(row => row.worker_id === worker && row.project_id === project &&
-    row.owner_user_id === owner && !incoming.has(row.id))
+  const plan = planned ?? syncStoredJobs(state, new Set(incoming.keys()))
+  if (plan.some(({ action }) => action === "conflict")) throw new Conflict("duplicate")
+  const removed = plan.filter(({ action }) => action === "remove").map(({ row }) => row)
   const changed: { original: JobRow, data: string }[] = [], added: string[][] = [], unchanged = new Map<string, JobRow>()
   for (const [id, job] of incoming) {
     if (!state.reported.has(id)) throw new RangeError("sync job was not read")
     const original = state.jobs.get(id), saved = JSON.stringify(job)
     if (!original) added.push([id, project, worker, owner, await storageText("core_sync_jobs", id, saved, chunks)])
     else {
-      if (original.owner_user_id !== owner || original.project_id !== project) throw new Conflict("duplicate")
       if (original.worker_id !== worker || original.data !== saved)
         changed.push({ original, data: await storageText("core_sync_jobs", id, saved, chunks) })
       else unchanged.set(id, original)
@@ -229,8 +244,9 @@ export async function syncHeartbeatWrites(store: Store, state: SyncWorkerState, 
   const ack = new Set(write.ack), commands = commandRows(write.commands ?? [])
   const remaining = commandReply([...state.commands.filter(row => !ack.has(row.id)), ...commands])
   const statements: Statement[] = []
-  if (state.worker && state.worker.data === data && !removed.length && !changed.length && !added.length &&
-      !write.events.length && !ack.size && !commands.length) return { statements, remaining }
+  if (allows("syncSnapshotUnchanged", { summary: state.worker?.data === data, job_count: true,
+    job_changes: removed.length + changed.length + added.length, events: write.events.length,
+    ack: ack.size, commands: commands.length })) return { statements, remaining }
   // Every mutation advances the worker guard. An unchanged heartbeat does no writes.
   const workerChanged = state.worker?.data !== data
   const stored = workerChanged ? await storageText("core_sync_workers", worker, data, chunks) : state.worker?.pointer ?? data

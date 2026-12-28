@@ -22,7 +22,7 @@ import {
 } from "./facts.blasto";
 import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordEndpoint } from "./vault.blasto";
 import { stackRoute, stackAllowed, stackVersion, stackReport, stackConnected, stackAction, stackPending, stackAutomatic, releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
-import { workerNeeds, workerReport, syncJobStatus, syncReview, syncEventLimit, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
+import { workerNeeds, workerReport, syncJobStatus, syncReview, syncStorageJobs, syncSnapshotUnchanged, syncEventLimit, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
 import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubMatch, githubRoute, githubAppId, githubCreate, githubCreateStatus } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
@@ -902,6 +902,8 @@ test(dashboardTiming("{\"\":\"o2\",\"/route\":\"s3:job\",\"/poll\":\"i0\"}") ===
 test(dashboardTiming("{\"\":\"o2\",\"/route\":\"s3:job\",\"/poll\":\"i1\"}") === "1000");
 test(dashboardTiming("{\"\":\"o0\"}") === "");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/workers\",\"/waits\":\"f\"}") === "dashboard");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s13:/api/projects\",\"/waits\":\"f\"}") === "projects");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s13:/api/projects\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/sync/heartbeat\",\"/waits\":\"f\"}") === "sync-heartbeat");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/sync/heartbeat\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s10:/api/state\",\"/waits\":\"f\"}") === "later");
@@ -1369,6 +1371,19 @@ test(syncReview("{\"\":\"o3\",\"/unchanged\":\"t\",\"/review\":\"f\",\"/same_res
 test(syncReview("{\"\":\"o3\",\"/unchanged\":\"f\",\"/review\":\"t\",\"/same_result\":\"t\"}") === "carry");
 test(syncReview("{\"\":\"o3\",\"/unchanged\":\"f\",\"/review\":\"t\",\"/same_result\":\"f\"}") === "reset");
 test(syncReview("{\"\":\"o3\",\"/unchanged\":\"f\",\"/review\":\"f\",\"/same_result\":\"t\"}") === "reset");
+test(syncStorageJobs("{\"\":\"a0\"}") === "[]");
+test(syncStorageJobs("{\"\":\"a1\",\"/0\":\"o4\",\"/0/owner\":\"f\",\"/0/project\":\"t\",\"/0/incoming\":\"t\",\"/0/worker\":\"t\"}") === "[\"conflict\"]");
+test(syncStorageJobs("{\"\":\"a1\",\"/0\":\"o4\",\"/0/owner\":\"t\",\"/0/project\":\"f\",\"/0/incoming\":\"t\",\"/0/worker\":\"f\"}") === "[\"conflict\"]");
+test(syncStorageJobs("{\"\":\"a1\",\"/0\":\"o4\",\"/0/owner\":\"t\",\"/0/project\":\"t\",\"/0/incoming\":\"t\",\"/0/worker\":\"t\"}") === "[\"keep\"]");
+test(syncStorageJobs("{\"\":\"a1\",\"/0\":\"o4\",\"/0/owner\":\"t\",\"/0/project\":\"t\",\"/0/incoming\":\"f\",\"/0/worker\":\"t\"}") === "[\"remove\"]");
+test(syncStorageJobs("{\"\":\"a1\",\"/0\":\"o4\",\"/0/owner\":\"t\",\"/0/project\":\"t\",\"/0/incoming\":\"t\",\"/0/worker\":\"f\"}") === "[\"outside\"]");
+test(syncSnapshotUnchanged("{\"\":\"o6\",\"/summary\":\"t\",\"/job_count\":\"t\",\"/job_changes\":\"i0\",\"/events\":\"i0\",\"/ack\":\"i0\",\"/commands\":\"i0\"}") === true);
+test(syncSnapshotUnchanged("{\"\":\"o6\",\"/summary\":\"f\",\"/job_count\":\"t\",\"/job_changes\":\"i0\",\"/events\":\"i0\",\"/ack\":\"i0\",\"/commands\":\"i0\"}") === false);
+test(syncSnapshotUnchanged("{\"\":\"o6\",\"/summary\":\"t\",\"/job_count\":\"f\",\"/job_changes\":\"i0\",\"/events\":\"i0\",\"/ack\":\"i0\",\"/commands\":\"i0\"}") === false);
+test(syncSnapshotUnchanged("{\"\":\"o6\",\"/summary\":\"t\",\"/job_count\":\"t\",\"/job_changes\":\"i1\",\"/events\":\"i0\",\"/ack\":\"i0\",\"/commands\":\"i0\"}") === false);
+test(syncSnapshotUnchanged("{\"\":\"o6\",\"/summary\":\"t\",\"/job_count\":\"t\",\"/job_changes\":\"i0\",\"/events\":\"i1\",\"/ack\":\"i0\",\"/commands\":\"i0\"}") === false);
+test(syncSnapshotUnchanged("{\"\":\"o6\",\"/summary\":\"t\",\"/job_count\":\"t\",\"/job_changes\":\"i0\",\"/events\":\"i0\",\"/ack\":\"i1\",\"/commands\":\"i0\"}") === false);
+test(syncSnapshotUnchanged("{\"\":\"o6\",\"/summary\":\"t\",\"/job_count\":\"t\",\"/job_changes\":\"i0\",\"/events\":\"i0\",\"/ack\":\"i0\",\"/commands\":\"i1\"}") === false);
 test(syncEventLimit("") === "2000");
 test(syncEventLimit("other") === "");
 test(workerReport("{\"\":\"o2\"}") === true);
@@ -2919,6 +2934,8 @@ function main(op: string, value: string): void {
     if (op === "workerReport") { console.log(workerReport(value)); }
     if (op === "syncJobStatus") { console.log(syncJobStatus(value)); }
     if (op === "syncReview") { console.log(syncReview(value)); }
+    if (op === "syncStorageJobs") { console.log(syncStorageJobs(value)); }
+    if (op === "syncSnapshotUnchanged") { console.log(syncSnapshotUnchanged(value).toString()); }
     if (op === "syncEventLimit") { console.log(syncEventLimit(value)); }
     if (op === "smartRouting") { console.log(smartRouting(value)); }
     if (op === "routeCandidates") { console.log(routeCandidates(value)); }

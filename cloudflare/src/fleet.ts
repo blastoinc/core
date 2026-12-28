@@ -1884,7 +1884,7 @@ export class Fleet {
     if (admin && /^\/api\/workspaces(\/|$)/.test(path))
       return new WorkspaceManager(s.workspaces ??= {}, current).handle(url, method, d)
     let c = userConfig(s, current)
-    const { projects, queues } = s
+    const { projects } = s
     const vault = this.connections(worker || register ? token : "", current)
     if (worker || register) d = scrub(vault.redact(d, true))
     const visible = (data: unknown) => json(vault.redact(data))
@@ -1898,7 +1898,7 @@ export class Fleet {
       valid(known(p.provider))
       if (projects[p.id]) return fail(409)
       projects[p.id] = p
-      queues[p.id] = {}
+      s.queues[p.id] = {}
       return json(p)
     }
     const update = path.match(/^\/api\/projects\/([\w.-]+)$/)
@@ -1926,6 +1926,7 @@ export class Fleet {
       return visible(resolveVoice(c.voice_models))
     }
     const allowed = this.jobAccess(current, s)
+    const { queues } = s
     const jobs = queues[pid], scoped = Object.values<Data & ReviewJob>(jobs).filter(j => allowed(j, pid))
     if (method === "POST" && path === "/api/review") return updateReviews(this.state, pid, jobs, d, j => allowed(j, pid))
     const all = Object.values<Data>(queues).flatMap(q => Object.values<Data & ReviewJob>(q))

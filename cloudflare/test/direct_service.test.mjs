@@ -233,6 +233,17 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
     const job = { task_id: "synced-1", prompt: "A synced job", status: "running" }
     assert.equal((await sync([job], [{ task_id: job.task_id, text: "started" }])).status, 200)
     const project = "?project=demo-sync"
+    const now = Date.now(), unrelated = "project-list-scope-fixture"
+    await sql("INSERT INTO core_jobs (project_id,task_id,tenant_id,owner_user_id,status,created_at,updated_at,data) " +
+      "VALUES ('default',?,'owner','owner','waiting',?,?,'unreadable job')", [unrelated, now, now])
+    try {
+      const projects = await database("/api/projects" + project)
+      assert.equal(projects.status, 200, JSON.stringify(projects.body))
+      assert.equal(projects.body.active_project, "demo-sync")
+      assert.ok(projects.body.projects.some(item => item.id === "demo-sync"))
+    } finally {
+      await sql("DELETE FROM core_jobs WHERE project_id='default' AND task_id=?", [unrelated])
+    }
     const state = await database("/api/state" + project)
     assert.equal(state.status, 200, JSON.stringify(state.body))
     assert.deepEqual(state.body.jobs.map(job => job.task_id), ["synced-1"])
@@ -281,7 +292,7 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
 
   await t.test("a route that has not moved is refused and changes nothing", async () => {
     const before = await sql("SELECT task_id, status, revision FROM core_jobs ORDER BY task_id")
-    for (const [path, request] of [["/api/projects", {}], ["/", {}],
+    for (const [path, request] of [["/api/projects", { method: "POST", body: {} }], ["/", {}],
       ["/api/nodes/container", { method: "POST", body: {} }], ["/api/nodes/d-new/revoke", { method: "POST", body: {} }], ["/api/control", { method: "POST", body: { action: "pause" } }],
       ["/auth/login", { method: "POST", body: {} }], ["/api/jobs/d-1", { method: "DELETE" }]])
       assert.deepEqual(await database(path, request), { status: 503, retry: "5", body: unavailable }, path)

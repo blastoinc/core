@@ -227,6 +227,7 @@ export function storeRoute(value: string): string {
     const path = text(m, "/path");
     if (method === "GET" && path === "/api/events") { return "events"; }
     if (method === "GET" && (path === "/api/state" || path === "/api/workers")) { return "dashboard"; }
+    if (method === "GET" && path === "/api/projects") { return "projects"; }
     if (method === "POST" && path === "/api/sync/heartbeat") { return "sync-heartbeat"; }
     const parts: string[] = path.slice(0, 1000).split("/");
     if ((parts[0] ?? "x") !== "" || (parts[1] ?? "") !== "api") { return "later"; }
