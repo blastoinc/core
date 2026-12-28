@@ -104,6 +104,27 @@ export function plainScope(value: string): boolean {
     return alnum(value, "._-") && value !== "." && value !== "..";
 }
 
+/// The indexed project and task keys of a checkpoint scope. Split only at the first separator.
+export function checkpointLookup(value: string): string {
+    const scope = text(parsed(value), "/scope");
+    const colon = i64(scope.indexOf(":") ?? 0);
+    if (colon < 1 || colon >= scope.chars() - 1) { return "null"; }
+    return JSON.stringify([scope.slice(0, colon), scope.slice(colon + 1, scope.chars())]);
+}
+
+/// A worker's token must belong to the running job at the exact scope. Reads can omit the lease ID.
+export function checkpointEligible(value: string): boolean {
+    const m = parsed(value);
+    const project = text(m, "/project");
+    const task = text(m, "/task");
+    if (project === "" || task === "" || text(m, "/scope") !== project + ":" + task ||
+        text(m, "/status") !== "running" || !isFlag(m, "/revoked") || yes(m, "/revoked") ||
+        ["model_server", "file_server"].includes(text(m, "/role")) ||
+        !isWhole(m, "/expires") || !isWhole(m, "/now") || whole(m, "/expires", 0) <= whole(m, "/now", 0)) { return false; }
+    const requested = text(m, "/requested_lease");
+    return !given(m, "/requested_lease") || requested !== "" && requested === text(m, "/lease");
+}
+
 /// How many of the ranked file servers keep a copy.
 export function replicaCount(value: string): string {
     const m = parsed(value);

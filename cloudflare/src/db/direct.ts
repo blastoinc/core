@@ -9,13 +9,13 @@ import type { Fleet } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
 import { openLocalObjects } from "./objects"
-import { checkpointGuard, checkpointOwner } from "./checkpoints"
+import { authorizeCheckpoint } from "./checkpoints"
 import { drain, queued, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
 import { requestEffects } from "./request_effects"
 import { admitTelemetry, intakeJobs, processedTelemetry } from "./telemetry"
 import { stageIntakeUpload } from "./intake_uploads"
-import type { IntakeUpload } from "../intake-bridge"
+import { intakeBody, type IntakeUpload } from "../intake-bridge"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
 import { NotLoaded } from "./unit"
 
@@ -101,7 +101,11 @@ async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
  */
 async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string,
     effects?: ReturnType<typeof requestEffects>): Promise<Response> {
-  const body = request.body ? await request.arrayBuffer() : undefined
+  const body = kind !== "telemetry" && request.body ? await request.arrayBuffer() : undefined
+  let telemetryBody: Promise<ArrayBuffer | undefined> | undefined
+  const withBody = (bytes?: ArrayBuffer) => new Request(request.url, {
+    method: request.method, headers: request.headers, body: bytes?.slice(0),
+  })
   if (kind === "secrets") await renewSecrets(request, env, body)
   const store = await openStore(env)
   try {
@@ -127,17 +131,28 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         unit.beside([statement])
         waiting.push(id)
       }
+      let checkpoint: Statement | undefined
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
         selectedDatabase: store.dialect === "mysql" ? { database: "hyperdrive", dialect: "mysql" } : { database: "d1" },
         propagateStorageErrors: true,
         ...(kind === "storage-io" ? {
           localObjects: openLocalObjects(() => openStore(env)), objectEffect: effects!.run,
-          checkpointOwner: (token: string, digest: string, scope: string, lease?: string) => checkpointOwner(store, token, digest, scope, lease),
-          guardCheckpoint: (token: string, digest: string, scope: string, lease: string, owner: string) =>
-            unit.beside([checkpointGuard(store.dialect, token, digest, scope, lease, owner)]),
+          checkpointOwner: async (token: string, digest: string, scope: string, lease?: string) => {
+            const access = await authorizeCheckpoint(store, token, digest, scope, lease)
+            checkpoint = access?.guard
+            return access?.owner
+          },
+          guardCheckpoint: () => {
+            if (!checkpoint) throw new Conflict("revision")
+            unit.beside([checkpoint])
+          },
         } : {}),
         ...(kind === "telemetry" ? {
+          readIntake: async () => {
+            telemetryBody ??= request.body ? request.arrayBuffer() : Promise.resolve(undefined)
+            return intakeBody(withBody(await telemetryBody))
+          },
           admitTelemetry: async (current: string) => {
             telemetry.permit = await admitTelemetry(store, current)
             if (!telemetry.permit.allowed) return telemetry.permit.retryAfter
@@ -154,7 +169,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
             } } : {}),
             uploads: async (uploads: IntakeUpload[]) => {
               for (const upload of uploads) {
-                unit.beside(await stageIntakeUpload(upload))
+                unit.beside(await stageIntakeUpload(store, upload))
                 afterwards({ topic: "intake-upload", payload: { key: upload.info.key, contentType: upload.info.type } }, "intake-upload:" + upload.info.key)
               }
             },
@@ -181,7 +196,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         // One renewal waits for a user at a time.
         renewOAuth: (origin: string, user: string) => kind === "secrets" ? undefined : afterwards({ topic: "oauth", payload: { origin, user } }, "oauth:" + user),
       }, later, "host")
-      const answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }))
+      const answer = await new CoreService(host).respond(withBody(body))
       // The handler turned the refusal into an answer. What it changed before that is not kept.
       if (refusal.error) throw refusal.error
       changed = projects

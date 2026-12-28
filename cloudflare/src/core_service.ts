@@ -128,6 +128,7 @@ export interface Host {
   admitTelemetry?: (current: string) => Promise<number>
   telemetryIntake?: (current: string) => IntakeOptions
   propagateStorageErrors?: boolean
+  readIntake?: () => ReturnType<typeof intakeBody>
 }
 
 /** Core's request handling: sign-in, permissions and every route. It keeps nothing between requests. */
@@ -257,7 +258,7 @@ export class CoreService {
       const form = path === "/auth/setup" && request.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")
       const body = get || path === "/api/files" || path.startsWith("/api/files/") ? {} :
         context && invoke("contextRoute", request.method + " " + path.slice(contextPath.length + 1)) === "preview" ? await importBody(request) :
-        intake ? await intakeBody(request) :
+        intake ? await ("readIntake" in this.host ? this.host.readIntake!() : intakeBody(request)) :
         form ? Object.fromEntries(new URLSearchParams(await request.text())) : JSON.parse((await request.text()) || "{}")
       if (post) {
         const blocked = await guard(path, body, this.host.env, clientIp(request), url.hostname, lang, "core")

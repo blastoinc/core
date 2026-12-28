@@ -2,12 +2,13 @@ import type { Env } from "../index"
 import type { IntakeUpload } from "../intake-bridge"
 import { localObjectParts } from "../storage"
 import { sha256 } from "./legacy"
-import { openStore, StorageUnavailable, type Statement } from "./store"
+import { insertObjectParts } from "./objects"
+import { openStore, StorageUnavailable, type Statement, type Store } from "./store"
 
 const pending = "intake_pending"
 const partKey = (key: string) => sha256("intake-upload:" + key)
 
-export async function stageIntakeUpload({ bytes, info }: IntakeUpload): Promise<Statement[]> {
+export async function stageIntakeUpload(store: Store, { bytes, info }: IntakeUpload): Promise<Statement[]> {
   const digest = await sha256(bytes), hash = await partKey(info.key)
   let text = ""
   for (let offset = 0; offset < bytes.length; offset += 30_000)
@@ -15,9 +16,7 @@ export async function stageIntakeUpload({ bytes, info }: IntakeUpload): Promise<
   return [
     { sql: "INSERT INTO core_objects (object_key,backend,size_bytes,sha256,created_at) VALUES (?,?,?,?,?)",
       params: [info.key, pending, bytes.length, digest, Date.now()], requireChanges: 1 },
-    ...localObjectParts(text).map((data, part) => ({
-      sql: "INSERT INTO core_object_chunks (object_hash,part,data) VALUES (?,?,?)", params: [hash, part, data],
-    })),
+    ...insertObjectParts(store, hash, localObjectParts(text)),
   ]
 }
 

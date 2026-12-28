@@ -11,6 +11,18 @@ function bytes(text: string) {
 const utf8 = (text: string) => new TextEncoder().encode(text)
 const hashKey = (key: string) => sha256("object:" + key)
 
+export function insertObjectParts(store: Store, hash: string, parts: string[]): Statement[] {
+  const bound = Math.floor(Number(ask("storeValues", store.dialect)) / 3)
+  if (!(bound > 0)) throw new StorageUnavailable("missing local object batch size")
+  const statements: Statement[] = [], tuple = "(" + marks(3) + ")"
+  for (let first = 0; first < parts.length; first += bound) {
+    const part = parts.slice(first, first + bound)
+    statements.push({ sql: "INSERT INTO core_object_chunks (object_hash,part,data) VALUES " + part.map(() => tuple).join(","),
+      params: part.flatMap((text, index) => [hash, first + index, text]) })
+  }
+  return statements
+}
+
 /** The local object tables retain the same key and part format used by the forward move. */
 export function localObjects(store: Store): LocalObjects {
   return {
@@ -43,21 +55,12 @@ export function localObjects(store: Store): LocalObjects {
     },
     async write(key: string, text: string) {
       const hash = await hashKey(key), data = /[^\u0000-\u00ff]/.test(text) ? utf8(text) : bytes(text)
-      const partRows = localObjectParts(text)
-      const bound = Math.floor(Number(ask("storeValues", store.dialect)) / 3)
-      if (!(bound > 0)) throw new StorageUnavailable("missing local object batch size")
-      const statements: Statement[] = [
+      await store.atomic([
         upsert(store.dialect, "core_objects", ["object_key"], { object_key: key, backend: "local",
           sha256: await sha256(data), size_bytes: data.length, created_at: Date.now() }),
         { sql: "DELETE FROM core_object_chunks WHERE object_hash=?", params: [hash] },
-      ]
-      for (let first = 0; first < partRows.length; first += bound) {
-        const part = partRows.slice(first, first + bound)
-        statements.push({ sql: "INSERT INTO core_object_chunks (object_hash,part,data) VALUES " +
-          part.map(() => "(" + marks(3) + ")").join(","),
-          params: part.flatMap((text, index) => [hash, first + index, text]) })
-      }
-      await store.atomic(statements)
+        ...insertObjectParts(store, hash, localObjectParts(text)),
+      ])
     },
     async remove(key: string) {
       const hash = await hashKey(key)

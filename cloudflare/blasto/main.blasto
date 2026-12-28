@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
+import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, checkpointLookup, checkpointEligible, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -27,8 +27,8 @@ import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport
 import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubMatch, githubRoute, githubAppId, githubCreate, githubCreateStatus } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
-import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute } from "./mail.blasto";
-import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, callbackCompany, connectionProjects, connectionLabel, connectionName, clientField } from "./connectors.blasto";
+import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute, mailStep } from "./mail.blasto";
+import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, callbackCompany, connectionProjects, connectionLabel, connectionName, clientField, databasePlan, databaseSignIn, databaseStep, databaseOutcome } from "./connectors.blasto";
 import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
 import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
@@ -631,6 +631,24 @@ test(objectKey("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 test(plainScope("a") === true);
 test(plainScope("") === false);
 test(plainScope("a.b-c_1") === true);
+test(checkpointLookup("{\"\":\"o1\",\"/scope\":\"s3:p:t\"}") === "[\"p\",\"t\"]");
+test(checkpointLookup("{\"\":\"o1\",\"/scope\":\"s7:p:t:old\"}") === "[\"p\",\"t:old\"]");
+test(checkpointLookup("{\"\":\"o1\",\"/scope\":\"s1:p\"}") === "null");
+test(checkpointLookup("{\"\":\"o1\",\"/scope\":\"s2::t\"}") === "null");
+test(checkpointLookup("{\"\":\"o1\",\"/scope\":\"s2:p:\"}") === "null");
+test(checkpointLookup("{\"\":\"o1\",\"/scope\":\"i12\"}") === "null");
+test(checkpointEligible("{\"\":\"o8\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"i11\",\"/now\":\"i10\"}") === true);
+test(checkpointEligible("{\"\":\"o10\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"i11\",\"/now\":\"i10\",\"/role\":\"s6:worker\",\"/requested_lease\":\"s4:held\"}") === true);
+test(checkpointEligible("{\"\":\"o9\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"i11\",\"/now\":\"i10\",\"/role\":\"s12:model_server\"}") === false);
+test(checkpointEligible("{\"\":\"o9\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"i11\",\"/now\":\"i10\",\"/role\":\"s11:file_server\"}") === false);
+test(checkpointEligible("{\"\":\"o8\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"t\",\"/lease\":\"s4:held\",\"/expires\":\"i11\",\"/now\":\"i10\"}") === false);
+test(checkpointEligible("{\"\":\"o8\",\"/scope\":\"s7:p:other\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"i11\",\"/now\":\"i10\"}") === false);
+test(checkpointEligible("{\"\":\"o8\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:waiting\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"i11\",\"/now\":\"i10\"}") === false);
+test(checkpointEligible("{\"\":\"o8\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"i10\",\"/now\":\"i10\"}") === false);
+test(checkpointEligible("{\"\":\"o8\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"z\",\"/now\":\"i10\"}") === false);
+test(checkpointEligible("{\"\":\"o9\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"i11\",\"/now\":\"i10\",\"/requested_lease\":\"s5:other\"}") === false);
+test(checkpointEligible("{\"\":\"o9\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"i11\",\"/now\":\"i10\",\"/requested_lease\":\"i1\"}") === false);
+test(checkpointEligible("{\"\":\"o9\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"i11\",\"/now\":\"i10\",\"/requested_lease\":\"z\"}") === false);
 test(storageConfig("{\"\":\"o5\",\"/config\":\"o2\",\"/config/database\":\"s14:durable_object\",\"/config/objects\":\"s5:local\",\"/databases\":\"a3\",\"/databases/0\":\"s14:durable_object\",\"/databases/1\":\"s2:d1\",\"/databases/2\":\"s10:hyperdrive\",\"/stores\":\"a6\",\"/stores/0\":\"s5:local\",\"/stores/1\":\"s2:r2\",\"/stores/2\":\"s2:s3\",\"/stores/3\":\"s10:azure_blob\",\"/stores/4\":\"s3:gcs\",\"/stores/5\":\"s4:node\"}") === "");
 test(storageConfig("{\"\":\"o5\",\"/config\":\"o3\",\"/config/database\":\"s14:durable_object\",\"/config/objects\":\"s5:local\",\"/config/a\":\"s1:b\",\"/databases\":\"a3\",\"/databases/0\":\"s14:durable_object\",\"/databases/1\":\"s2:d1\",\"/databases/2\":\"s10:hyperdrive\",\"/stores\":\"a6\",\"/stores/0\":\"s5:local\",\"/stores/1\":\"s2:r2\",\"/stores/2\":\"s2:s3\",\"/stores/3\":\"s10:azure_blob\",\"/stores/4\":\"s3:gcs\",\"/stores/5\":\"s4:node\"}") === "invalid storage configuration");
 test(storageConfig("{\"\":\"o5\",\"/config\":\"o3\",\"/config/database\":\"s14:durable_object\",\"/config/objects\":\"s2:s3\",\"/config/region\":\"s4:us-1\",\"/databases\":\"a3\",\"/databases/0\":\"s14:durable_object\",\"/databases/1\":\"s2:d1\",\"/databases/2\":\"s10:hyperdrive\",\"/stores\":\"a6\",\"/stores/0\":\"s5:local\",\"/stores/1\":\"s2:r2\",\"/stores/2\":\"s2:s3\",\"/stores/3\":\"s10:azure_blob\",\"/stores/4\":\"s3:gcs\",\"/stores/5\":\"s4:node\"}") === "invalid S3 configuration");
@@ -1677,6 +1695,31 @@ test(mailHost("localhost..") === true);
 test(mailPort("{\"\":\"i1\"}") === true);
 test(mailPort("{\"\":\"i-1\"}") === false);
 test(mailPort("{\"\":\"n25.5\"}") === true);
+test(mailStep("{\"\":\"o3\",\"/step\":\"s8:greeting\",\"/line\":\"s4:220 \",\"/early\":\"f\"}") === "hello");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s8:greeting\",\"/line\":\"s4:220-\",\"/early\":\"f\"}") === "more");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s8:greeting\",\"/line\":\"s4:554 \",\"/early\":\"f\"}") === "");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s5:hello\",\"/line\":\"s4:250-\",\"/early\":\"f\"}") === "more");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s5:hello\",\"/line\":\"s4:250 \",\"/early\":\"f\"}") === "encrypt");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s7:encrypt\",\"/line\":\"s4:220 \",\"/early\":\"f\"}") === "hello again");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s7:encrypt\",\"/line\":\"s4:220 \",\"/early\":\"t\"}") === "");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s7:encrypt\",\"/line\":\"s4:454 \",\"/early\":\"f\"}") === "");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s11:hello again\",\"/line\":\"s4:250 \",\"/early\":\"f\"}") === "sign in");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s7:sign in\",\"/line\":\"s4:334 \",\"/early\":\"f\"}") === "user");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s7:sign in\",\"/line\":\"s4:504 \",\"/early\":\"f\"}") === "");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s4:user\",\"/line\":\"s4:334 \",\"/early\":\"f\"}") === "password");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s8:password\",\"/line\":\"s4:235 \",\"/early\":\"f\"}") === "from");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s8:password\",\"/line\":\"s4:535 \",\"/early\":\"f\"}") === "");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s8:password\",\"/line\":\"s4:535-\",\"/early\":\"f\"}") === "");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s4:from\",\"/line\":\"s4:250 \",\"/early\":\"f\"}") === "to");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s2:to\",\"/line\":\"s3:250\",\"/early\":\"f\"}") === "data");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s2:to\",\"/line\":\"s4:250x\",\"/early\":\"f\"}") === "");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s2:to\",\"/line\":\"s4:550 \",\"/early\":\"f\"}") === "");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s4:data\",\"/line\":\"s4:354 \",\"/early\":\"f\"}") === "message");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s7:message\",\"/line\":\"s4:250 \",\"/early\":\"f\"}") === "goodbye");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s7:message\",\"/line\":\"s4:554 \",\"/early\":\"f\"}") === "");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s7:goodbye\",\"/line\":\"s4:221 \",\"/early\":\"f\"}") === "");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s0:\",\"/line\":\"s4:220 \",\"/early\":\"f\"}") === "");
+test(mailStep("{\"\":\"o3\",\"/step\":\"s8:greeting\",\"/line\":\"s0:\",\"/early\":\"f\"}") === "");
 test(mailRoute("GET /x") === "");
 test(mailRoute("POST /api/email/test") === "test");
 test(mailRoute("GET /api/capabilities") === "capabilities");
@@ -2167,6 +2210,207 @@ test(connectorStream("{\"\":\"o2\",\"/answer\":\"f\",\"/message\":\"f\"}") === "
 test(clientField("tiktok") === "client_key");
 test(clientField("google") === "client_id");
 test(clientField("custom") === "client_id");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s8:postgres\",\"/valid\":\"t\",\"/scheme\":\"s8:postgres\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"\",\"secure\":\"start\",\"port\":5432,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s8:postgres\",\"/valid\":\"t\",\"/scheme\":\"s10:postgresql\",\"/login\":\"t\",\"/encrypt\":\"s7:require\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"\",\"secure\":\"start\",\"port\":5432,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s8:postgres\",\"/valid\":\"t\",\"/scheme\":\"s8:postgres\",\"/login\":\"t\",\"/encrypt\":\"s7:disable\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"hub_database_encrypt\",\"secure\":\"\",\"port\":0,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s8:postgres\",\"/valid\":\"t\",\"/scheme\":\"s8:postgres\",\"/login\":\"t\",\"/encrypt\":\"s7:disable\",\"/way\":\"s0:\",\"/local\":\"t\"}") === "{\"advice\":\"\",\"secure\":\"none\",\"port\":5432,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s8:postgres\",\"/valid\":\"t\",\"/scheme\":\"s8:postgres\",\"/login\":\"f\",\"/encrypt\":\"s7:disable\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"\",\"secure\":\"none\",\"port\":5432,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s8:postgres\",\"/valid\":\"t\",\"/scheme\":\"s5:mysql\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"hub_database_address\",\"secure\":\"\",\"port\":0,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s8:postgres\",\"/valid\":\"f\",\"/scheme\":\"s0:\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"hub_database_address\",\"secure\":\"\",\"port\":0,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s5:mysql\",\"/valid\":\"t\",\"/scheme\":\"s5:mysql\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"\",\"secure\":\"start\",\"port\":3306,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s5:mysql\",\"/valid\":\"t\",\"/scheme\":\"s5:mysql\",\"/login\":\"t\",\"/encrypt\":\"s8:DISABLED\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"hub_database_encrypt\",\"secure\":\"\",\"port\":0,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s5:mysql\",\"/valid\":\"t\",\"/scheme\":\"s8:postgres\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"hub_database_address\",\"secure\":\"\",\"port\":0,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s7:mongodb\",\"/valid\":\"t\",\"/scheme\":\"s11:mongodb+srv\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"\",\"secure\":\"direct\",\"port\":27017,\"lookup\":true}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s7:mongodb\",\"/valid\":\"t\",\"/scheme\":\"s11:mongodb+srv\",\"/login\":\"t\",\"/encrypt\":\"s5:false\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"hub_database_encrypt\",\"secure\":\"\",\"port\":0,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s7:mongodb\",\"/valid\":\"t\",\"/scheme\":\"s7:mongodb\",\"/login\":\"t\",\"/encrypt\":\"s4:true\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"\",\"secure\":\"direct\",\"port\":27017,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s7:mongodb\",\"/valid\":\"t\",\"/scheme\":\"s7:mongodb\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"hub_database_encrypt\",\"secure\":\"\",\"port\":0,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s7:mongodb\",\"/valid\":\"t\",\"/scheme\":\"s7:mongodb\",\"/login\":\"f\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"\",\"secure\":\"none\",\"port\":27017,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s7:mongodb\",\"/valid\":\"t\",\"/scheme\":\"s11:mongodb+srv\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s12:MONGODB-X509\",\"/local\":\"f\"}") === "{\"advice\":\"hub_database_sign_in\",\"secure\":\"\",\"port\":0,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s7:mongodb\",\"/valid\":\"t\",\"/scheme\":\"s11:mongodb+srv\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s11:SCRAM-SHA-1\",\"/local\":\"f\"}") === "{\"advice\":\"\",\"secure\":\"direct\",\"port\":27017,\"lookup\":true}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s5:redis\",\"/valid\":\"t\",\"/scheme\":\"s6:rediss\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"\",\"secure\":\"direct\",\"port\":6379,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s5:redis\",\"/valid\":\"t\",\"/scheme\":\"s5:redis\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"hub_database_encrypt\",\"secure\":\"\",\"port\":0,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s5:redis\",\"/valid\":\"t\",\"/scheme\":\"s5:redis\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"t\"}") === "{\"advice\":\"\",\"secure\":\"none\",\"port\":6379,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s5:redis\",\"/valid\":\"t\",\"/scheme\":\"s4:http\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"hub_database_address\",\"secure\":\"\",\"port\":0,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s5:kafka\",\"/valid\":\"t\",\"/scheme\":\"s5:kafka\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"\",\"secure\":\"direct\",\"port\":9092,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s5:kafka\",\"/valid\":\"t\",\"/scheme\":\"s5:kafka\",\"/login\":\"f\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"\",\"secure\":\"none\",\"port\":9092,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s5:kafka\",\"/valid\":\"t\",\"/scheme\":\"s5:kafka\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"t\"}") === "{\"advice\":\"\",\"secure\":\"none\",\"port\":9092,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s5:kafka\",\"/valid\":\"t\",\"/scheme\":\"s9:kafka+ssl\",\"/login\":\"f\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"\",\"secure\":\"direct\",\"port\":9092,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s8:rabbitmq\",\"/valid\":\"t\",\"/scheme\":\"s5:amqps\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"\",\"secure\":\"direct\",\"port\":5671,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s8:rabbitmq\",\"/valid\":\"t\",\"/scheme\":\"s4:amqp\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"hub_database_encrypt\",\"secure\":\"\",\"port\":0,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s8:rabbitmq\",\"/valid\":\"t\",\"/scheme\":\"s4:amqp\",\"/login\":\"f\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"hub_database_encrypt\",\"secure\":\"\",\"port\":0,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s8:rabbitmq\",\"/valid\":\"t\",\"/scheme\":\"s4:amqp\",\"/login\":\"f\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"t\"}") === "{\"advice\":\"\",\"secure\":\"none\",\"port\":5672,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s9:memcached\",\"/valid\":\"t\",\"/scheme\":\"s12:memcache+tls\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"\",\"secure\":\"direct\",\"port\":11211,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s9:memcached\",\"/valid\":\"t\",\"/scheme\":\"s8:memcache\",\"/login\":\"f\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"\",\"secure\":\"none\",\"port\":11211,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s9:memcached\",\"/valid\":\"t\",\"/scheme\":\"s8:memcache\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"hub_database_encrypt\",\"secure\":\"\",\"port\":0,\"lookup\":false}");
+test(databasePlan("{\"\":\"o7\",\"/provider\":\"s6:github\",\"/valid\":\"t\",\"/scheme\":\"s6:github\",\"/login\":\"t\",\"/encrypt\":\"s0:\",\"/way\":\"s0:\",\"/local\":\"f\"}") === "{\"advice\":\"hub_database_address\",\"secure\":\"\",\"port\":0,\"lookup\":false}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s8:postgres\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s32:SCRAM-SHA-256-PLUS SCRAM-SHA-256\",\"/encrypted\":\"t\"}") === "{\"way\":\"SCRAM-SHA-256\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s8:postgres\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s3:md5\",\"/encrypted\":\"t\"}") === "{\"way\":\"md5\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s8:postgres\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s8:password\",\"/encrypted\":\"t\"}") === "{\"way\":\"password\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s8:postgres\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s18:SCRAM-SHA-256-PLUS\",\"/encrypted\":\"t\"}") === "{\"way\":\"\",\"advice\":\"sign_in\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s8:postgres\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s0:\",\"/encrypted\":\"t\"}") === "{\"way\":\"\",\"advice\":\"sign_in\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:mysql\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s21:caching_sha2_password\",\"/encrypted\":\"t\"}") === "{\"way\":\"caching_sha2_password\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:mysql\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s21:mysql_native_password\",\"/encrypted\":\"t\"}") === "{\"way\":\"mysql_native_password\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:mysql\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s15:sha256_password\",\"/encrypted\":\"t\"}") === "{\"way\":\"\",\"advice\":\"sign_in\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:mysql\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s8:password\",\"/encrypted\":\"t\"}") === "{\"way\":\"password\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:mysql\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s8:password\",\"/encrypted\":\"f\"}") === "{\"way\":\"\",\"advice\":\"encrypt\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s7:mongodb\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s25:SCRAM-SHA-1 SCRAM-SHA-256\",\"/encrypted\":\"t\"}") === "{\"way\":\"SCRAM-SHA-256\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s7:mongodb\",\"/wanted\":\"s7:DEFAULT\",\"/tried\":\"s0:\",\"/offered\":\"s25:SCRAM-SHA-1 SCRAM-SHA-256\",\"/encrypted\":\"t\"}") === "{\"way\":\"SCRAM-SHA-256\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s7:mongodb\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s0:\",\"/encrypted\":\"t\"}") === "{\"way\":\"SCRAM-SHA-1\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s7:mongodb\",\"/wanted\":\"s11:SCRAM-SHA-1\",\"/tried\":\"s0:\",\"/offered\":\"s25:SCRAM-SHA-1 SCRAM-SHA-256\",\"/encrypted\":\"t\"}") === "{\"way\":\"SCRAM-SHA-1\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s7:mongodb\",\"/wanted\":\"s13:SCRAM-SHA-256\",\"/tried\":\"s0:\",\"/offered\":\"s0:\",\"/encrypted\":\"t\"}") === "{\"way\":\"SCRAM-SHA-256\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s7:mongodb\",\"/wanted\":\"s5:PLAIN\",\"/tried\":\"s0:\",\"/offered\":\"s5:PLAIN\",\"/encrypted\":\"t\"}") === "{\"way\":\"\",\"advice\":\"sign_in\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:kafka\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s0:\",\"/encrypted\":\"t\"}") === "{\"way\":\"SCRAM-SHA-512\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:kafka\",\"/wanted\":\"s0:\",\"/tried\":\"s13:SCRAM-SHA-512\",\"/offered\":\"s19:PLAIN SCRAM-SHA-256\",\"/encrypted\":\"t\"}") === "{\"way\":\"SCRAM-SHA-256\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:kafka\",\"/wanted\":\"s0:\",\"/tried\":\"s13:SCRAM-SHA-512\",\"/offered\":\"s5:PLAIN\",\"/encrypted\":\"t\"}") === "{\"way\":\"PLAIN\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:kafka\",\"/wanted\":\"s0:\",\"/tried\":\"s13:SCRAM-SHA-512\",\"/offered\":\"s6:GSSAPI\",\"/encrypted\":\"t\"}") === "{\"way\":\"\",\"advice\":\"sign_in\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:kafka\",\"/wanted\":\"s0:\",\"/tried\":\"s5:PLAIN\",\"/offered\":\"s19:PLAIN SCRAM-SHA-256\",\"/encrypted\":\"t\"}") === "{\"way\":\"\",\"advice\":\"sign_in\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s8:rabbitmq\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s14:AMQPLAIN PLAIN\",\"/encrypted\":\"t\"}") === "{\"way\":\"PLAIN\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s8:rabbitmq\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s8:EXTERNAL\",\"/encrypted\":\"t\"}") === "{\"way\":\"\",\"advice\":\"sign_in\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s9:memcached\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s0:\",\"/encrypted\":\"t\"}") === "{\"way\":\"PLAIN\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s9:memcached\",\"/wanted\":\"s5:ascii\",\"/tried\":\"s0:\",\"/offered\":\"s0:\",\"/encrypted\":\"t\"}") === "{\"way\":\"version\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s9:memcached\",\"/wanted\":\"s5:ascii\",\"/tried\":\"s7:version\",\"/offered\":\"s12:CLIENT_ERROR\",\"/encrypted\":\"t\"}") === "{\"way\":\"set\",\"advice\":\"\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s9:memcached\",\"/wanted\":\"s5:ascii\",\"/tried\":\"s7:version\",\"/offered\":\"s7:VERSION\",\"/encrypted\":\"t\"}") === "{\"way\":\"\",\"advice\":\"key\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s5:redis\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s5:PLAIN\",\"/encrypted\":\"t\"}") === "{\"way\":\"\",\"advice\":\"sign_in\"}");
+test(databaseSignIn("{\"\":\"o5\",\"/provider\":\"s6:github\",\"/wanted\":\"s0:\",\"/tried\":\"s0:\",\"/offered\":\"s5:PLAIN\",\"/encrypted\":\"t\"}") === "{\"way\":\"\",\"advice\":\"sign_in\"}");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s7:encrypt\",\"/reply\":\"s1:S\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "hello");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s5:hello\",\"/reply\":\"s3:R 0\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "session");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s5:hello\",\"/reply\":\"s3:R 3\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "sign in");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s5:hello\",\"/reply\":\"s3:R 5\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "sign in");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s5:hello\",\"/reply\":\"s4:R 10\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "sign in");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s8:password\",\"/reply\":\"s3:R 0\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "session");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s5:first\",\"/reply\":\"s4:R 11\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "answer");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s6:answer\",\"/reply\":\"s4:R 12\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "check");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s5:check\",\"/reply\":\"s3:R 0\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "session");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s7:session\",\"/reply\":\"s1:Z\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "query");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s5:query\",\"/reply\":\"s1:Z\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "done");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:mysql\",\"/step\":\"s7:sign in\",\"/reply\":\"s1:0\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "ping");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:mysql\",\"/step\":\"s7:sign in\",\"/reply\":\"s3:254\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "switch");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:mysql\",\"/step\":\"s7:sign in\",\"/reply\":\"s3:1 3\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "more");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:mysql\",\"/step\":\"s7:sign in\",\"/reply\":\"s3:1 4\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "password");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:mysql\",\"/step\":\"s8:password\",\"/reply\":\"s1:0\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "ping");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:mysql\",\"/step\":\"s4:ping\",\"/reply\":\"s1:0\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "done");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s7:mongodb\",\"/step\":\"s5:first\",\"/reply\":\"s2:ok\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "answer");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s7:mongodb\",\"/step\":\"s6:answer\",\"/reply\":\"s2:ok\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "check");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s7:mongodb\",\"/step\":\"s5:check\",\"/reply\":\"s4:done\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "ping");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s7:mongodb\",\"/step\":\"s5:check\",\"/reply\":\"s4:more\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "finish");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s7:mongodb\",\"/step\":\"s6:finish\",\"/reply\":\"s2:ok\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "ping");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s7:mongodb\",\"/step\":\"s4:ping\",\"/reply\":\"s2:ok\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "done");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s7:mongodb\",\"/step\":\"s4:list\",\"/reply\":\"s2:ok\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "done");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:redis\",\"/step\":\"s6:select\",\"/reply\":\"s1:+\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "ping");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:redis\",\"/step\":\"s4:ping\",\"/reply\":\"s1:+\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "done");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:kafka\",\"/step\":\"s8:versions\",\"/reply\":\"s2:ok\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "topics");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:kafka\",\"/step\":\"s6:topics\",\"/reply\":\"s2:ok\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "done");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:kafka\",\"/step\":\"s5:plain\",\"/reply\":\"s1:0\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "done");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:kafka\",\"/step\":\"s5:first\",\"/reply\":\"s1:0\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "answer");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:kafka\",\"/step\":\"s6:answer\",\"/reply\":\"s1:0\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "check");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:kafka\",\"/step\":\"s5:check\",\"/reply\":\"s4:done\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "done");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:rabbitmq\",\"/step\":\"s5:start\",\"/reply\":\"s0:\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "hello");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:rabbitmq\",\"/step\":\"s5:hello\",\"/reply\":\"s5:10 10\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "sign in");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:rabbitmq\",\"/step\":\"s7:sign in\",\"/reply\":\"s5:10 30\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "open");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:rabbitmq\",\"/step\":\"s4:open\",\"/reply\":\"s5:10 41\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "close");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:rabbitmq\",\"/step\":\"s5:close\",\"/reply\":\"s5:10 51\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "done");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s9:memcached\",\"/step\":\"s5:plain\",\"/reply\":\"s5:129 0\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "done");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s9:memcached\",\"/step\":\"s3:set\",\"/reply\":\"s6:STORED\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "version");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s9:memcached\",\"/step\":\"s7:version\",\"/reply\":\"s7:VERSION\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "done");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s5:start\",\"/reply\":\"s0:\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "hello");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s5:start\",\"/reply\":\"s0:\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"t\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "encrypt");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s7:encrypt\",\"/reply\":\"s1:N\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"t\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "refused unencrypted");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s7:encrypt\",\"/reply\":\"s1:S\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"t\",\"/early\":\"t\",\"/way\":\"s0:\"}") === "");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s6:answer\",\"/reply\":\"s7:E 28P01\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "refused 28P01");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s5:hello\",\"/reply\":\"s2:E \",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "refused ");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s7:session\",\"/reply\":\"s1:S\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "more");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s5:query\",\"/reply\":\"s1:D\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "more");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s5:first\",\"/reply\":\"s3:R 0\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s6:answer\",\"/reply\":\"s3:R 0\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s5:hello\",\"/reply\":\"s1:Z\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s5:hello\",\"/reply\":\"s3:R 7\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s5:check\",\"/reply\":\"s3:R 3\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:mysql\",\"/step\":\"s5:start\",\"/reply\":\"s6:unable\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "sign in");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:mysql\",\"/step\":\"s5:start\",\"/reply\":\"s4:able\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"t\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "encrypt");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:mysql\",\"/step\":\"s5:start\",\"/reply\":\"s6:unable\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"t\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "refused unencrypted");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:mysql\",\"/step\":\"s5:start\",\"/reply\":\"s4:able\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"t\",\"/early\":\"t\",\"/way\":\"s0:\"}") === "");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:mysql\",\"/step\":\"s7:sign in\",\"/reply\":\"s8:255 1045\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "refused 1045");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:mysql\",\"/step\":\"s5:start\",\"/reply\":\"s8:255 1130\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"t\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "refused 1130");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:mysql\",\"/step\":\"s7:sign in\",\"/reply\":\"s3:1 9\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "refused sign_in");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:mysql\",\"/step\":\"s8:password\",\"/reply\":\"s3:1 4\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "refused sign_in");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:mysql\",\"/step\":\"s4:ping\",\"/reply\":\"s1:1\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s7:mongodb\",\"/step\":\"s5:start\",\"/reply\":\"s0:\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "hello");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s7:mongodb\",\"/step\":\"s5:hello\",\"/reply\":\"s2:ok\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "sign in");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s7:mongodb\",\"/step\":\"s5:hello\",\"/reply\":\"s2:ok\",\"/login\":\"f\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "list");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s7:mongodb\",\"/step\":\"s6:answer\",\"/reply\":\"s5:no 18\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "refused 18");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s7:mongodb\",\"/step\":\"s4:ping\",\"/reply\":\"s4:done\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:redis\",\"/step\":\"s5:start\",\"/reply\":\"s0:\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "auth");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:redis\",\"/step\":\"s5:start\",\"/reply\":\"s0:\",\"/login\":\"f\",\"/named\":\"t\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "select");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:redis\",\"/step\":\"s5:start\",\"/reply\":\"s0:\",\"/login\":\"f\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "ping");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:redis\",\"/step\":\"s4:auth\",\"/reply\":\"s1:+\",\"/login\":\"t\",\"/named\":\"t\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "select");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:redis\",\"/step\":\"s4:auth\",\"/reply\":\"s1:+\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "ping");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:redis\",\"/step\":\"s4:auth\",\"/reply\":\"s18:-WRONGPASS invalid\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "refused WRONGPASS invalid");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:redis\",\"/step\":\"s4:ping\",\"/reply\":\"s2::1\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:redis\",\"/step\":\"s4:auth\",\"/reply\":\"s2:$5\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:kafka\",\"/step\":\"s5:start\",\"/reply\":\"s0:\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "handshake");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:kafka\",\"/step\":\"s5:start\",\"/reply\":\"s0:\",\"/login\":\"f\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "versions");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:kafka\",\"/step\":\"s6:topics\",\"/reply\":\"s6:closed\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "refused key");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:kafka\",\"/step\":\"s9:handshake\",\"/reply\":\"s1:0\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s13:SCRAM-SHA-512\"}") === "first");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:kafka\",\"/step\":\"s9:handshake\",\"/reply\":\"s1:0\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s5:PLAIN\"}") === "plain");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:kafka\",\"/step\":\"s9:handshake\",\"/reply\":\"s2:33\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s13:SCRAM-SHA-512\"}") === "sign in");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:kafka\",\"/step\":\"s6:answer\",\"/reply\":\"s2:58\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "refused 58");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:kafka\",\"/step\":\"s5:plain\",\"/reply\":\"s2:58\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "refused 58");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s5:kafka\",\"/step\":\"s8:versions\",\"/reply\":\"s1:1\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:rabbitmq\",\"/step\":\"s4:open\",\"/reply\":\"s1:8\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "more");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:rabbitmq\",\"/step\":\"s7:sign in\",\"/reply\":\"s9:10 50 403\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "refused 403");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:rabbitmq\",\"/step\":\"s5:hello\",\"/reply\":\"s5:10 30\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:rabbitmq\",\"/step\":\"s7:sign in\",\"/reply\":\"s5:10 41\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:rabbitmq\",\"/step\":\"s5:close\",\"/reply\":\"s5:20 51\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s9:memcached\",\"/step\":\"s5:start\",\"/reply\":\"s0:\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "sign in");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s9:memcached\",\"/step\":\"s5:start\",\"/reply\":\"s0:\",\"/login\":\"f\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "version");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s9:memcached\",\"/step\":\"s5:plain\",\"/reply\":\"s6:129 32\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "refused 32");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s9:memcached\",\"/step\":\"s5:plain\",\"/reply\":\"s5:128 0\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s9:memcached\",\"/step\":\"s3:set\",\"/reply\":\"s12:CLIENT_ERROR\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "refused key");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s9:memcached\",\"/step\":\"s7:version\",\"/reply\":\"s5:ERROR\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "refused key");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s0:\",\"/step\":\"s5:start\",\"/reply\":\"s0:\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "");
+test(databaseStep("{\"\":\"o8\",\"/provider\":\"s8:postgres\",\"/step\":\"s5:dance\",\"/reply\":\"s3:R 0\",\"/login\":\"t\",\"/named\":\"f\",\"/encrypt\":\"f\",\"/early\":\"f\",\"/way\":\"s0:\"}") === "");
+test(databaseOutcome("postgres 28P01") === "hub_database_key");
+test(databaseOutcome("postgres 28000") === "hub_database_key");
+test(databaseOutcome("mysql 1045") === "hub_database_key");
+test(databaseOutcome("mysql 1698") === "hub_database_key");
+test(databaseOutcome("mongodb 13") === "hub_database_key");
+test(databaseOutcome("mongodb 18") === "hub_database_key");
+test(databaseOutcome("mongodb 8000") === "hub_database_key");
+test(databaseOutcome("redis WRONGPASS invalid username-password") === "hub_database_key");
+test(databaseOutcome("redis NOAUTH Authentication required.") === "hub_database_key");
+test(databaseOutcome("redis ERR invalid password") === "hub_database_key");
+test(databaseOutcome("kafka 58") === "hub_database_key");
+test(databaseOutcome("kafka key") === "hub_database_key");
+test(databaseOutcome("rabbitmq 403") === "hub_database_key");
+test(databaseOutcome("memcached 8") === "hub_database_key");
+test(databaseOutcome("memcached 32") === "hub_database_key");
+test(databaseOutcome("postgres 3D000") === "hub_database_name");
+test(databaseOutcome("mysql 1049") === "hub_database_name");
+test(databaseOutcome("redis ERR DB index") === "hub_database_name");
+test(databaseOutcome("redis ERR invalid DB") === "hub_database_name");
+test(databaseOutcome("rabbitmq 530") === "hub_database_name");
+test(databaseOutcome("postgres 42501") === "hub_fail_permission");
+test(databaseOutcome("mysql 1044") === "hub_fail_permission");
+test(databaseOutcome("redis NOPERM this user") === "hub_fail_permission");
+test(databaseOutcome("postgres 53300") === "hub_fail_busy");
+test(databaseOutcome("mysql 1040") === "hub_fail_busy");
+test(databaseOutcome("postgres 57P03") === "hub_database_refused");
+test(databaseOutcome("mysql 1130") === "hub_database_refused");
+test(databaseOutcome("redis LOADING Redis is") === "hub_database_refused");
+test(databaseOutcome("mongodb ") === "hub_database_refused");
+test(databaseOutcome("rabbitmq 28P01") === "hub_database_refused");
+test(databaseOutcome("postgres unreachable") === "hub_database_unreachable");
+test(databaseOutcome("postgres sign_in") === "hub_database_sign_in");
+test(databaseOutcome("postgres certificate") === "hub_database_certificate");
+test(databaseOutcome("postgres encrypt") === "hub_database_encrypt");
+test(databaseOutcome("postgres unencrypted") === "hub_database_unencrypted");
+test(databaseOutcome("postgres private") === "hub_database_private");
+test(connectorPlan("{\"\":\"o6\",\"/provider\":\"s8:postgres\",\"/auth_mode\":\"s7:api_key\",\"/profile\":\"t\",\"/settings\":\"o0\",\"/token\":\"f\",\"/has\":\"o1\",\"/has/connection_url\":\"t\"}") === "{\"missing\":\"\",\"advice\":\"\",\"headers\":{},\"basic\":\"\",\"secret\":\"token\",\"strip\":\"\",\"profile\":\"\",\"query\":\"\",\"from\":\"\",\"to\":\"\",\"exchange\":\"database\",\"address\":\"\",\"scope\":\"\",\"region\":\"\"}");
+test(connectorPlan("{\"\":\"o7\",\"/provider\":\"s8:postgres\",\"/auth_mode\":\"s7:api_key\",\"/profile\":\"t\",\"/settings\":\"o0\",\"/token\":\"f\",\"/has\":\"o1\",\"/has/connection_url\":\"t\",\"/broken\":\"t\"}") === "{\"missing\":\"\",\"advice\":\"\",\"headers\":{},\"basic\":\"\",\"secret\":\"token\",\"strip\":\"\",\"profile\":\"\",\"query\":\"\",\"from\":\"\",\"to\":\"\",\"exchange\":\"database\",\"address\":\"\",\"scope\":\"\",\"region\":\"\"}");
+test(connectorPlan("{\"\":\"o6\",\"/provider\":\"s8:postgres\",\"/auth_mode\":\"s7:api_key\",\"/profile\":\"t\",\"/settings\":\"o0\",\"/token\":\"f\",\"/has\":\"o0\"}") === "{\"missing\":\"connection_url\",\"advice\":\"\"}");
+test(connectorPlan("{\"\":\"o6\",\"/provider\":\"s5:kafka\",\"/auth_mode\":\"s7:api_key\",\"/profile\":\"t\",\"/settings\":\"o1\",\"/settings/username\":\"s3:sam\",\"/token\":\"f\",\"/has\":\"o2\",\"/has/connection_url\":\"t\",\"/has/password\":\"t\"}") === "{\"missing\":\"\",\"advice\":\"\",\"headers\":{},\"basic\":\"\",\"secret\":\"token\",\"strip\":\"\",\"profile\":\"\",\"query\":\"\",\"from\":\"\",\"to\":\"\",\"exchange\":\"database\",\"address\":\"\",\"scope\":\"\",\"region\":\"\"}");
+test(connectorDetails("kafka") === "[\"username\"]");
+test(connectorDetails("postgres") === "[]");
 test(connectorGrant("{\"\":\"o2\",\"/status\":\"i200\",\"/token\":\"t\"}") === "{\"ok\":true,\"status\":200}");
 test(connectorGrant("{\"\":\"o2\",\"/status\":\"i201\",\"/token\":\"t\"}") === "{\"ok\":true,\"status\":201}");
 test(connectorGrant("{\"\":\"o2\",\"/status\":\"i200\",\"/token\":\"f\"}") === "{\"ok\":false,\"status\":400}");
@@ -2558,6 +2802,8 @@ function main(op: string, value: string): void {
     if (op === "storageConfig") { console.log(storageConfig(value)); }
     if (op === "objectKey") { console.log(objectKey(value)); }
     if (op === "plainScope") { console.log(plainScope(value)); }
+    if (op === "checkpointLookup") { console.log(checkpointLookup(value)); }
+    if (op === "checkpointEligible") { console.log(checkpointEligible(value)); }
     if (op === "replicaCount") { console.log(replicaCount(value)); }
     if (op === "storeBackend") { console.log(storeBackend(value)); }
     if (op === "storeFault") { console.log(storeFault(value)); }
@@ -2717,6 +2963,7 @@ function main(op: string, value: string): void {
     if (op === "mailHost") { console.log(mailHost(value)); }
     if (op === "mailPort") { console.log(mailPort(value)); }
     if (op === "mailProvider") { console.log(mailProvider(value)); }
+    if (op === "mailStep") { console.log(mailStep(value)); }
     if (op === "mailRoute") { console.log(mailRoute(value)); }
     if (op === "publicUrl") { console.log(publicUrl(value)); }
     if (op === "connectorHeaders") { console.log(connectorHeaders(value)); }
@@ -2744,6 +2991,10 @@ function main(op: string, value: string): void {
     if (op === "connectorStream") { console.log(connectorStream(value)); }
     if (op === "connectorGrant") { console.log(connectorGrant(value)); }
     if (op === "clientField") { console.log(clientField(value)); }
+    if (op === "databasePlan") { console.log(databasePlan(value)); }
+    if (op === "databaseSignIn") { console.log(databaseSignIn(value)); }
+    if (op === "databaseStep") { console.log(databaseStep(value)); }
+    if (op === "databaseOutcome") { console.log(databaseOutcome(value)); }
     if (op === "connectorToolsReply") { console.log(connectorToolsReply(value)); }
     if (op === "connectorSecret") { console.log(connectorSecret(value)); }
     if (op === "connectorCredentials") { console.log(connectorCredentials(value)); }

@@ -84,7 +84,7 @@
       "module": "cloudflare/blasto/storage.blasto",
       "operations": ["storeBackend", "storeFault", "storeRetry", "storeAdmit",
         "storeParts",
-        "storeHome", "storeUpsert", "storeFits", "storeNames", "storeSound", "cutoverGate", "storeKept", "storeOnce", "storeBatch", "storeValues", "cutoverFrom", "storeWiden", "storeOutside", "storeServes", "storeRoute", "cutoverMark", "outboxTake", "outboxAgain", "outboxWait", "outboxLease"
+        "storeHome", "storeUpsert", "storeFits", "storeNames", "storeSound", "cutoverGate", "storeKept", "storeOnce", "storeBatch", "storeValues", "cutoverFrom", "storeWiden", "storeOutside", "checkpointLookup", "checkpointEligible", "storeServes", "storeRoute", "cutoverMark", "outboxTake", "outboxAgain", "outboxWait", "outboxLease"
       ]
     },
     "tests": ["cloudflare/test/direct_store.test.mjs", "cloudflare/test/direct_concurrency.test.mjs",
@@ -92,12 +92,12 @@
     ],
     "telemetry": {
       "module": "cloudflare/src/db/telemetry.ts",
-      "rule": "telemetryDatabaseWindow in cloudflare/blasto/intake.blasto defines the per-user upload limit and Retry-After. The counter is keyed by the user digest and the ten-second window. A guarded increment and the redacted batch in core_telemetry commit with the intake changes. A race for the final slot is retried and reads the saturated counter. Large batch payloads are split in core_object_chunks.",
+      "rule": "telemetryDatabaseWindow in cloudflare/blasto/intake.blasto defines the per-user upload limit and Retry-After. The counter is keyed by the user digest and the ten-second window. Core checks the counter before consuming the request body, including the first request to a new isolate. A guarded increment and the redacted batch in core_telemetry commit with the intake changes. A race for the final slot is retried and reads the saturated counter. Large batch payloads are split in core_object_chunks.",
       "tests": ["cloudflare/test/telemetry_direct.test.mjs"]
     },
     "intake_attachments": {
       "module": "cloudflare/src/db/intake_uploads.ts",
-      "rule": "A binary upload and its outbox row commit with the authenticated intake record. After commit the outbox checks the saved bytes, writes the same private object key on every retry and removes its staged database parts only after the object store acknowledges the write. The outbox payload holds attachment metadata and the object key.",
+      "rule": "A binary upload and its outbox row commit with the authenticated intake record. Each chunk insert groups rows within the selected database's parameter limit. After commit the outbox checks the saved bytes, writes the same private object key on every retry and removes its staged database parts only after the object store acknowledges the write. The outbox payload holds attachment metadata and the object key.",
       "tests": ["cloudflare/test/direct_service.test.mjs"]
     },
     "unit": {

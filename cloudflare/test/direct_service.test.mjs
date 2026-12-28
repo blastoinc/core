@@ -3,6 +3,7 @@
 // store, as two deployments of one Core would. On MySQL this file writes rows with fixed keys, so
 // it runs on its own, not beside the other database tests.
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import test from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { Miniflare, Response } from "miniflare"
@@ -26,14 +27,26 @@ const renamed = `
   }
   export class ForemanState extends Base { constructor(ctx, env) { super(ctx, named(env)) } }
   export default {
-    fetch: (request, env, ctx) => worker.fetch(request, named(env), ctx),
+    async fetch(request, env, ctx) {
+      if (!request.headers.has("X-Fixture-Telemetry-Stream")) return worker.fetch(request, named(env), ctx)
+      let read = false
+      const body = new ReadableStream({ pull(controller) {
+        read = true
+        controller.enqueue(new TextEncoder().encode("{}"))
+        controller.close()
+      } }, { highWaterMark: 0 })
+      const response = await worker.fetch(new Request(request.url, { method: request.method, headers: request.headers, body }), named(env), ctx)
+      const headers = new Headers(response.headers)
+      headers.set("X-Fixture-Body-Read", String(read))
+      return new Response(response.body, { status: response.status, headers })
+    },
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
+async function pair(t, backend, { ttl = "1", admin, mail, telemetryStream = false } = {}) {
   const mysql = backend === "mysql"
   const shared = name => ({
-    name, modules: [...(mysql ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
+    name, modules: [...(mysql || telemetryStream ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
     compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
     d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
     outboundService: async request => {
@@ -97,7 +110,7 @@ async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
 }
 
 for (const [backend, skip] of backends) test("files and telemetry remain private after moving to " + backend, { skip }, async t => {
-  const { raw, sql, run, object, database, late, getObject } = await pair(t, backend, { ttl: "120" })
+  const { raw, sql, run, object, database, late, getObject } = await pair(t, backend, { ttl: "120", telemetryStream: true })
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
   const telemetryOwners = ["file-peer", "owner"]
   await sql("DELETE FROM core_telemetry WHERE owner_user_id IN (?,?)", telemetryOwners)
@@ -118,18 +131,22 @@ for (const [backend, skip] of backends) test("files and telemetry remain private
   assert.equal((await database("/api/storage/config", { method: "PUT", body: { ...config, prefix: "fixture" } })).status, 200)
   assert.equal((await database("/api/storage/config", { method: "PUT", body: { ...config, database: "durable_object" } })).status, 409)
   assert.equal((await database("/api/storage/config", { method: "PUT", body: config })).status, 200)
+  const fixtureImage = Buffer.alloc(5 * 1024 * 1024, 241)
+  Buffer.from("89504e470d0a1a0a", "hex").copy(fixtureImage)
   const feature = await database("/v1/intake/features", { method: "POST", body: { description: "Preserve a fixture attachment",
-    attachments: [{ name: "screen.png", content_type: "image/png", base64: "iVBORw0KGgo=" }] } })
+    attachments: [{ name: "screen.png", content_type: "image/png", base64: fixtureImage.toString("base64") }] } })
   assert.equal(feature.status, 200, JSON.stringify(feature.body))
   const attachment = feature.body.item.attachments[0]
   assert.match(attachment.key, /^intake\//)
   let image
-  for (let attempt = 0; !image && attempt < 40; attempt++) {
+  for (let attempt = 0; !image && attempt < 200; attempt++) {
     image = await getObject(attachment.key)
     if (!image) await sleep(50)
   }
   assert.equal(image?.httpMetadata.contentType, "image/png")
-  assert.deepEqual(new Uint8Array(await image.arrayBuffer()), Uint8Array.from(Buffer.from("iVBORw0KGgo=", "base64")))
+  assert.equal(image.size, fixtureImage.length)
+  assert.equal(createHash("sha256").update(new Uint8Array(await image.arrayBuffer())).digest("hex"),
+    createHash("sha256").update(fixtureImage).digest("hex"))
   assert.equal((await late("/api/intake/feature-requests")).body.items[0].id, feature.body.item.id)
   assert.deepEqual(await (await send("/api/files")).json(), { keys: ["folder/example.bin"] })
   assert.deepEqual(new Uint8Array(await (await send(path)).arrayBuffer()), bytes)
@@ -159,6 +176,15 @@ for (const [backend, skip] of backends) test("files and telemetry remain private
   const batches = await sql("SELECT owner_user_id,payload FROM core_telemetry WHERE owner_user_id IN (?,?) ORDER BY owner_user_id,id", telemetryOwners)
   assert.deepEqual(batches.map(row => row.owner_user_id), [...telemetryOwners, "owner"])
   assert.ok(batches.every(row => !row.payload.includes("private@example.test")))
+
+  const fullUser = "telemetry-fixture-" + crypto.randomUUID()
+  const bucket = "telemetry:" + createHash("sha256").update(fullUser).digest("hex")
+  const start = Math.floor(Date.now() / 10_000) * 10_000
+  await sql("INSERT INTO core_rate_limits (bucket,window_start,count) VALUES (?,?,20),(?,?,20)", [bucket, start, bucket, start + 10_000])
+  const denied = await raw("stale", telemetry, { method: "POST", body: "{}", headers: { ...headers,
+    "Content-Type": "application/json", "X-Blasto-User-Id": fullUser, "X-Fixture-Telemetry-Stream": "1" } })
+  assert.equal(denied.status, 429)
+  assert.equal(denied.headers.get("X-Fixture-Body-Read"), "false")
 })
 
 for (const [backend, skip] of backends) test("the Worker answers from the database once the move is checked, on " + backend, { skip }, async t => {

@@ -2,6 +2,7 @@
 // one store per request and closes it afterwards, the way the service does. Nothing imports it, so it
 // is never part of a deployed bundle.
 import { drain, queued, renewFirst } from "./outbox"
+import { authorizeCheckpoint } from "./checkpoints"
 import { ask, decide } from "../blasto-policy"
 import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown } from "./legacy"
 import {
@@ -65,6 +66,18 @@ async function called(fleet: any, calls: [string, ...unknown[]][], swallow = fal
 }
 
 const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => Promise<unknown>> = {
+  async checkpointAccess(store, { token, digest, scope, lease, commit, race }) {
+    const access = await authorizeCheckpoint(store, token, digest, scope, lease)
+    if (commit && access?.guard) {
+      if (race === "role") await store.run("UPDATE core_node_tokens SET data=?,revision=revision+1 WHERE id=?",
+        [JSON.stringify({ role: "file_server" }), token])
+      if (race === "revoked") await store.run("UPDATE core_nodes SET revoked=1,revision=revision+1 " +
+        "WHERE id=(SELECT node_id FROM core_node_tokens WHERE id=?)", [token])
+      await store.atomic([access.guard])
+    }
+    return access?.owner ?? null
+  },
+
   async localObject(store, { method, key, text }) {
     const objects = localObjects(store)
     if (method === "LIST") return objects.list(key)
