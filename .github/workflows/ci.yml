@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        plan: [separate-plan, unbatched]
+        scenario: [catalog, credentials, device-bridge, vcs-and-ai]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -21,10 +21,10 @@ jobs:
           node-version: 22
       - run: npm ci --ignore-scripts
         working-directory: cloudflare
-      - name: Trace the D1 connector deletion
+      - name: Run one D1 settings scenario in a fresh Worker
         env:
           CI: 'true'
-          PROBE_MODE: ${{ matrix.plan }}
+          SCENARIO: ${{ matrix.scenario }}
           WRANGLER_SEND_METRICS: 'false'
-        run: timeout --kill-after=5s 65s node --test --test-force-exit --test-name-pattern ' on d1$' test/connector_settings_direct.test.mjs
+        run: timeout --kill-after=5s 65s node --test --test-force-exit --test-name-pattern "^connector settings use the selected database for ${SCENARIO} on d1$" test/connector_settings_direct.test.mjs
         working-directory: cloudflare

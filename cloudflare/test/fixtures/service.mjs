@@ -59,17 +59,12 @@ const workerEntry = (mysql, host) => `
   export default {
     async fetch(request, env, ctx) {
       const trace = request.headers.get("X-Core-Fixture-Trace")
-      const probePath = new URL(request.url).pathname
-      const deleteProbe = (request.method === "DELETE" && probePath.startsWith("/api/connectors/custom/")) ||
-        probePath === "/api/connectors/apple/device-bridge"
-      if (deleteProbe) console.log("DELETE_PROBE Worker entry", request.method, request.body !== null)
       if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " worker")
       ${host ? `
       const url = new URL(request.url)
       if (url.hostname === ${JSON.stringify(host)}) request = new Request(${JSON.stringify(origin)} + url.pathname + url.search, request)
       ` : ""}
       const response = await worker.fetch(request, named(env), ctx)
-      if (deleteProbe) console.log("DELETE_PROBE Worker reply", response.status)
       if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " worker-" + response.status)
       return response
     },

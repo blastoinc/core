@@ -75,7 +75,6 @@ export async function withFleet<T>(env: Env, sections: string[], work: (fleet: F
 export async function workOn<T>(store: Store, env: Env, kind: string, work: (fleet: Fleet, unit: Unit) => T | Promise<T>,
     locks: string[] = [], loadConnections = true, sections: string[] = []): Promise<T> {
   const names = new Set([...sections, ...(loadConnections ? ACCOUNTS : []), ...seen.get(kind) ?? []])
-  if (kind === "probe:connector-local-delete") for (const name of seen.get("route:connector-local") ?? []) names.add(name)
   const tools = serviceTools(env, store)
   if (locks.length) {
     tools.locks = [...new Set(locks)].sort()

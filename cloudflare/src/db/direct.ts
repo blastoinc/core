@@ -128,49 +128,9 @@ async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
  */
 async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string,
     reader = { user: "" }, deferred?: DeferredRequest): Promise<Response> {
-  const probePath = new URL(request.url).pathname
-  const customDelete = request.method === "DELETE" && probePath.startsWith("/api/connectors/custom/")
-  const deleteProbe = customDelete || probePath === "/api/connectors/apple/device-bridge"
-  const plan = (env as Env & { CONNECTOR_DELETE_PROBE?: string }).CONNECTOR_DELETE_PROBE
-  if (deleteProbe) console.log("DELETE_PROBE direct body start", request.body !== null)
   const body = request.body ? await request.arrayBuffer() : undefined
-  if (deleteProbe) console.log("DELETE_PROBE direct body end", body?.byteLength)
   if (kind === "secrets") await renewSecrets(request, env, body)
-  const opened = await openStore(env)
-  if (deleteProbe) console.log("DELETE_PROBE store opened")
-  const trace = async <T>(work: () => Promise<T>, label: string) => {
-    console.log("DELETE_PROBE SQL start", label)
-    const value = await work()
-    console.log("DELETE_PROBE SQL end", label)
-    return value
-  }
-  const sqlLabel = (sql: string) => sql.split(" ", 1)[0] + " " + (/ (?:FROM|INTO|UPDATE) ([a-z_]+)/.exec(sql)?.[1] ?? "")
-  const store: Store = !deleteProbe && !(plan === "unbatched" && kind === "connector-local") ? opened : {
-    ...opened, query: (sql, params) => trace(() => opened.query(sql, params), sqlLabel(sql)),
-    run: (sql, params) => trace(() => opened.run(sql, params), sqlLabel(sql)),
-    async atomic(statements) {
-      const labels = statements.map(({ sql }) => sqlLabel(sql))
-      if (plan === "unbatched" && labels.every(label => label.startsWith("SELECT "))) {
-        const replies = []
-        for (const { sql, params } of statements)
-          replies.push({ rows: await trace(() => opened.query(sql, params), sqlLabel(sql)), changes: 0 })
-        return replies
-      }
-      const start = labels.indexOf("SELECT core_trust")
-      if ((plan === "separate" || plan === "serial") && start >= 0 && labels[start + 2] === "SELECT core_audit"
-          && labels.every(label => label.startsWith("SELECT "))) {
-        const found = await trace(() => opened.atomic(statements.slice(0, start)), labels.slice(0, start).join(","))
-        const group = statements.slice(start, start + 3)
-        if (plan === "separate") found.push(...await trace(() => opened.atomic(group), labels.slice(start, start + 3).join(",")))
-        else for (const { sql, params } of group)
-          found.push({ rows: await trace(() => opened.query(sql, params), sqlLabel(sql)), changes: 0 })
-        if (labels.length > start + 3)
-          found.push(...await trace(() => opened.atomic(statements.slice(start + 3)), labels.slice(start + 3).join(",")))
-        return found
-      }
-      return trace(() => opened.atomic(statements), labels.join(","))
-    },
-  }
+  const store = await openStore(env)
   const auth = authEffects(store)
   const broker = kind === "sso" || kind === "github-browser" ? databaseSso(store) : undefined
   const githubBrowser = kind === "github-browser" && broker ? databaseGithubBrowser(store, broker.effects) : undefined
@@ -202,8 +162,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     const connectorSettings = kind === "connector-local"
     // The list reads the same caller and GitHub settings on a cold Worker. Load them in one pass.
     const connectionList = connectorSettings && request.method === "GET" && path === "/api/connections"
-    const stateKind = connectionList ? "route:connections-list" :
-      customDelete && plan === "separate-plan" ? "probe:connector-local-delete" : "route:" + kind
+    const stateKind = connectionList ? "route:connections-list" : "route:" + kind
     const modelCalls = kind === "ai-app" || kind === "ai-worker" ? databaseModelCalls(store, env, request.signal) : undefined
     const run = () => workOn(store, env, stateKind, async (fleet, unit) => {
       refusal.error = undefined
@@ -373,9 +332,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       }, later, "host")
       let answer: Response
       try {
-        if (deleteProbe) console.log("DELETE_PROBE CoreService start")
         answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }), reader)
-        if (deleteProbe) console.log("DELETE_PROBE CoreService end", answer.status, unit.missing.map(name => name.split(":").slice(0, 2).join(":")).join(","))
       } catch (error) {
         // A provider admission commits before dispatch. Earlier pauses, such as OAuth renewal, discard the attempt.
         const admitted = admission && providerPause === error
@@ -399,8 +356,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       subscription = subscribed
       last = fleet
       return answer
-    }, signIn ? ["sso"] : [], !signIn, connectionList ? CONNECTION_LIST_SECTIONS :
-      customDelete && (plan === "preload" || plan === "separate-plan") ? ["doc:trust", "doc:trust_global", "doc:trust_stopped_at"] : [])
+    }, signIn ? ["sso"] : [], !signIn, connectionList ? CONNECTION_LIST_SECTIONS : [])
     const attempt = async () => {
       const answer = await run()
       if (!(answer instanceof Response)) {
