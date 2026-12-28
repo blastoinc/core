@@ -155,7 +155,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
     telemetry = intake.TelemetryWindow()
     license_request = license_routes(runner.state.root, runner.license)
     fleet = Fleet(runner.state.root, lease_ttl)
-    waits = JobWaits(runner.state)
+    waits = JobWaits(runner.state, fleet.partial)
     sessions = BrowserSessions(runner.state.root, browser_driver)
     workspaces = WorkspaceManager(runner.state.root / "workspaces", workspace_dispatch)
 

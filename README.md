@@ -741,6 +741,11 @@ top-level fields and include `ok: true`. Check HTTP status and `error` on failur
   Core answers at once when the job already changed or is finished, or when a
   person already has 20 such requests open. A deployment whose answers have no
   `revision` never waits.
+* While a job runs, its single-job answer can have `partial`: the end of the
+  message the agent is writing now, up to 20,000 characters. It disappears when
+  the message arrives in `events`. Core never saves it. Only Claude Code with
+  `stream_json` reports it, from a version whose `claude --help` lists
+  `--include-partial-messages`.
 * `POST /api/jobs/:id/delete` also cancels a running job. For ten minutes
   `GET /api/jobs/:id` returns `status: "deleted"`, `deleted: true`, `cancelled`
   and `expires_at`, so clients that poll it can stop cleanly.

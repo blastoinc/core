@@ -42,8 +42,9 @@ class JobWaits:
     That takes no lock, and the state is read once per change for all readers together.
     """
 
-    def __init__(self, store):
+    def __init__(self, store, partial):
         self.store = store
+        self.partial = partial  # Fleet.partial, which only changes together with the state file
         self.held = Counter()
         self._lock = threading.Lock()
         self._read = None, {}
@@ -64,9 +65,9 @@ class JobWaits:
                 except FileNotFoundError:
                     self._read = version, {}
             state = self._read[1]
-        jobs = state.get("queues", {"default": state.get("jobs", {})}).get(project, {})
+        job = state.get("queues", {"default": state.get("jobs", {})}).get(project, {}).get(task_id, {})
         review = state.get("reviews", {}).get(project, {}).get(task_id)
-        return json.dumps([state.get("config_version"), dict(jobs.get(task_id, {}), lease_expires_at=None), review])
+        return json.dumps([state.get("config_version"), dict(job, **self.partial(job), lease_expires_at=None), review])
 
     def answer(self, params, task_id, person, read):
         """`read` checks access and answers. It runs before the wait and again for every later answer."""
