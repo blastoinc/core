@@ -1,4 +1,4 @@
-import { decide, holds } from "../blasto-policy"
+import { ask, decide, holds } from "../blasto-policy"
 import type { Env } from "../index"
 import { drain, dueOutbox } from "./outbox"
 import { serves } from "./serve"
@@ -10,7 +10,7 @@ async function readOutbox(env: Env, ids: string[], lane: string) {
   const store = await openStore(env)
   try {
     const rows = await store.query("SELECT id,topic,status,due_at,lease_until FROM core_outbox WHERE id IN (" + marks(ids.length) + ")", ids)
-    return new Map(rows.filter(row => decide("outboxQueueLane", String(row.topic)) === lane).map(row => [String(row.id), row]))
+    return new Map(rows.filter(row => ask("outboxQueueLane", String(row.topic)) === lane).map(row => [String(row.id), row]))
   } finally {
     await store.close()
   }
@@ -35,14 +35,14 @@ export async function publishOutbox(env: Env, ids: string[], topic: "jobs" | "te
 export async function publishDueOutbox(env: Env) {
   const rows = await dueOutbox(env), jobs: string[] = [], telemetry: string[] = []
   for (const row of rows) {
-    const ids = decide("outboxQueueLane", String(row.topic)) === "telemetry" ? telemetry : jobs
+    const ids = ask("outboxQueueLane", String(row.topic)) === "telemetry" ? telemetry : jobs
     ids.push(String(row.id))
   }
   await Promise.all([publishOutbox(env, jobs), publishOutbox(env, telemetry, "telemetry")])
 }
 
 export async function consumeOutbox(batch: MessageBatch<unknown>, env: Env) {
-  const topic = decide("outboxQueue", batch.queue)
+  const topic = ask("outboxQueue", batch.queue)
   if (!topic) return batch.ackAll()
   if (await serves(env) !== "database") return batch.retryAll({ delaySeconds: 60 })
   const entries = batch.messages.flatMap(message => {
