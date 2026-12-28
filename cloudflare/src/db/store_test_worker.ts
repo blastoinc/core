@@ -2,7 +2,7 @@
 // one store per request and closes it afterwards, the way the service does. Nothing imports it, so it
 // is never part of a deployed bundle.
 import {
-  insertIfAbsent, lockGuard, openStore, retrying, revise, storageFailure, upsert,
+  insertIfAbsent, lockGuard, openStore, retrying, revise, storageFailure, upsert, TWO_UNIQUE_KEYS,
   Conflict, StorageUnavailable, type SqlValue, type Statement, type Store, type StoreEnv,
 } from "./store"
 
@@ -24,6 +24,7 @@ const revision = async (store: Store, name: string) =>
 
 const operations: Record<string, (store: Store, input: any) => Promise<unknown>> = {
   dialect: async store => store.dialect,
+  twoUniqueKeys: async () => TWO_UNIQUE_KEYS,
   query: (store, [sql, params]) => store.query(sql, params),
   run: (store, [sql, params]) => store.run(sql, params),
   atomic: (store, specs: Spec[]) => store.atomic(specs.map(spec => statement(store, spec))),

@@ -1,9 +1,20 @@
+import { decide } from "../blasto-policy"
 import { classify, Conflict, type Result, type SqlValue, type Statement, type Store } from "./store"
 
-// D1 allows 100 bound parameters per statement: https://developers.cloudflare.com/d1/platform/limits/
-const MAX_PARAMS = 100
-// Core's own cap. It keeps an atomic write small enough to finish well inside one request.
-const MAX_BATCH = 100
+// blasto/storage.blasto holds the limits: D1's 100 bound parameters per statement
+// (https://developers.cloudflare.com/d1/platform/limits/) and Core's own cap on one batch.
+// The answer depends only on the two counts, so each pair is asked once per isolate.
+const admitted = new Map<string, string>()
+function admit(statements: number, params: number) {
+  const key = statements + ":" + params
+  let broken = admitted.get(key)
+  if (broken === undefined) {
+    broken = decide("storeAdmit", { dialect: "d1", statements, params })
+    if (admitted.size < 1024) admitted.set(key, broken)
+  }
+  // A batch cannot be split without losing atomicity, so a write that does not fit is refused whole.
+  if (broken) throw new RangeError("this write breaks the D1 limit on " + broken)
+}
 
 // A conditional write that changes no rows does not abort a D1 batch. This insert follows every
 // required statement. When the count is wrong it adds a row that breaks the CHECK on
@@ -19,10 +30,7 @@ function fault(error: unknown) {
   })
 }
 
-function bind(db: D1Database | D1DatabaseSession, sql: string, params: SqlValue[] = []) {
-  if (params.length > MAX_PARAMS) throw new RangeError("a D1 statement takes at most " + MAX_PARAMS + " parameters")
-  return db.prepare(sql).bind(...params)
-}
+const bind = (db: D1Database | D1DatabaseSession, sql: string, params: SqlValue[] = []) => db.prepare(sql).bind(...params)
 
 const result = (answer: D1Result<Record<string, any>>): Result =>
   ({ rows: answer.results ?? [], changes: answer.meta?.changes ?? 0 })
@@ -33,6 +41,7 @@ export function d1Store(binding: D1Database): Store {
   return {
     dialect: "d1",
     async query(sql, params) {
+      admit(1, params?.length ?? 0)
       try {
         return (await bind(db, sql, params).all<Record<string, any>>()).results ?? []
       } catch (error) {
@@ -40,6 +49,7 @@ export function d1Store(binding: D1Database): Store {
       }
     },
     async run(sql, params) {
+      admit(1, params?.length ?? 0)
       try {
         return result(await bind(db, sql, params).run<Record<string, any>>())
       } catch (error) {
@@ -48,14 +58,14 @@ export function d1Store(binding: D1Database): Store {
     },
     async atomic(statements: Statement[]) {
       if (!statements.length) return []
+      admit(statements.length + statements.filter(statement => statement.requireChanges !== undefined).length,
+        Math.max(...statements.map(statement => statement.params?.length ?? 0)))
       const batch: D1PreparedStatement[] = [], own: number[] = []
       for (const { sql, params, requireChanges } of statements) {
         own.push(batch.length)
         batch.push(bind(db, sql, params))
         if (requireChanges !== undefined) batch.push(bind(db, GUARD, [requireChanges]))
       }
-      // A batch cannot be split without losing atomicity.
-      if (batch.length > MAX_BATCH) throw new RangeError("a D1 batch takes at most " + MAX_BATCH + " statements, guards included")
       try {
         const answers = await db.batch<Record<string, any>>(batch)
         return own.map(index => result(answers[index]))

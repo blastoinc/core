@@ -110,11 +110,23 @@ export async function openStore(env: StoreEnv): Promise<Store> {
 /** Portable `?` placeholders for a list of values. */
 export const marks = (count: number) => Array(count).fill("?").join(",")
 
+// These tables have a second unique key beside their primary key. MySQL's ON DUPLICATE KEY UPDATE
+// answers a clash on either key, while D1's ON CONFLICT names one, so the two statements below
+// would behave differently there. Write these tables with a plain INSERT and UPDATE instead.
+// test/direct_store.test.mjs derives this list from the schema.
+export const TWO_UNIQUE_KEYS: readonly string[] = ["core_trust_leases", "core_outbox"]
+
+function oneKey(table: string) {
+  if (TWO_UNIQUE_KEYS.includes(table)) throw new RangeError(table + " has two unique keys: use INSERT and UPDATE")
+}
+
 /**
- * Insert a row or replace its other columns. `keys` are the primary key columns. Do not combine
- * with `requireChanges`: MySQL counts an insert as 1 row and a replacement as 2.
+ * Insert a row or replace its other columns. `keys` are the columns of the table's one unique key
+ * that a row can clash on: the primary key, or the unique key of a table whose primary key is a
+ * counter. Do not combine with `requireChanges`: MySQL counts an insert as 1 row and a replacement as 2.
  */
 export function upsert(dialect: Store["dialect"], table: string, keys: string[], row: Record<string, SqlValue>): Statement {
+  oneKey(table)
   const columns = Object.keys(row), rest = columns.filter(column => !keys.includes(column))
   const insert = "INSERT INTO " + table + " (" + columns.join(",") + ") VALUES (" + marks(columns.length) + ")"
   const sql = dialect === "mysql"
@@ -125,8 +137,9 @@ export function upsert(dialect: Store["dialect"], table: string, keys: string[],
   return { sql, params: Object.values(row) }
 }
 
-/** Insert a row unless its primary key exists. Use it to create guard rows before a transaction. */
+/** Insert a row unless its key exists. `keys` as for `upsert`. Use it to create guard rows before a transaction. */
 export function insertIfAbsent(dialect: Store["dialect"], table: string, keys: string[], row: Record<string, SqlValue>): Statement {
+  oneKey(table)
   const columns = Object.keys(row)
   const insert = "INSERT INTO " + table + " (" + columns.join(",") + ") VALUES (" + marks(columns.length) + ")"
   return { sql: dialect === "mysql" ? insert + " AS incoming ON DUPLICATE KEY UPDATE " + keys[0] + "=" + table + "." + keys[0]

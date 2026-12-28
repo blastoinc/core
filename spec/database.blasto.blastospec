@@ -74,11 +74,13 @@
       "Writes that must agree change the same named row in core_locks in the same atomic write.",
       "On D1 a write that must change an exact number of rows is followed by a guard insert into core_tx_guard. A wrong count breaks its CHECK and rolls the whole batch back.",
       "A lost race, a deadlock (MySQL 1213) or a lock wait timeout (MySQL 1205) is a conflict. Work that only touches the database reloads and is retried up to three times with jitter, then answers 409.",
-      "A duplicate key is a conflict and is not retried."
+      "A duplicate key is a conflict and is not retried.",
+      "The insert-or-update and insert-if-absent statements name the one unique key a row can clash on. Tables with a second unique key, core_trust_leases and core_outbox, are written with plain inserts and updates, so both databases report a clash the same way.",
+      "storeAdmit holds the D1 limits. A write that breaks one is refused before anything is sent."
     ],
     "rules": {
       "module": "cloudflare/blasto/storage.blasto",
-      "operations": ["storeBackend", "storeFault", "storeRetry"]
+      "operations": ["storeBackend", "storeFault", "storeRetry", "storeAdmit"]
     },
     "tests": ["cloudflare/test/direct_store.test.mjs", "cloudflare/test/direct_concurrency.test.mjs"],
     "cutover": "Two releases. The first freezes the Durable Object, copies its data to the selected database, checks the counts and serves from the database while the frozen Durable Object stays as the way back. A later release deletes the Durable Object class."

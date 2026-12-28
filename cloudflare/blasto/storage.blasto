@@ -148,3 +148,16 @@ export function storeRetry(value: string): string {
     const wait = attempt === 1 ? 25 : (attempt === 2 ? 100 : 400);
     return "{\"again\":true,\"wait_ms\":" + wait.toString() + "}";
 }
+
+/// Whether one write fits the database. D1 takes at most 100 bound parameters in a statement, and
+/// Core sends at most 100 statements in one atomic batch, guards included. Answers "" when the
+/// write fits, or the limit it breaks. Missing counts are refused.
+export function storeAdmit(value: string): string {
+    const m = parsed(value);
+    const dialect = text(m, "/dialect");
+    if (dialect === "mysql") { return ""; }
+    if (dialect !== "d1") { return "dialect"; }
+    if (whole(m, "/params", 101) > 100) { return "params"; }
+    if (whole(m, "/statements", 101) > 100) { return "statements"; }
+    return "";
+}

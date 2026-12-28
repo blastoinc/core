@@ -162,6 +162,23 @@ for (const [backend, skip] of backends) test(backend, { skip }, async t => {
     // A row that is nothing but its key can be written twice.
     for (let i = 0; i < 2; i++) await ok("atomic", [{ upsert: ["core_changes", ["project_id"], { project_id: k, revision: i }] }])
 
+    // A table whose primary key is a counter is keyed by its unique key. A repeat is absorbed, not doubled.
+    const event = data => ({ project_id: k, task_id: "t1", event_key: "started", created_at: 1, data })
+    const events = ["project_id", "task_id", "event_key"]
+    await ok("atomic", [{ insertIfAbsent: ["core_job_events", events, event("first")] }])
+    await ok("atomic", [{ insertIfAbsent: ["core_job_events", events, event("ignored")] }])
+    assert.deepEqual(await ok("query", ["SELECT data FROM core_job_events WHERE project_id=?", [k]]), [{ data: "first" }])
+    await ok("atomic", [{ upsert: ["core_job_events", events, event("second")] }])
+    assert.deepEqual(await ok("query", ["SELECT data FROM core_job_events WHERE project_id=?", [k]]), [{ data: "second" }])
+
+    // Tables with two unique keys are refused, because the databases would disagree on a clash of the second key.
+    const tables = shape(backend)
+    const two = Object.keys(tables).filter(name => tables[name].unique.length && !/counter/.test(tables[name].columns[tables[name].key] ?? ""))
+    assert.deepEqual(two, ["core_trust_leases", "core_outbox"])
+    assert.deepEqual(await ok("twoUniqueKeys"), two)
+    for (const table of two) for (const builder of ["upsert", "insertIfAbsent"])
+      assert.equal((await call("atomic", [{ [builder]: [table, ["id"], { id: k }] }])).error, "range", builder + " " + table)
+
     await ok("atomic", [{ revise: ["core_settings", { value: "4" }, key, 0] }])
     assert.deepEqual(await read(), { value: "4", revision: 1 })
     // Writing the value that is already there still counts, because the revision moves.

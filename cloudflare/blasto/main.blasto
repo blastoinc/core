@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry } from "./storage.blasto";
+import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -668,6 +668,16 @@ test(storeRetry("{\"\":\"o2\",\"/fault\":\"s8:revision\",\"/attempt\":\"i0\"}") 
 test(storeRetry("{\"\":\"o1\",\"/fault\":\"s4:busy\"}") === "{\"again\":false,\"status\":409}");
 test(storeRetry("{\"\":\"o2\",\"/fault\":\"s9:duplicate\",\"/attempt\":\"i1\"}") === "{\"again\":false,\"status\":409}");
 test(storeRetry("{\"\":\"o2\",\"/fault\":\"s11:unavailable\",\"/attempt\":\"i1\"}") === "{\"again\":false,\"status\":503,\"retry_after\":5}");
+test(storeAdmit("{\"\":\"o3\",\"/dialect\":\"s2:d1\",\"/statements\":\"i1\",\"/params\":\"i0\"}") === "");
+test(storeAdmit("{\"\":\"o3\",\"/dialect\":\"s2:d1\",\"/statements\":\"i100\",\"/params\":\"i100\"}") === "");
+test(storeAdmit("{\"\":\"o3\",\"/dialect\":\"s2:d1\",\"/statements\":\"i101\",\"/params\":\"i1\"}") === "statements");
+test(storeAdmit("{\"\":\"o3\",\"/dialect\":\"s2:d1\",\"/statements\":\"i1\",\"/params\":\"i101\"}") === "params");
+test(storeAdmit("{\"\":\"o3\",\"/dialect\":\"s2:d1\",\"/statements\":\"i101\",\"/params\":\"i101\"}") === "params");
+test(storeAdmit("{\"\":\"o1\",\"/dialect\":\"s2:d1\"}") === "params");
+test(storeAdmit("{\"\":\"o2\",\"/dialect\":\"s2:d1\",\"/params\":\"i3\"}") === "statements");
+test(storeAdmit("{\"\":\"o3\",\"/dialect\":\"s5:mysql\",\"/statements\":\"i5000\",\"/params\":\"i5000\"}") === "");
+test(storeAdmit("{\"\":\"o3\",\"/dialect\":\"s6:sqlite\",\"/statements\":\"i1\",\"/params\":\"i1\"}") === "dialect");
+test(storeAdmit("{\"\":\"o0\"}") === "dialect");
 test(storageTarget("{\"\":\"o2\",\"/kind\":\"s0:\",\"/size\":\"i0\"}") === "");
 test(storageTarget("{\"\":\"o2\",\"/kind\":\"s8:bot_icon\",\"/size\":\"i0\"}") === "durable");
 test(storageTarget("{\"\":\"o2\",\"/kind\":\"s11:scratch_tmp\",\"/size\":\"i0\"}") === "ephemeral");
@@ -2136,6 +2146,7 @@ function main(op: string, value: string): void {
     if (op === "storeBackend") { console.log(storeBackend(value)); }
     if (op === "storeFault") { console.log(storeFault(value)); }
     if (op === "storeRetry") { console.log(storeRetry(value)); }
+    if (op === "storeAdmit") { console.log(storeAdmit(value)); }
     if (op === "turnstileMode") { console.log(turnstileMode(value)); }
     if (op === "turnstilePath") { console.log(turnstilePath(value)); }
     if (op === "turnstileVerdict") { console.log(turnstileVerdict(value)); }
