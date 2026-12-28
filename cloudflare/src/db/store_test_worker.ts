@@ -14,9 +14,11 @@ import { Hub } from "../connectors"
 import { Fleet } from "../fleet"
 import { unitState } from "../fleet_state"
 import type { Env } from "../index"
-import { fleetCalls, withFleet } from "./request"
+import { fleetCalls, withFleet, workOn } from "./request"
 import { updateReviews } from "../review"
 import { hash } from "../auth"
+import { loadSyncWorker, readSyncCommands, syncCommandWrites, syncHeartbeatWrites } from "./sync_workers"
+import { syncHeartbeat } from "./sync_service"
 
 type Row = Record<string, SqlValue>
 // A statement as the tests write it: plain SQL, or one of the portable builders.
@@ -93,6 +95,25 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
       return answer
     }, kind)
     return { status: response?.status ?? 0, body: response ? await response.json() : null, tries }
+  },
+
+  async syncHeartbeat(store, { scope, write, beforeCommands }) {
+    const before = await loadSyncWorker(store, scope, write.jobs.map((job: { task_id: string }) => job.task_id))
+    if (beforeCommands) await store.atomic(await syncCommandWrites(store, before, beforeCommands))
+    const { statements, remaining } = await syncHeartbeatWrites(store, before, write)
+    await store.atomic(statements)
+    return { writes: statements.length, pending: remaining, stored: await readSyncCommands(store, scope.worker) }
+  },
+
+  async syncService(store, { body, owner = "owner", refuseWrite }, env) {
+    return workOn(store, env as Env, "sync-service", async (fleet, unit) => {
+      const mail: { message: string, category?: string }[] = []
+      const response = await syncHeartbeat(store, unit, fleet, body, { email: "sync@example.test" },
+        (_to, _kind, message, category) => { mail.push({ message, category }) }, owner)
+      if (refuseWrite) unit.beside([{ sql: "UPDATE core_changes SET revision=revision+1 WHERE project_id=?",
+        params: ["no-such-sync-project"], requireChanges: 1 }])
+      return { status: response.status, answer: await response.json(), mail }
+    })
   },
 
   // Work for the outbox, queued as a request queues it beside its change, and the pass that does it.

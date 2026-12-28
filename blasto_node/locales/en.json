@@ -1,4 +1,5 @@
 {
+  "sync_review_task_notice": "Review task {{task_id}} ({{status}}) in Blasto Core.",
   "node_access": "Node permissions",
   "node_all": "All nodes, including future nodes",
   "node_selected": "Selected nodes",

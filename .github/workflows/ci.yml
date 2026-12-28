@@ -140,6 +140,9 @@ jobs:
         run: |
           npm ci
           node --test test/database.test.mjs
+      - name: Verify dashboard row and sync worker contracts on D1 and MySQL
+        working-directory: cloudflare
+        run: node --test --test-concurrency=1 test/dashboard_rows.test.mjs test/sync_workers_direct.test.mjs
       - name: Run the direct store contract on D1 and MySQL
         working-directory: cloudflare
         run: node --test test/direct_store.test.mjs test/direct_concurrency.test.mjs test/migrate_direct.test.mjs

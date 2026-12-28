@@ -207,7 +207,7 @@ for (const [backend, skip] of backends) test("only one database Worker redeems t
 })
 
 for (const [backend, skip] of backends) test("the Worker answers from the database once the move is checked, on " + backend, { skip }, async t => {
-  const { object, database, unknown, late, stale, call, run, sql, tick, mark } = await pair(t, backend)
+  const { object, database, unknown, late, stale, call, run, sql, tick, mark, request } = await pair(t, backend)
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
 
   // Before the move the Durable Object holds everything: a task, and a worker that took another one and went quiet.
@@ -312,9 +312,106 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
     assert.equal((await database("/api/tasks/submit", { method: "POST", token: "wrong", body: { id: "d-3", prompt: "x" } })).status, 401)
   })
 
+  await t.test("the event stream reports changes committed to its project", async () => {
+    const send = await request("database")
+    assert.equal((await send("/api/events", { headers: { Authorization: "Bearer wrong" } })).status, 401)
+    const response = await send("/api/events", { headers: { Authorization: "Bearer admin-token" } })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get("Content-Type"), "text/event-stream")
+    const reader = response.body.getReader(), decoder = new TextDecoder()
+    try {
+      assert.equal(decoder.decode((await reader.read()).value), "data: connected\n\n")
+      const saved = await database("/api/tasks/submit", { method: "POST", body: { id: "event-job", prompt: "A committed update" } })
+      assert.equal(saved.status, 200)
+      assert.equal(decoder.decode((await reader.read()).value), "data: update\n\n")
+    } finally {
+      await reader.cancel()
+    }
+  })
+
+  await t.test("job waits keep the public revision and return a change from another request", async () => {
+    const before = await database("/api/jobs/d-2?wait=5")
+    assert.equal(before.status, 200)
+    assert.match(before.body.revision, /^[a-f0-9]{20}$/)
+    const waiting = database("/api/jobs/d-2?wait=5&after=" + before.body.revision)
+    await sleep(200)
+    const [row] = await sql("SELECT data FROM core_jobs WHERE project_id='default' AND task_id='d-2'")
+    await sql("UPDATE core_jobs SET data=?, revision=revision+1 WHERE project_id='default' AND task_id='d-2'",
+      [JSON.stringify({ ...JSON.parse(row.data), title: "Updated while waiting" })])
+    const updated = await waiting
+    assert.equal(updated.body.title, "Updated while waiting")
+    assert.notEqual(updated.body.revision, before.body.revision)
+  })
+
+  await t.test("the dashboard pages projects and workers and reads synced jobs and events", async () => {
+    const send = await request("database"), headers = { Authorization: "Bearer admin-token" }
+    const sync = (jobs, events = [], ack = []) => database("/api/sync/heartbeat", { method: "POST", body: {
+      project: "demo-sync", worker: "sync-1", heartbeat: new Date().toISOString(),
+      state: { version: "0.2.2", max_jobs: 2, paused: false, jobs, providers: {} }, events, ack,
+    } })
+    const job = { task_id: "synced-1", prompt: "A synced job", status: "running" }
+    assert.equal((await sync([job], [{ task_id: job.task_id, text: "started" }])).status, 200)
+    const project = "?project=demo-sync"
+    const now = Date.now(), unrelated = "project-list-scope-fixture"
+    await sql("INSERT INTO core_jobs (project_id,task_id,tenant_id,owner_user_id,status,created_at,updated_at,data) " +
+      "VALUES ('default',?,'owner','owner','waiting',?,?,'unreadable job')", [unrelated, now, now])
+    try {
+      const projects = await database("/api/projects" + project)
+      assert.equal(projects.status, 200, JSON.stringify(projects.body))
+      assert.equal(projects.body.active_project, "demo-sync")
+      assert.ok(projects.body.projects.some(item => item.id === "demo-sync"))
+    } finally {
+      await sql("DELETE FROM core_jobs WHERE project_id='default' AND task_id=?", [unrelated])
+    }
+    const state = await database("/api/state" + project)
+    assert.equal(state.status, 200, JSON.stringify(state.body))
+    assert.deepEqual(state.body.jobs.map(job => job.task_id), ["synced-1"])
+    assert.equal(state.body.counts.running, 1)
+    const detail = await database("/api/jobs/synced-1" + project)
+    assert.deepEqual(detail.body.events, [{ task_id: job.task_id, text: "started" }])
+    assert.equal((await database("/api/jobs/synced-1")).status, 404)
+    const other = { headers: { "X-Blasto-User-Id": "other-user" } }
+    assert.equal((await database("/api/jobs/synced-1" + project, other)).status, 404)
+    assert.deepEqual((await database("/api/state" + project, other)).body.jobs, [])
+    const workers = await database("/api/workers")
+    assert.ok(workers.body.workers.some(worker => worker.node_id === "d-new"))
+    assert.ok(workers.body.workers.some(worker => worker.worker_id === "demo-sync/sync-1"))
+    const expires = Date.now() + 60_000, reservation = { worker: "d-new", server: "d-old", started: Date.now() / 1000, expires: expires / 1000 }
+    await sql("INSERT INTO core_reservations (id,server_id,worker_id,expires_at,data) VALUES (?,?,?,?,?)",
+      ["dashboard-reservation", reservation.server, reservation.worker, expires, JSON.stringify(reservation)])
+    const syncOnly = await database("/api/workers?limit=1&cursor=1%3A")
+    assert.equal(syncOnly.status, 200, JSON.stringify(syncOnly.body))
+    assert.deepEqual(syncOnly.body.workers.map(worker => worker.worker_id), ["demo-sync/sync-1"])
+    assert.equal((await database("/api/workers?limit=1&cursor=2%3A")).status, 400)
+    await sql("DELETE FROM core_reservations WHERE id=?", ["dashboard-reservation"])
+    for (const [path, key, id] of [["/api/state", "jobs", "task_id"], ["/api/workers", "workers", "worker_id"]]) {
+      const found = [], complete = (await database(path)).body[key].map(row => row[id])
+      let page = path + "?limit=1"
+      while (page) {
+        const response = await send(page, { headers })
+        assert.equal(response.status, 200)
+        const rows = (await response.json())[key]
+        assert.equal(rows.length, 1)
+        found.push(rows[0][id])
+        assert.ok(found.length <= complete.length)
+        page = response.headers.get("Link")?.match(/^<([^>]+)>/)?.[1]
+      }
+      assert.deepEqual(found, complete)
+      assert.equal((await database(path + "?limit=101")).status, 400)
+    }
+    await sql("INSERT INTO core_worker_commands (id, worker_id, kind, data) VALUES (?,?,?,?)",
+      ["sync-pause", "demo-sync/sync-1", "control", JSON.stringify({ action: "pause" })])
+    const pending = await sync([job])
+    assert.deepEqual(pending.body.commands, [{ id: "sync-pause", action: "pause" }])
+    const removed = await sync([], [], ["sync-pause"])
+    assert.deepEqual(removed.body.commands, [])
+    const deleted = await database("/api/jobs/synced-1" + project)
+    assert.deepEqual([deleted.status, deleted.body.status, deleted.body.previous_status], [200, "deleted", "running"])
+  })
+
   await t.test("a route that has not moved is refused and changes nothing", async () => {
     const before = await sql("SELECT task_id, status, revision FROM core_jobs ORDER BY task_id")
-    for (const [path, request] of [["/api/state", {}], ["/api/jobs/d-1?wait=5", {}], ["/api/jobs/d-1?after=x", {}],
+    for (const [path, request] of [["/api/projects", { method: "POST", body: {} }],
       ["/api/nodes/container", { method: "POST", body: {} }], ["/api/nodes/d-new/revoke", { method: "POST", body: {} }], ["/api/control", { method: "POST", body: { action: "pause" } }],
       ["/api/jobs/d-1", { method: "DELETE" }]])
       assert.deepEqual(await database(path, request), { status: 503, retry: "5", body: unavailable }, path)

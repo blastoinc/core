@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, storeAuthRuntime, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
+import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, storeAuthRuntime, dashboardTiming, dashboardPage, dashboardCursor, dashboardPageTail, dashboardNext, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileAttempt, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, githubBrowser, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -22,7 +22,7 @@ import {
 } from "./facts.blasto";
 import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordEndpoint } from "./vault.blasto";
 import { stackRoute, stackAllowed, stackVersion, stackReport, stackConnected, stackAction, stackPending, stackAutomatic, releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
-import { workerNeeds, workerReport, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
+import { workerNeeds, workerReport, syncJobStatus, syncReview, syncStorageJobs, syncSnapshotUnchanged, syncEventLimit, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
 import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubMatch, githubRoute, githubAppId, githubCreate, githubCreateStatus } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
@@ -918,6 +918,32 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/nodes/
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/n1/revoke\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/nodes/n1/claim/x\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s18:/api/nodes/secrets\",\"/waits\":\"f\"}") === "secrets");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s11:/api/events\",\"/waits\":\"f\"}") === "events");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s11:/api/events\",\"/waits\":\"f\"}") === "later");
+test(dashboardTiming("{\"\":\"o1\",\"/route\":\"s6:events\"}") === "{\"pollMs\":1000,\"closeMs\":55000}");
+test(dashboardTiming("{\"\":\"o2\",\"/route\":\"s3:job\",\"/poll\":\"i0\"}") === "500");
+test(dashboardTiming("{\"\":\"o2\",\"/route\":\"s3:job\",\"/poll\":\"i1\"}") === "1000");
+test(dashboardTiming("{\"\":\"o0\"}") === "");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/workers\",\"/waits\":\"f\"}") === "dashboard");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s13:/api/projects\",\"/waits\":\"f\"}") === "projects");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s13:/api/projects\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/sync/heartbeat\",\"/waits\":\"f\"}") === "sync-heartbeat");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/sync/heartbeat\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s10:/api/state\",\"/waits\":\"f\"}") === "later");
+test(dashboardPage("{\"\":\"o2\",\"/limit\":\"z\",\"/cursor\":\"f\"}") === "{\"size\":100,\"limit\":0}");
+test(dashboardPage("{\"\":\"o2\",\"/limit\":\"z\",\"/cursor\":\"t\"}") === "{\"size\":100,\"limit\":100}");
+test(dashboardPage("{\"\":\"o2\",\"/limit\":\"s2:25\",\"/cursor\":\"f\"}") === "{\"size\":100,\"limit\":25}");
+test(dashboardPage("{\"\":\"o2\",\"/limit\":\"s3:101\",\"/cursor\":\"f\"}") === "{\"size\":100,\"limit\":-1}");
+test(dashboardCursor("{\"\":\"o1\",\"/cursor\":\"z\"}") === "{\"second\":false,\"after\":null}");
+test(dashboardCursor("{\"\":\"o1\",\"/cursor\":\"s2:1:\"}") === "{\"second\":true,\"after\":null}");
+test(dashboardCursor("{\"\":\"o1\",\"/cursor\":\"s6:0:item\"}") === "{\"second\":false,\"after\":\"item\"}");
+test(dashboardCursor("{\"\":\"o1\",\"/cursor\":\"s6:2:item\"}") === "null");
+test(dashboardPageTail("{\"\":\"o3\",\"/limit\":\"i2\",\"/rows\":\"i2\",\"/next\":\"s4:item\"}") === "{\"next\":\"0:item\",\"size\":0,\"include\":false}");
+test(dashboardPageTail("{\"\":\"o2\",\"/limit\":\"i2\",\"/rows\":\"i2\"}") === "{\"next\":null,\"size\":1,\"include\":false}");
+test(dashboardPageTail("{\"\":\"o2\",\"/limit\":\"i7\",\"/rows\":\"i2\"}") === "{\"next\":null,\"size\":5,\"include\":true}");
+test(dashboardNext("{\"\":\"o2\",\"/include\":\"t\",\"/next\":\"s4:item\"}") === "1:item");
+test(dashboardNext("{\"\":\"o2\",\"/include\":\"f\",\"/rows\":\"i1\"}") === "1:");
+test(dashboardNext("{\"\":\"o2\",\"/include\":\"f\",\"/rows\":\"i0\"}") === "");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s1:/\",\"/waits\":\"f\"}") === "account");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s9:/security\",\"/waits\":\"f\"}") === "account");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s11:/auth/setup\",\"/waits\":\"f\"}") === "account");
@@ -993,12 +1019,12 @@ test(outboxLease("Email") === "");
 test(outboxLease("telemetry") === "");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/tasks/submit\",\"/waits\":\"f\"}") === "submit");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"f\"}") === "job");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"t\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"t\"}") === "job-wait");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s25:/api/nodes/n1/heartbeat/x\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/nodes//heartbeat\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/container\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/nodes/tokens\",\"/waits\":\"f\"}") === "later");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/state\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/state\",\"/waits\":\"f\"}") === "dashboard");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s9:/api/jobs\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/jobs/\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/jobs/t1/logs\",\"/waits\":\"f\"}") === "later");
@@ -1406,6 +1432,31 @@ test(deployRun("{\"\":\"o3\",\"/status\":\"z\",\"/conclusion\":\"z\",\"/age\":\"
 test(deployRun("{\"\":\"o3\",\"/status\":\"s9:completed\",\"/conclusion\":\"z\",\"/age\":\"x\"}") === "failed");
 test(deployRun("{\"\":\"o3\",\"/status\":\"s9:completed\",\"/conclusion\":\"s7:success\",\"/age\":\"x\"}") === "rollout");
 test(deployRun("{\"\":\"o3\",\"/status\":\"s9:completed\",\"/conclusion\":\"s7:success\",\"/age\":\"i120001\"}") === "stale");
+test(syncJobStatus("{\"\":\"o2\",\"/status\":\"s7:running\",\"/previous\":\"z\"}") === "{\"audit\":\"reported\",\"mail\":\"\",\"stoppable\":true}");
+test(syncJobStatus("{\"\":\"o2\",\"/status\":\"s7:running\",\"/previous\":\"s7:running\"}") === "{\"audit\":\"\",\"mail\":\"\",\"stoppable\":true}");
+test(syncJobStatus("{\"\":\"o2\",\"/status\":\"s6:review\",\"/previous\":\"s7:running\"}") === "{\"audit\":\"finish\",\"mail\":\"activity\",\"stoppable\":false}");
+test(syncJobStatus("{\"\":\"o2\",\"/status\":\"s11:needs_human\",\"/previous\":\"z\"}") === "{\"audit\":\"\",\"mail\":\"human_needed\",\"stoppable\":true}");
+test(syncJobStatus("{\"\":\"o2\",\"/status\":\"s7:blocked\",\"/previous\":\"s7:blocked\"}") === "{\"audit\":\"\",\"mail\":\"\",\"stoppable\":false}");
+test(syncJobStatus("{\"\":\"o2\",\"/status\":\"s9:completed\",\"/previous\":\"z\"}") === "{\"audit\":\"\",\"mail\":\"\",\"stoppable\":false}");
+test(syncReview("{\"\":\"o3\",\"/unchanged\":\"t\",\"/review\":\"f\",\"/same_result\":\"f\"}") === "keep");
+test(syncReview("{\"\":\"o3\",\"/unchanged\":\"f\",\"/review\":\"t\",\"/same_result\":\"t\"}") === "carry");
+test(syncReview("{\"\":\"o3\",\"/unchanged\":\"f\",\"/review\":\"t\",\"/same_result\":\"f\"}") === "reset");
+test(syncReview("{\"\":\"o3\",\"/unchanged\":\"f\",\"/review\":\"f\",\"/same_result\":\"t\"}") === "reset");
+test(syncStorageJobs("{\"\":\"a0\"}") === "[]");
+test(syncStorageJobs("{\"\":\"a1\",\"/0\":\"o4\",\"/0/owner\":\"f\",\"/0/project\":\"t\",\"/0/incoming\":\"t\",\"/0/worker\":\"t\"}") === "[\"conflict\"]");
+test(syncStorageJobs("{\"\":\"a1\",\"/0\":\"o4\",\"/0/owner\":\"t\",\"/0/project\":\"f\",\"/0/incoming\":\"t\",\"/0/worker\":\"f\"}") === "[\"conflict\"]");
+test(syncStorageJobs("{\"\":\"a1\",\"/0\":\"o4\",\"/0/owner\":\"t\",\"/0/project\":\"t\",\"/0/incoming\":\"t\",\"/0/worker\":\"t\"}") === "[\"keep\"]");
+test(syncStorageJobs("{\"\":\"a1\",\"/0\":\"o4\",\"/0/owner\":\"t\",\"/0/project\":\"t\",\"/0/incoming\":\"f\",\"/0/worker\":\"t\"}") === "[\"remove\"]");
+test(syncStorageJobs("{\"\":\"a1\",\"/0\":\"o4\",\"/0/owner\":\"t\",\"/0/project\":\"t\",\"/0/incoming\":\"t\",\"/0/worker\":\"f\"}") === "[\"outside\"]");
+test(syncSnapshotUnchanged("{\"\":\"o6\",\"/summary\":\"t\",\"/job_count\":\"t\",\"/job_changes\":\"i0\",\"/events\":\"i0\",\"/ack\":\"i0\",\"/commands\":\"i0\"}") === true);
+test(syncSnapshotUnchanged("{\"\":\"o6\",\"/summary\":\"f\",\"/job_count\":\"t\",\"/job_changes\":\"i0\",\"/events\":\"i0\",\"/ack\":\"i0\",\"/commands\":\"i0\"}") === false);
+test(syncSnapshotUnchanged("{\"\":\"o6\",\"/summary\":\"t\",\"/job_count\":\"f\",\"/job_changes\":\"i0\",\"/events\":\"i0\",\"/ack\":\"i0\",\"/commands\":\"i0\"}") === false);
+test(syncSnapshotUnchanged("{\"\":\"o6\",\"/summary\":\"t\",\"/job_count\":\"t\",\"/job_changes\":\"i1\",\"/events\":\"i0\",\"/ack\":\"i0\",\"/commands\":\"i0\"}") === false);
+test(syncSnapshotUnchanged("{\"\":\"o6\",\"/summary\":\"t\",\"/job_count\":\"t\",\"/job_changes\":\"i0\",\"/events\":\"i1\",\"/ack\":\"i0\",\"/commands\":\"i0\"}") === false);
+test(syncSnapshotUnchanged("{\"\":\"o6\",\"/summary\":\"t\",\"/job_count\":\"t\",\"/job_changes\":\"i0\",\"/events\":\"i0\",\"/ack\":\"i1\",\"/commands\":\"i0\"}") === false);
+test(syncSnapshotUnchanged("{\"\":\"o6\",\"/summary\":\"t\",\"/job_count\":\"t\",\"/job_changes\":\"i0\",\"/events\":\"i0\",\"/ack\":\"i0\",\"/commands\":\"i1\"}") === false);
+test(syncEventLimit("") === "2000");
+test(syncEventLimit("other") === "");
 test(workerReport("{\"\":\"o2\"}") === true);
 test(workerReport("{\"\":\"o2\",\"/telemetry\":\"t\"}") === false);
 test(workerReport("{\"\":\"o2\",\"/capabilities\":\"t\"}") === false);
@@ -2871,6 +2922,11 @@ function main(op: string, value: string): void {
     if (op === "storeOutside") { console.log(storeOutside(value)); }
     if (op === "storeServes") { console.log(storeServes(value)); }
     if (op === "storeRoute") { console.log(storeRoute(value)); }
+    if (op === "dashboardTiming") { console.log(dashboardTiming(value)); }
+    if (op === "dashboardPage") { console.log(dashboardPage(value)); }
+    if (op === "dashboardCursor") { console.log(dashboardCursor(value)); }
+    if (op === "dashboardPageTail") { console.log(dashboardPageTail(value)); }
+    if (op === "dashboardNext") { console.log(dashboardNext(value)); }
     if (op === "storeAuthRuntime") { console.log(storeAuthRuntime(value)); }
     if (op === "outboxTake") { console.log(outboxTake(value)); }
     if (op === "outboxAgain") { console.log(outboxAgain(value)); }
@@ -2965,6 +3021,11 @@ function main(op: string, value: string): void {
     if (op === "crashLoop") { console.log(crashLoop(value)); }
     if (op === "workerNeeds") { console.log(workerNeeds(value)); }
     if (op === "workerReport") { console.log(workerReport(value)); }
+    if (op === "syncJobStatus") { console.log(syncJobStatus(value)); }
+    if (op === "syncReview") { console.log(syncReview(value)); }
+    if (op === "syncStorageJobs") { console.log(syncStorageJobs(value)); }
+    if (op === "syncSnapshotUnchanged") { console.log(syncSnapshotUnchanged(value).toString()); }
+    if (op === "syncEventLimit") { console.log(syncEventLimit(value)); }
     if (op === "smartRouting") { console.log(smartRouting(value)); }
     if (op === "routeCandidates") { console.log(routeCandidates(value)); }
     if (op === "rolloutRoute") { console.log(rolloutRoute(value)); }

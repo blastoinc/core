@@ -1,24 +1,32 @@
 // Core's request handler on the database: one request, its own state, one write at the end.
 import { Access } from "../access"
-import { decide, holds } from "../blasto-policy"
+import { decide, holds, verdict } from "../blasto-policy"
 import { cookie, hash, type Session } from "../auth"
 import { Hub } from "../connectors"
-import { CoreService, type Host } from "../core_service"
-import { notifier } from "../email"
-import type { Fleet } from "../fleet"
+import { CoreService, syncedJobResponse, type Heartbeat, type Host, type Job } from "../core_service"
+import { failure } from "../contract"
+import { notifier, type MailState, type Notify } from "../email"
+import { jobTombstone, type Fleet } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
-import { resolveLanguage } from "../languages"
+import { resolveLanguage, type Language } from "../languages"
 import { authEffects } from "./auth_effects"
+import { dashboard } from "./dashboard"
+import { changeMarkers, projectEvents } from "./dashboard_events"
+import { projectExists } from "./dashboard_rows"
 import { databaseGithubBrowser } from "./github_browser"
 import { introspectFromStore } from "./identity"
+import { readJobDetail } from "./job_detail"
+import { DirectJobWaits } from "./job_waits"
 import { drain, outboxFor, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
 import { databaseSso } from "./sso"
-import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
+import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, type Statement, type Store } from "./store"
+import { syncHeartbeat } from "./sync_service"
 import { NotLoaded } from "./unit"
 
 type Refusal = { error?: StorageUnavailable }
+const jobWaits = new DirectJobWaits(poll => Number(decide("dashboardTiming", { route: "job", poll })))
 
 /** What the Durable Object keeps beside its tables and the handler still reads: the license record and the machine it was activated on. */
 function licenseKeys(store: Store, tenant: string, later: (what: string) => never) {
@@ -47,24 +55,24 @@ function licenseKeys(store: Store, tenant: string, later: (what: string) => neve
 // The text an agent is writing lives in core_job_live between a worker's heartbeat and the next read of its job.
 // It is no part of the job: it is replaced with every heartbeat and gone when the lease is.
 
-/** What the workers of the job named in `path` last reported for its lease, by worker and lease. */
-async function liveText(store: Store, path: string) {
-  const heard = new Map<string, Record<string, string>>()
-  const rows = await store.query("SELECT j.node_id, l.lease_id, l.partial FROM core_job_live l JOIN core_jobs j " +
-    "ON j.project_id=l.project_id AND j.task_id=l.task_id AND j.lease_id=l.lease_id WHERE l.task_id=? AND j.status='running'",
-    [decodeURIComponent(path.split("/")[3] ?? "")])
-  for (const row of rows) heard.set(String(row.node_id), { ...heard.get(String(row.node_id)), [String(row.lease_id)]: String(row.partial) })
-  return heard
-}
-
 /** Keep what the heartbeat of the worker named in `path` reported, in place of what its last one did. */
 async function keepLiveText(store: Store, path: string, fleet: Fleet) {
   const node = path.split("/")[3] ?? "", heard = fleet.heard(node)
   if (!heard) return
   const jobs = await store.query("SELECT project_id, task_id, lease_id FROM core_jobs WHERE node_id=? AND status='running'", [node])
-  const now = Date.now(), statements = jobs.map(({ project_id, task_id, lease_id }): Statement => heard[String(lease_id)]
-    ? upsert(store.dialect, "core_job_live", ["project_id", "task_id"], { project_id, task_id, lease_id, partial: heard[String(lease_id)], updated_at: now })
-    : { sql: "DELETE FROM core_job_live WHERE project_id=? AND task_id=?", params: [project_id, task_id] })
+  const now = Date.now(), statements = jobs.map(({ project_id, task_id, lease_id }): Statement => {
+    const partial = heard[String(lease_id)]
+    if (!partial) return { sql: "DELETE FROM core_job_live WHERE project_id=? AND task_id=? AND lease_id=?", params: [project_id, task_id, lease_id] }
+    const insert = "INSERT INTO core_job_live (project_id,task_id,lease_id,partial,updated_at) VALUES (?,?,?,?,?)"
+    const sql = store.dialect === "mysql"
+      ? insert + " AS incoming ON DUPLICATE KEY UPDATE " +
+        "revision=core_job_live.revision+(core_job_live.lease_id<>incoming.lease_id OR core_job_live.partial<>incoming.partial)," +
+        "updated_at=incoming.updated_at,lease_id=incoming.lease_id,partial=incoming.partial"
+      : insert + " ON CONFLICT(project_id,task_id) DO UPDATE SET " +
+        "revision=core_job_live.revision+(core_job_live.lease_id<>excluded.lease_id OR core_job_live.partial<>excluded.partial)," +
+        "updated_at=excluded.updated_at,lease_id=excluded.lease_id,partial=excluded.partial"
+    return { sql, params: [project_id, task_id, lease_id, partial, now] }
+  })
   if (statements.length) await store.atomic(statements)
 }
 
@@ -98,7 +106,7 @@ async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
  * in the outbox with the change and done after it. A part of Core that has not moved refuses its first use, the request
  * answers 503 and nothing is written.
  */
-async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string): Promise<Response> {
+async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string, reader?: { user: string }): Promise<Response> {
   const body = request.body ? await request.arrayBuffer() : undefined
   if (kind === "secrets") await renewSecrets(request, env, body)
   const store = await openStore(env)
@@ -120,16 +128,15 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         method: request.method, headers: request.headers, body,
       }), env, store)
     }
-    const heard = kind === "job" ? await liveText(store, path) : undefined
     const outbox = outboxFor(env, store)
-    let changed = new Set<string>(), last: Fleet | undefined, queue: string[] = []
+    let last: Fleet | undefined, queue: string[] = [], subscription: string | undefined
     const ticket = crypto.randomUUID()
     const signIn = holds("storeAuthRuntime", kind)
     const run = () => workOn(store, env, "route:" + kind, async (fleet, unit) => {
       refusal.error = undefined
-      for (const [node, partials] of heard ?? []) fleet.hear(node, partials)
       const projects = new Set<string>(), staged = new Map<string, unknown>()
       const effects: { effect: Effect, key: string }[] = [], waiting: string[] = []
+      let subscribed: string | undefined
       // Work for the outbox. Its row is written with what this run changes, and a run that is thrown away queues nothing.
       const afterwards = (effect: Effect, key: string) => {
         effects.push({ effect, key })
@@ -153,6 +160,23 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         scheduleAlarm: async () => {},
         wakeSchedules: async () => {},
         broadcast: (project?: string) => { projects.add(project ?? "*") },
+        subscribe: (project: string) => { subscribed = project; return new Response(null) },
+        dashboard: (url: URL, project: string, current: string, lang: string, readable: (project: string) => boolean, settings: boolean) =>
+          dashboard(store, fleet, url, project, current, lang, readable, settings),
+        sync: (body: Heartbeat, owner: MailState, notify: Notify, current: string, lang?: Language) =>
+          syncHeartbeat(store, unit, fleet, body, owner, notify, current, lang),
+        async jobDetail(project: string, id: string, current: string) {
+          fleet.requireProject(project, await projectExists(store, project))
+          const detail = await readJobDetail(store, project, id, fleet.jobAccess(current))
+          if (!detail) return failure(404)
+          if (detail.source === "tombstone") {
+            const job = jobTombstone(project, id, detail.tombstone)
+            return job ? Response.json(job, { headers: { "Cache-Control": "no-store" } }) : failure(404)
+          }
+          if (detail.source === "sync") return syncedJobResponse(fleet, current, detail.id, detail.job as Job, detail.job.events)
+          if (detail.partial) fleet.hear(detail.partial.node_id, { [detail.partial.lease_id]: detail.partial.text })
+          return fleet.indexedJob(project, current, detail.job as Job, detail.node)
+        },
         notify: notifier(env, () => {}, undefined, async (to, kind, message) =>
           (afterwards({ topic: "email", payload: { to, kind, message } }, "email:" + ticket + ":" + effects.length), true)),
         notifyLogout: (origin: string, ended: Session[]) => {
@@ -164,7 +188,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         // One renewal waits for a user at a time.
         renewOAuth: (origin: string, user: string) => kind === "secrets" ? undefined : afterwards({ topic: "oauth", payload: { origin, user } }, "oauth:" + user),
       }, later, "host")
-      const answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }))
+      const answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }), reader)
       // The handler turned the refusal into an answer. What it changed before that is not kept.
       if (refusal.error) throw refusal.error
       if (unit.missing.length) return answer
@@ -175,8 +199,9 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         unit.beside([statement])
         waiting.push(id)
       }
-      changed = projects
+      unit.beside(changeMarkers(store.dialect, projects))
       queue = waiting
+      subscription = subscribed
       last = fleet
       return answer
     }, signIn ? ["sso"] : [], !signIn)
@@ -185,10 +210,8 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     if (queue.length) exec.waitUntil(drain(env, queue).catch(error => console.error("outbox", String(error))))
     // A heartbeat that is lost costs one update of the text, not the lease it renewed.
     if (kind === "heartbeat" && last) await keepLiveText(store, path, last).catch(error => console.error("live text", String(error)))
-    // Readers that follow a project look for this mark. A mark that is lost costs them one update, not the change.
-    for (const project_id of changed)
-      await store.atomic([insertIfAbsent(store.dialect, "core_changes", ["project_id"], { project_id, revision: 0 }),
-        { sql: "UPDATE core_changes SET revision=revision+1 WHERE project_id=?", params: [project_id] }]).catch(error => console.error("change mark", String(error)))
+    if (subscription !== undefined) return projectEvents(() => openStore(env), subscription,
+      verdict<{ pollMs: number; closeMs: number }>("dashboardTiming", { route: "events" }), request.signal)
     return response
   } finally {
     await auth.release().catch(() => console.error("cannot release owner setup claim"))
@@ -211,6 +234,14 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   if (down) return storageFailure(down)
   if (kind === "later" || kind === "move") return storageFailure(new StorageUnavailable(request.method + " " + url.pathname + " is not answered from the database yet"))
   try {
+    if (kind === "job" || kind === "job-wait") {
+      const task = url.pathname.split("/")[3] ?? ""
+      return await jobWaits.answer(url.searchParams, task, () => openStore(env), async () => {
+        const reader = { user: "" }
+        const response = await respond(request, env, exec, "job", reader)
+        return { response, user: reader.user }
+      }, request.signal)
+    }
     return await respond(request, env, exec, kind)
   } catch (error) {
     if (error instanceof Conflict || error instanceof StorageUnavailable) return storageFailure(error)
