@@ -1049,7 +1049,8 @@ export class Fleet {
         const ownerDigest = await hash(before)
         // Keep the owner check across the fresh database reads after each effect.
         const taken = await effects.run("github-flow", null, async () => ({ ownerDigest, ok: await effects.takeFlow(matches) }))
-        if (!taken.ok || taken.ownerDigest !== ownerDigest) return deny()
+        if (decide("githubBrowser", { step: "consumed", taken: taken.ok,
+          owner_current: taken.ownerDigest === ownerDigest }) !== "ok") return deny()
       } else {
         if (!matches(this.get("gh_flow"))) return deny()
         this.put("gh_flow", null)
