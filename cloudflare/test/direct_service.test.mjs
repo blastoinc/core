@@ -7,14 +7,12 @@ import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto"
 import test from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { Miniflare, Response } from "miniflare"
-import { migrate, options } from "../../scripts/migrate-to-mysql.mjs"
-import { backends, bundle, schema, secret, url } from "./fixtures/direct.mjs"
+import { backends } from "./fixtures/direct.mjs"
 import { TABLES } from "./fixtures/legacy_source.mjs"
-import { checkin, licenseEnv, modules, signed } from "./licensed.mjs"
+import { directWorker, fixtureSql, origin, pair, providerGate, unavailable } from "./fixtures/service.mjs"
+import { checkin, licenseEnv, signed } from "./licensed.mjs"
 
-const unavailable = { error: "storage_unavailable" }
 const machine = "ab".repeat(32)
-const origin = "https://core.test"
 
 const bearer = token => ({ Authorization: "Bearer " + token })
 const cookies = response => response.headers.getSetCookie().map(cookie => cookie.split(";")[0])
@@ -38,137 +36,6 @@ function totp(secret) {
   counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)))
   const mac = createHmac("sha1", Buffer.from(bits.match(/.{8}/g).map(byte => parseInt(byte, 2)))).update(counter).digest()
   return String((mac.readUInt32BE(mac[19] & 15) & 0x7fffffff) % 1_000_000).padStart(6, "0")
-}
-
-// Miniflare keeps one Hyperdrive proxy for each binding name, whichever Worker has it, and closes only the last
-// one made. So on MySQL each Worker here gets a name of its own, and this entry hands it to Core as HYPERDRIVE.
-const renamed = `
-  import worker, { ForemanState as Base } from "./index.js"
-  export * from "./index.js"
-  const known = new WeakMap()
-  const named = env => {
-    if (!known.has(env)) known.set(env, { ...env, HYPERDRIVE: env[Object.keys(env).find(key => key.startsWith("HYPERDRIVE_"))] })
-    return known.get(env)
-  }
-  export class ForemanState extends Base { constructor(ctx, env) { super(ctx, named(env)) } }
-  export default {
-    async fetch(request, env, ctx) {
-      if (!request.headers.has("X-Fixture-Telemetry-Stream")) return worker.fetch(request, named(env), ctx)
-      let read = false
-      const body = new ReadableStream({ pull(controller) {
-        read = true
-        controller.enqueue(new TextEncoder().encode("{}"))
-        controller.close()
-      } }, { highWaterMark: 0 })
-      const response = await worker.fetch(new Request(request.url, { method: request.method, headers: request.headers, body }), named(env), ctx)
-      const headers = new Headers(response.headers)
-      headers.set("X-Fixture-Body-Read", String(read))
-      return new Response(response.body, { status: response.status, headers })
-    },
-    scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
-  }`
-
-function directWorker(name, backend, telemetryStream = false, r2 = true) {
-  const mysql = backend === "mysql"
-  return {
-    name, modules: [...(mysql || telemetryStream ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
-    compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
-    d1Databases: { DB: "core" }, ...(r2 ? { r2Buckets: { STORAGE_BUCKET: "core" } } : {}), ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
-  }
-}
-
-async function fixtureSql(t, backend, mf, name) {
-  if (backend === "mysql") {
-    const { createConnection } = await import("mysql2/promise")
-    const connection = await createConnection(url)
-    t.after(() => connection.end())
-    for (const statement of schema("mysql")) await connection.query(statement)
-    return async (text, params = []) => (await connection.query(text, params))[0]
-  }
-  const db = await mf.getD1Database("DB", name)
-  for (const statement of schema("d1")) await db.prepare(statement).run()
-  return async (text, params = []) => (await db.prepare(text).bind(...params).all()).results
-}
-
-async function pair(t, backend, { ttl = "5", admin, mail, github, workspaceExecutor, extraBindings, outbound, httpDispatch = false, telemetryStream = false, r2 = true } = {}) {
-  const shared = name => ({
-    ...directWorker(name, backend, telemetryStream, r2),
-    ...(name === "object" ? { routes: ["core.test/*"] } : {}),
-    ...(workspaceExecutor ? { serviceBindings: { FOREMAN_WORKSPACE_EXECUTOR: workspaceExecutor } } : {}),
-    outboundService: async request => {
-      const reply = await outbound?.(request)
-      if (reply) return reply
-      if (github && new URL(request.url).origin === "https://api.github.com") return github(request)
-      // The mail provider keeps what it was asked to send.
-      if (mail && request.url === "https://api.cloudflare.com/client/v4/accounts/acct/email/sending/send")
-        return (mail.push(await request.json()), Response.json({ success: true }))
-      // Blasto Admin is down when a test says so, and counts who asked.
-      if (admin?.down && request.url === "https://license.test/api/v1/licenses/checkin") return (admin.calls++, new Response("down", { status: 503 }))
-      return checkin(request) ?? Response.error()
-    },
-  })
-  // A lease of five seconds: long enough for a slow machine to freeze Core first, and short enough to wait for.
-  const bindings = { ...licenseEnv, ...extraBindings, CORE_API_TOKEN: "admin-token", BLASTO_DATABASE: backend === "mysql" ? "hyperdrive_mysql" : "d1",
-    CORE_MIGRATION_SECRET: secret, LEASE_TTL: ttl, ...(mail ? { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
-      CLOUDFLARE_EMAIL_API_TOKEN: "mail-token", EMAIL_FROM: "core@example.test" } : {}) }
-  // Dispatch through HTTP without changing the origin shared by the Workers.
-  const router = { name: "fixture-router", routes: ["http-fixture.test/*"], modules: true,
-    serviceBindings: { object: "object", database: "database", late: "late" }, script: `
-      export default { fetch(request, env) {
-        const url = new URL(request.url), end = url.pathname.indexOf("/", 1)
-        const worker = env[url.pathname.slice(1, end)]
-        return worker.fetch(new Request(${JSON.stringify(origin)} + url.pathname.slice(end) + url.search, request))
-      } }
-    ` }
-  const mf = new Miniflare({ workers: [
-    ...(httpDispatch ? [router] : []),
-    { ...shared("object"), bindings, durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } },
-    { ...shared("database"), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
-      durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
-    // Two more deployments like it, which get their first request late and so look at the database late.
-    ...["late", "stale"].map(name => ({ ...shared(name), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
-      durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } })),
-    // A deployment that names a store Core does not know.
-    { ...shared("unknown"), bindings: { ...bindings, BLASTO_SERVE_FROM: "d1" },
-      durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
-  ] })
-  t.after(() => mf.dispose())
-  const sql = await fixtureSql(t, backend, mf, "object")
-  const request = async name => {
-    if (httpDispatch && ["object", "database", "late"].includes(name))
-      return (path, init) => mf.dispatchFetch("https://http-fixture.test/" + name + path, init)
-    const worker = await mf.getWorker(name)
-    return (path, init) => worker.fetch(origin + path, init)
-  }
-  const sender = async name => {
-    const send = await request(name)
-    return async (path, { method = "GET", body, token = "admin-token", headers = {} } = {}) => {
-      const signal = httpDispatch ? AbortSignal.timeout(30_000) : undefined
-      // Use an independent loopback connection for each routed request.
-      const response = await send(path, { method, body: body && JSON.stringify(body), signal,
-        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json",
-          ...(httpDispatch && { Connection: "close" }), ...headers } }).catch(error => {
-        if (signal?.aborted) throw new Error(method + " " + path.split("?")[0] + " timed out", { cause: error })
-        throw error
-      })
-      return { status: response.status, retry: response.headers.get("Retry-After"), body: await response.json().catch(() => null) }
-    }
-  }
-  const object = await sender("object"), database = await sender("database"), unknown = await sender("unknown")
-  const late = await sender("late"), stale = await sender("stale")
-  const raw = async (name, path, init) => (await mf.getWorker(name)).fetch("https://core.test" + path, init)
-  const call = (method, step, body, send = object) =>
-    send("/api/migration/" + step, { method, body: method === "POST" ? body ?? {} : undefined, headers: { "X-Blasto-Migration-Secret": secret } })
-  const run = async (...args) => {
-    const lines = []
-    return { code: await migrate(options(["--target", backend, ...args]), call, { log: line => lines.push(line), wait: () => sleep(20) }), lines }
-  }
-  const tick = async (name = "database") => (await mf.getWorker(name)).scheduled({ cron: "* * * * *" })
-  const mark = async () => (await sql("SELECT v FROM core_meta WHERE k='moved'")).map(row => JSON.parse(row.v))
-  const browser = (path, init) => mf.dispatchFetch("https://core.test" + path, init)
-  const getObject = async key => (await mf.getR2Bucket("STORAGE_BUCKET", "object")).get(key)
-  const bucket = () => mf.getR2Bucket("STORAGE_BUCKET", "object")
-  return { object, database, unknown, late, stale, call, run, sql, tick, mark, browser, request, raw, getObject, bucket }
 }
 
 for (const [backend, skip] of backends) test("files and telemetry remain private after moving to " + backend, { skip }, async t => {
@@ -293,166 +160,6 @@ for (const [backend, skip] of backends) test("files and telemetry remain private
     "Content-Type": "application/json", "X-Blasto-User-Id": fullUser, "X-Fixture-Telemetry-Stream": "1" } })
   assert.equal(denied.status, 429)
   assert.equal(denied.headers.get("X-Fixture-Body-Read"), "false")
-})
-
-for (const [backend, skip] of backends) test("GitHub repository responses reuse and invalidate the direct cache, on " + backend, { skip, timeout: 120_000 }, async t => {
-  let listed = 0, created = 0
-  const project = name => ({ full_name: "example/" + name, name, private: true,
-    html_url: "https://github.com/example/" + name, owner: { login: "example" }, default_branch: "main" })
-  const github = async request => {
-    assert.equal(request.headers.get("Authorization"), "Bearer cache-fixture-token")
-    if (request.method === "POST" && new URL(request.url).pathname === "/user/repos") {
-      const payload = await request.json()
-      created++
-      return Response.json(project(payload.name), { status: 201 })
-    }
-    assert.equal(request.method, "GET")
-    assert.equal(new URL(request.url).pathname, "/user/repos")
-    listed++
-    return Response.json([project("core"), project("vibe"), ...(created ? [project("new-repo")] : [])])
-  }
-  const { object, database, late, run, sql } = await pair(t, backend, { github, httpDispatch: true })
-  for (const table of [...TABLES, "core_github_repos", "core_github_cache", "core_node_live", "core_job_live", "core_changes", "core_outbox"])
-    await sql("DELETE FROM " + table)
-  const connection = await object("/api/connections", { method: "POST",
-    body: { provider: "github", token: "cache-fixture-token" } })
-  assert.equal(connection.status, 200)
-  assert.equal((await run()).code, 0)
-  const results = await Promise.all([database("/api/github/repos?q=CORE"), late("/api/github/repos?q=vibe")])
-  assert.deepEqual(results.map(answer => [answer.status, answer.body.map(row => row.full_name)]),
-    [[200, ["example/core"]], [200, ["example/vibe"]]])
-  assert.equal(listed, 1)
-  assert.equal((await database("/api/github/repos", { headers: { "X-Blasto-User-Id": "other-user" } })).status, 403)
-  const newRepo = await database("/api/github/repos", { method: "POST", body: { name: "new-repo" } })
-  assert.deepEqual([newRepo.status, newRepo.body.full_name, created], [201, "example/new-repo", 1])
-  assert.equal((await database("/api/github/repos?q=new")).body[0].full_name, "example/new-repo")
-  assert.equal(listed, 2)
-  assert.equal((await database("/api/connections/" + connection.body.id, { method: "PATCH", body: { account_label: "New label" } })).status, 200)
-  assert.deepEqual(await sql("SELECT full_name FROM core_github_repos WHERE owner_user_id='owner'"), [])
-  assert.equal((await database("/api/github/repos?q=core")).body[0].full_name, "example/core")
-  assert.equal(listed, 3)
-})
-
-for (const [backend, skip] of backends) test("GitHub pulls preserve job metadata and commit provider admission on " + backend, { skip, timeout: 120_000 }, async t => {
-  const repo = "octo/source", pr = `https://github.com/${repo}/pull/42`, path = `/repos/${repo}/pulls`
-  const requests = []
-  let providerCheckpoint, merged = false
-  const { object, database, late, run, sql } = await pair(t, backend, { ttl: "120", httpDispatch: true, github: async request => {
-    const endpoint = new URL(request.url)
-    const isMerge = request.method === "PUT" && endpoint.pathname === path + "/42/merge"
-    if (isMerge) assert.deepEqual(await request.json(), { sha: "head" })
-    requests.push([request.method, endpoint.pathname])
-    const checkpoint = providerCheckpoint
-    providerCheckpoint = undefined
-    if (checkpoint) {
-      checkpoint.arrived.resolve([request.method, endpoint.pathname])
-      await checkpoint.reply.promise
-    }
-    if (isMerge) {
-      merged = true
-      return Response.json({ merged: true, sha: "merge-commit" })
-    }
-    if (request.method === "POST" && endpoint.pathname === path) {
-      return Response.json({ number: 43 })
-    }
-    if (endpoint.pathname === path) return Response.json([{ number: 42, title: "A pull request" }])
-    assert.equal(endpoint.pathname, path + "/42")
-    return Response.json({ number: 42, state: merged ? "closed" : "open", merged, title: "A pull request",
-      head: { sha: "head", ref: "change" }, merge_commit_sha: merged ? "merge-commit" : null })
-  } })
-  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
-  const audit = async action => (await sql("SELECT data FROM core_audit WHERE user_id='owner' AND kind='trust' ORDER BY id"))
-    .map(row => JSON.parse(row.data)).filter(row => row.action === action && row.decision === "allow")
-  const checkMergeAdmission = async count => {
-    const admitted = await audit("github.merge")
-    assert.equal(admitted.length, count)
-    assert.ok(admitted.every(entry => entry.outputs?.committed && entry.outputs.approval_id))
-  }
-  // Drive other Worker and database calls from the test while GitHub holds its reply.
-  async function whileProviderWaits(start, expectedCall, check) {
-    const arrived = Promise.withResolvers(), reply = Promise.withResolvers()
-    t.signal.addEventListener("abort", reply.resolve, { once: true })
-    providerCheckpoint = { arrived, reply }
-    const response = start()
-    try {
-      const call = await Promise.race([arrived.promise, response.then(() => {
-        assert.fail("Core responded before reaching the GitHub fixture")
-      })])
-      assert.deepEqual(call, expectedCall)
-      await check()
-    } finally {
-      providerCheckpoint = undefined
-      reply.resolve()
-      t.signal.removeEventListener("abort", reply.resolve)
-      await response.catch(() => {})
-    }
-    return response
-  }
-  const post = (body, token) => ({ method: "POST", body, token })
-  const api = async (send, path, input, status = 200) => {
-    const answer = await send(path, input)
-    assert.equal(answer.status, status, JSON.stringify({ path, body: answer.body, providerCalls: requests.length }))
-    return answer.body
-  }
-  await api(object, "/api/projects/default", { method: "PUT", body: { repos: [repo] } })
-  const connection = await api(object, "/api/connections", post({ provider: "github", token: "pulls-fixture-token" }))
-  const { token } = await api(object, "/api/nodes/tokens", post({}))
-  await api(object, "/api/nodes/register", post({ node_id: "pr-worker", providers: ["codex"] }, token))
-  await api(object, "/api/tasks/submit", post({ id: "linked-job", prompt: "A reviewed task", repo }))
-  const { lease_id } = await api(object, "/api/nodes/pr-worker/claim", post({}, token))
-  await api(object, "/api/nodes/pr-worker/complete", post({ lease_id, status: "review", pr_url: pr }, token))
-  const move = await run("--skip-backup")
-  assert.equal(move.code, 0, move.lines.join("\n"))
-
-  const pulls = "/api/github/pulls", target = { repo, number: 42, task_id: "linked-job" }
-  const job = () => api(late, "/api/jobs/linked-job")
-  const unlink = () => api(late, pulls + "/link", post({ ...target, number: null }))
-  assert.deepEqual(await api(database, `${pulls}?repo=${repo}&account_id=${connection.id}`), [{ number: 42, title: "A pull request" }])
-  await api(database, `${pulls}?repo=octo/forbidden`, undefined, 400)
-  await api(database, `${pulls}?repo=${repo}&account_id=missing`, undefined, 403)
-  assert.deepEqual(await api(database, pulls + "/link", post(target)), { ok: true })
-  const linked = await job()
-  assert.deepEqual([linked.pr, linked.pr_head, linked.branch], [pr, "head", "change"])
-
-  const merge = status => api(database, pulls + "/merge", post({ ...target, sha: "head" }), status)
-  const mergeCall = ["PUT", path + "/42/merge"]
-  assert.deepEqual(await whileProviderWaits(() => merge(), mergeCall, () => checkMergeAdmission(1)),
-    { merged: true, sha: "merge-commit" })
-  const completed = await job()
-  assert.deepEqual([completed.status, completed.merge_status, completed.merge_commit, completed.pr_head],
-    ["review", "merged", "merge-commit", "head"])
-  assert.equal((await audit("github.merge")).length, 1)
-
-  const beforeUnlink = requests.length
-  await unlink()
-  assert.equal(requests.length, beforeUnlink)
-  assert.equal((await job()).pr_unlinked, true)
-  await api(database, pulls + "/link", post(target))
-  await whileProviderWaits(() => api(database, pulls + "/link", post(target), 409), ["GET", path + "/42"], unlink)
-  const unlinked = await job()
-  assert.deepEqual([unlinked.pr, unlinked.pr_unlinked, unlinked.merge_status], [undefined, true, undefined])
-
-  await whileProviderWaits(() => merge(409), mergeCall, async () => {
-    await api(late, "/api/connections/" + connection.id, { method: "PATCH", body: { token: "pulls-replacement-token" } })
-    await checkMergeAdmission(2)
-  })
-  assert.equal(requests.filter(([method]) => method === "PUT").length, 2)
-  assert.equal((await audit("github.merge")).length, 2)
-  assert.equal((await job()).pr_unlinked, true)
-
-  const [{ data: projectData }] = await sql("SELECT data FROM core_projects WHERE id='default'")
-  const beforeProjectChange = requests.length
-  await whileProviderWaits(() => api(database, `${pulls}?repo=${repo}`, undefined, 400), ["GET", path],
-    () => sql("UPDATE core_projects SET data=?,revision=revision+1 WHERE id='default'",
-      [JSON.stringify({ ...JSON.parse(projectData), repos: ["octo/other"] })]))
-  assert.equal(requests.length, beforeProjectChange + 1)
-  await sql("UPDATE core_projects SET data=?,revision=revision+1 WHERE id='default'", [projectData])
-
-  const openPull = () => api(database, `/api/vcs/prs?repo=${repo}`, post({ title: "VCS pull", head: "change", base: "main" }))
-  assert.deepEqual(await whileProviderWaits(openPull, ["POST", path], async () => {
-    assert.equal((await audit("vcs.review")).length, 1)
-  }), { number: 43 })
-  assert.equal((await audit("vcs.review")).length, 1)
 })
 
 for (const [backend, skip] of backends) test("Core update commits its deployment record before dispatch on " + backend, { skip }, async t => {
@@ -1158,127 +865,6 @@ for (const [backend, skip] of backends) test("VCS dispatches authorized provider
   assert.deepEqual(upstream, [["POST", "/2.0/repositories/octo/source/pipelines/%7Brun%7D/steps/%7Bstep%7D/start"]])
 })
 
-for (const [backend, skip] of backends) test("connector settings use the selected database on " + backend, { skip, timeout: 120_000 }, async t => {
-  const upstream = [], github = { access_token: "github-settings-token", refresh_token: "github-settings-refresh", expires_in: 30 }
-  const { object, database, late, run, sql } = await pair(t, backend, {
-    httpDispatch: true,
-    extraBindings: { BLASTO_CONNECTOR_KEY: "settings-fixture-key", BLASTO_OAUTH_GITHUB_CLIENT_ID: "settings-client",
-      BLASTO_OAUTH_GITHUB_CLIENT_SECRET: "github-settings-secret" },
-    outbound: async request => {
-      if (request.url.startsWith("https://license.test/")) return
-      upstream.push(request.url)
-      return request.url === "https://github.com/login/oauth/access_token" ? Response.json(github) : Response.error()
-    },
-  })
-  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
-  async function ok(send, path, request, status = 200) {
-    const answer = await send(path, request)
-    assert.equal(answer.status, status, JSON.stringify([path, answer.body]))
-    return answer.body
-  }
-  const writes = (method, body = {}, headers) => ({ method, body, headers })
-  const bob = { "X-Blasto-User-Id": "settings-bob" }
-  const openai = "openai-settings-1234"
-  await ok(object, "/api/users", writes("POST", { id: "settings-bob", username: "settings-bob" }))
-  const { token: bobToken } = await ok(object, "/api/users/settings-bob/token", writes("POST"))
-  const saved = await ok(object, "/api/connections", writes("POST", { provider: "openai", token: openai }))
-  const oauth = "/api/connectors/oauth/github/"
-  const { state } = await ok(object, oauth + "start", writes("POST", { account_label: "Repository account" }))
-  const { account } = await ok(object, oauth + "callback", writes("POST", { state, code: "settings-code" }))
-  assert.equal(upstream.length, 1)
-  const providers = await ok(object, "/api/connectors/providers")
-  const catalog = await ok(object, "/api/connections/catalog")
-  const emptyCustom = await ok(object, "/api/connectors/custom")
-  const move = await run("--skip-backup")
-  assert.equal(move.code, 0, move.lines.join("\n"))
-  upstream.length = 0
-
-  await t.test("catalogs, saved accounts and GitHub metadata preserve their shapes and user scope", async () => {
-    assert.deepEqual(await ok(database, "/api/connectors/providers"), providers)
-    assert.deepEqual(await ok(database, "/api/connections/providers"), providers)
-    assert.deepEqual(await ok(database, "/api/connections/catalog"), catalog)
-    assert.deepEqual(await ok(database, "/api/github/app"), { client_id: "settings-client" })
-    const status = await ok(database, "/api/github/status?account_id=" + account.id)
-    assert.deepEqual([status.connected, status.login, status.auth_mode, status.token_masked], [true, "Repository account", "oauth", "****"])
-    await ok(late, "/api/github/status?account_id=" + account.id, { headers: bob }, 403)
-    const connections = await ok(late, "/api/connections")
-    assert.deepEqual(connections.connections.map(entry => entry.id).sort(), [account.id, saved.id].sort())
-    assert.deepEqual(await ok(late, "/api/connections", { headers: bob }), { connections: [] })
-    assert.equal((await ok(late, "/api/connections/context")).connections[0].id, saved.id)
-    assert.doesNotMatch(JSON.stringify(connections), /openai-settings|github-settings-/)
-    await ok(late, "/api/connections/" + saved.id, writes("PATCH", { account_label: "Other user's account" }, bob), 404)
-    await ok(database, "/api/connections", { token: "wrong" }, 401)
-  })
-
-  await t.test("local credential edits are isolated and visible from another Worker", async () => {
-    const [patched, other] = await Promise.all([
-      ok(database, "/api/connections/" + saved.id, writes("PATCH", { account_label: "Private" })),
-      ok(late, "/api/connections", writes("POST", { provider: "openai", token: "secondary-settings-4567" }, bob)),
-    ])
-    assert.equal(patched.account_label, "Private")
-    assert.deepEqual((await ok(database, "/api/connections", { headers: bob })).connections.map(entry => entry.id), [other.id])
-    assert.equal((await ok(late, "/api/connections")).connections.find(entry => entry.id === saved.id).account_label, "Private")
-
-    const { connector } = await ok(database, "/api/connectors/custom", writes("POST", {
-      type: "rest", url: "https://connector.test", auth_mode: "bearer", token: "custom-settings-token", account_label: "Private REST",
-    }))
-    const path = "/api/connectors/custom/" + connector.id
-    await ok(late, path, writes("PATCH", { account_label: "Updated REST" }))
-    const custom = await ok(database, "/api/connectors/custom")
-    assert.equal(custom.custom[0].account_label, "Updated REST")
-    assert.doesNotMatch(JSON.stringify(custom), /custom-settings-token/)
-    assert.deepEqual(await ok(late, "/api/connectors/custom", { headers: bob }), emptyCustom)
-    await ok(late, path, { method: "DELETE" })
-    assert.deepEqual(await ok(database, "/api/connectors/custom"), emptyCustom)
-
-    const snapshot = await ok(database, "/api/connectors/apple/device-bridge", writes("POST", { snapshot: { events: [] } }))
-    assert.deepEqual(snapshot.synced, { events: 0 })
-    assert.equal((await ok(late, "/api/connectors/apple/device-bridge")).mode, "snapshot")
-    const secrets = await sql("SELECT value FROM core_secrets WHERE kind IN ('connections','connectors')")
-    assert.ok(secrets.length > 0)
-    assert.doesNotMatch(JSON.stringify(secrets), /openai-settings|github-settings-token|secondary-settings/)
-  })
-
-  await t.test("version-control and AI settings work without upstream calls", async () => {
-    assert.deepEqual((await ok(database, "/api/vcs/providers")).providers, ["github", "bitbucket", "origin"])
-    assert.deepEqual(await ok(database, "/api/vcs/bindings", writes("POST", { product: "bots", repo: "example/project" })),
-      { bots: { provider: "github", repo: "example/project" } })
-    assert.deepEqual(await ok(late, "/api/vcs/bindings", { headers: bob }), {})
-    assert.deepEqual(await ok(late, "/api/vcs/bindings?product=bots", { method: "DELETE" }), {})
-
-    const global = "/api/ai/keys/global/openai", personal = "/api/ai/keys/user/openai"
-    await ok(database, global, writes("PUT", { api_key: "global-settings-4321" }))
-    const key = await ok(late, personal, writes("PUT", { api_key: "personal-settings-9876" }, bob))
-    assert.deepEqual(await ok(database, personal, { headers: bob }), key)
-    assert.doesNotMatch(JSON.stringify(key), /personal-settings-/)
-    await ok(database, global, writes("DELETE"))
-    await ok(late, personal, writes("DELETE", {}, bob))
-    assert.ok(Array.isArray((await ok(database, "/api/ai/models")).providers))
-    const voice = await ok(database, "/api/voice-models", writes("PUT", { default_model: "grok-voice" }, bob))
-    assert.deepEqual(await ok(late, "/api/voice-models", { headers: bob }), voice)
-    assert.notEqual((await ok(late, "/api/voice-models")).default_model, voice.default_model)
-    const attemptedDelegation = { token: bobToken, headers: { "X-Blasto-User-Id": "owner" } }
-    assert.deepEqual(await ok(database, "/api/voice-models", attemptedDelegation), voice)
-    const [stored] = await sql("SELECT data FROM core_users WHERE id=?", ["settings-bob"])
-    const user = JSON.parse(stored.data)
-    user.user.core_role = "viewer"
-    await sql("UPDATE core_users SET data=?,revision=revision+1 WHERE id=?", [JSON.stringify(user), "settings-bob"])
-    await ok(database, "/api/voice-models", attemptedDelegation, 403)
-
-    await ok(database, "/api/workers-ai/connect", writes("POST", { account_id: "bob-account", token: "workers-settings-token" }, bob))
-    assert.deepEqual(await ok(late, "/api/workers-ai/status", { headers: bob }), { connected: true, account_id: "bob-account", token_masked: "****" })
-    assert.equal((await ok(late, "/api/workers-ai/status")).connected, false)
-    await ok(late, "/api/workers-ai/disconnect", writes("POST", {}, bob))
-    assert.equal((await ok(database, "/api/workers-ai/status", { headers: bob })).connected, false)
-
-    for (const [path, method] of [["/api/connectors/accounts/" + account.id + "/test", "GET"],
-      ["/api/connectors/mail/send", "PUT"], ["/api/github/pulls/merge", "GET"]])
-      assert.deepEqual(await database(path, method === "GET" ? {} : writes(method)), { status: 503, retry: "5", body: unavailable })
-    assert.deepEqual(upstream, [])
-    assert.deepEqual(await sql("SELECT id FROM core_outbox WHERE topic='oauth'"), [])
-  })
-})
-
 for (const [backend, skip] of backends) test("Connections OAuth spends its state before exchange on " + backend, { skip }, async t => {
   const base = "/api/connections/oauth/github/", user = "oauth-tenant", exchanges = []
   let revoke
@@ -1499,16 +1085,15 @@ for (const [backend, skip] of backends) test("Hub dispatch commits approval and 
   assert.deepEqual((await expect(late, "/api/connectors/accounts")).accounts, [])
 })
 
-for (const [backend, skip] of backends) test("shared connector grants recheck the recipient and saved action on " + backend, { skip }, async t => {
+for (const [backend, skip] of backends) test("shared connector grants recheck the recipient and saved action on " + backend, { skip, timeout: 120_000 }, async t => {
   const shares = "/api/connectors/shares", shared = "/api/connectors/shared", sent = []
-  const credential = "fixture-shared-credential"
-  let historyBeforeDispatch, inspect, revoke
+  const credential = "fixture-shared-credential", provider = providerGate(t)
   const { object, database, late, run, sql } = await pair(t, backend, {
+    httpDispatch: true,
     extraBindings: { BLASTO_CONNECTOR_KEY: "fixture-share-encryption" },
     github: async request => {
       sent.push([request.method, new URL(request.url).pathname, request.headers.get("Authorization")])
-      historyBeforeDispatch = (await inspect()).history.map(entry => entry.event)
-      await revoke?.()
+      await provider.arrive()
       return Response.json({ name: "src", path: "src", content: credential })
     },
   })
@@ -1516,7 +1101,7 @@ for (const [backend, skip] of backends) test("shared connector grants recheck th
   const post = (body = {}, token) => ({ method: "POST", body, token })
   async function expect(send, path, request, status = 200) {
     const answer = await send(path, request)
-    assert.equal(answer.status, status, JSON.stringify({ path, body: answer.body, providerCalls: sent.length, historyBeforeDispatch }))
+    assert.equal(answer.status, status, JSON.stringify({ path, body: answer.body, providerCalls: sent.length }))
     return answer.body
   }
   const recipient = "connector-recipient"
@@ -1528,23 +1113,25 @@ for (const [backend, skip] of backends) test("shared connector grants recheck th
   const moved = await run("--skip-backup")
   assert.equal(moved.code, 0, moved.lines.join("\n"))
 
-  inspect = () => expect(database, shares)
+  const history = async () => (await expect(database, shares)).history.map(entry => entry.event)
   assert.deepEqual((await expect(late, shared, { token })).grants, [grant])
   await expect(late, shares, post(request, token), 403)
   const read = post({ id: grant.id, action: "pull", input: { path: "src" } }, token)
-  const answer = await expect(late, shared, read)
+  const answer = await provider.during(() => expect(late, shared, read), async () => {
+    assert.deepEqual(await history(), ["grant", "request"])
+  })
   assert.equal(answer.result.path, "src")
   assert.doesNotMatch(JSON.stringify(answer), new RegExp(credential))
-  assert.deepEqual(historyBeforeDispatch, ["grant", "request"])
-  assert.deepEqual((await inspect()).history.map(entry => entry.event), ["grant", "request", "completed"])
+  assert.deepEqual(await history(), ["grant", "request", "completed"])
 
-  revoke = () => expect(database, shares, post({ revoke: grant.id }))
-  await expect(late, shared, read, 403)
-  assert.deepEqual(historyBeforeDispatch, ["grant", "request", "completed", "request"])
+  await provider.during(() => expect(late, shared, read, 403), async () => {
+    assert.deepEqual(await history(), ["grant", "request", "completed", "request"])
+    await expect(database, shares, post({ revoke: grant.id }))
+  })
   assert.deepEqual((await expect(late, shared, { token })).grants, [])
   await expect(late, shared, read, 403)
   assert.deepEqual(sent, Array.from({ length: 2 }, () => ["GET", "/repos/example/core/contents/src", "Bearer " + credential]))
-  assert.deepEqual((await inspect()).history.map(entry => entry.event), ["grant", "request", "completed", "request", "revoke"])
+  assert.deepEqual(await history(), ["grant", "request", "completed", "request", "revoke"])
 })
 
 for (const [backend, skip] of backends) test("1Password reads use the migrated private workspace on " + backend, { skip }, async t => {
