@@ -510,6 +510,8 @@ export function connectorPlan(value: string): string {
         }
         if (provider === "paypal" || provider === "ups") { more = ",\"style\":\"basic\""; }
         if (provider === "paypal" && sandbox) { from = "https://api-m.paypal.com"; to = "https://api-m.sandbox.paypal.com"; }
+        // These have no small request to read. The sign-in itself proves the details.
+        if (test && !seller && provider !== "paypal") { more = more + ",\"signed_in\":true"; }
     } else if (provider === "trello") {
         const missing = absent(m, "api_key");
         if (missing !== "") { return refusal(missing, ""); }

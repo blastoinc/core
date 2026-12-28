@@ -392,6 +392,7 @@ async function operation(a: Account, route: string, method: string, d: Data, bas
     token = await signIn(plan.address, { grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion })
     exchanged = true
   }
+  if (plan.signed_in) return { signed_in: exchanged }
   const ops: Data = entryOf(p)?.operations || {}
   let url: string,
     body = d.input || {}
@@ -400,8 +401,6 @@ async function operation(a: Account, route: string, method: string, d: Data, bas
     url = (action === "profile" && plan.profile) || ops[action]
     method = "GET"
     if (url.includes(" ")) [method, url] = url.split(" ")
-    // The service has no small request to read, and the sign-in already proved the details.
-    if (method === "SIGNIN") return { signed_in: exchanged }
     if (plan.query) body = { query: plan.query }
     else if (plan.body) body = plan.body
     if (p === "dropbox") body = null
