@@ -92,9 +92,10 @@
     ],
     "archives": {
       "module": "cloudflare/src/db/job_archive.ts",
+      "cron": "0 * * * *",
       "rules": ["jobArchivePlan", "jobArchiveTerminal", "jobDependencyStatuses"],
       "rule": "One archive pass moves up to 25 jobs that entered completed or stopped more than seven days ago. Entering a terminal status records finished_at, and reopening the job clears it. A previously stored direct job can age from a known updated_at. Imported jobs without a known timestamp have no archive eligibility. The move checks the source's revision and queue position, copies the record, removes the source and live text, and advances its project's change revision in one atomic write. Archived events, dependency rows and split values keep their existing keys. Claims resolve prerequisite statuses from live jobs and the archive. New submissions refuse IDs that still belong to an archive record.",
-      "tests": ["cloudflare/test/job_archive_direct.test.mjs"]
+      "tests": ["cloudflare/test/job_archive_direct.test.mjs", "cloudflare/test/job_archive_cron_direct.test.mjs"]
     },
     "unit": {
       "module": "cloudflare/src/db/unit.ts",

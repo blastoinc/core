@@ -1,17 +1,27 @@
 // What Core does by the clock once the database holds its data. Until then the Durable Object's alarm does it.
 import type { Env } from "./index"
+import { archiveJobs } from "./db/job_archive"
 import { drain } from "./db/outbox"
 import { withFleet } from "./db/request"
 import { serves } from "./db/serve"
 import { openStore, StorageUnavailable } from "./db/store"
 
-/** Every minute: give back the jobs of workers that stopped reporting, drop memory import previews that expired and live text nobody writes any more, and do the outbox work that waits. */
-export async function scheduled(_: ScheduledController, env: Env) {
+export async function scheduled(event: ScheduledController, env: Env) {
   // A database that may not be served yet is left alone, as for a request. The requests say so with 503.
   const mode = await serves(env).catch(error => {
     if (!(error instanceof StorageUnavailable)) throw error
   })
   if (mode !== "database") return
+  if (event.cron === "0 * * * *") {
+    const store = await openStore(env)
+    try {
+      await archiveJobs(store, event.scheduledTime)
+    } finally {
+      await store.close()
+    }
+    return
+  }
+  // Minute maintenance recovers stale leases and clears expired scratch state before the outbox.
   await withFleet(env, [], fleet => {
     fleet.expireStaleLeases()
     fleet.expireContextPreviews()

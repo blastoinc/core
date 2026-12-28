@@ -18,6 +18,7 @@ import { fleetCalls, withFleet } from "./request"
 import { updateReviews } from "../review"
 import { hash } from "../auth"
 import { archiveJobs } from "./job_archive"
+import { scheduled } from "../background"
 
 type Row = Record<string, SqlValue>
 // A statement as the tests write it: plain SQL, or one of the portable builders.
@@ -359,6 +360,7 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
 }
 
 export default {
+  scheduled: (event: ScheduledController, env: StoreEnv) => scheduled(event, env as Env),
   async fetch(request: Request, env: StoreEnv): Promise<Response> {
     const { op, input } = await request.json<{ op: string; input: unknown }>()
     let store: Store | undefined
