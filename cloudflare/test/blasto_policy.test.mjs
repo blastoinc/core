@@ -44,6 +44,27 @@ test("the shipped program answers every Blasto test and every operation has one"
   assert.ok(count > 900, String(count))
 })
 
+test("every fleet method that waits on another service is one the database refuses to repeat", () => {
+  const source = readFileSync(new URL("src/fleet.ts", root), "utf8")
+  const lines = source.slice(source.indexOf("export class Fleet")).split("\n"), methods = new Map()
+  let current
+  for (const line of lines) {
+    const found = /^  ((?:private |static |async )*)([A-Za-z_]+)\(/.exec(line)
+    if (found) methods.set(current = found[2], { waits: found[1].includes("async"), body: "" })
+    else if (current) methods.get(current).body += line + "\n"
+  }
+  // These wait only on encryption, hashing and Core's own state.
+  const inside = ["encrypt", "loadConnections", "keySettings", "prepareWorkersAI", "saveConnections", "schedule"]
+  const outside = name => api.holds("storeOutside", name)
+  const waiting = [...methods].filter(([, method]) => method.waits).map(([name]) => name)
+  assert.ok(waiting.length >= 17, String(waiting))
+  for (const name of waiting) assert.ok(outside(name) !== inside.includes(name), name + " is not classified")
+  // A method that starts one of them is refused as well.
+  for (const [name, { body }] of methods)
+    if ([...methods.keys()].some(other => outside(other) && body.includes("this." + other + "(")))
+      assert.ok(outside(name), name + " starts work outside Core")
+})
+
 test("the Worker asks its own program for every policy operation", () => {
   const files = [...["src/", "src/db/"].flatMap((directory) => readdirSync(new URL(directory, root)).map((name) => directory + name)),
     "sso-broker/src/keys.ts", "sso-broker/src/validate.ts"]

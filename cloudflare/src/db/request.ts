@@ -4,7 +4,7 @@ import { Fleet } from "../fleet"
 import { unitState } from "../fleet_state"
 import type { Env } from "../index"
 import { seal, unseal } from "../vault"
-import { decide } from "../blasto-policy"
+import { decide, holds } from "../blasto-policy"
 import { Conflict, openStore, retrying, type Store } from "./store"
 import { NotLoaded, Unit, type Tools } from "./unit"
 
@@ -57,28 +57,67 @@ export function serviceTools(env: Env, store: Store): Tools {
 export async function withFleet<T>(env: Env, sections: string[], work: (fleet: Fleet, unit: Unit) => T | Promise<T>): Promise<T> {
   const store = await openStore(env)
   try {
-    const tools = serviceTools(env, store), names = new Set(sections)
-    return await retrying(async () => {
-      for (let round = 1; ; round++) {
-        const unit = await Unit.open(store, names, tools)
-        let value: T | undefined, failed: { error: unknown } | undefined
-        try {
-          value = await work(Fleet.on(env, unitState(unit)), unit)
-        } catch (error) {
-          failed = { error }
-        }
-        // The work may have caught the refusal itself and carried on as if the state were empty.
-        const section = unit.missing
-        if (section === undefined) {
-          if (failed) throw failed.error
-          await unit.commit()
-          return value as T
-        }
-        if (decide("storeWiden", { known: names.has(section), round }) !== "again") throw failed?.error ?? new NotLoaded(section)
-        names.add(section)
-      }
-    })
+    return await onStore(store, env, serviceTools(env, store), new Set(sections), work)
   } finally {
     await store.close()
   }
+}
+
+/** withFleet on a store that is already open. `names` grows by what the work reached for. */
+function onStore<T>(store: Store, env: Env, tools: Tools, names: Set<string>, work: (fleet: Fleet, unit: Unit) => T | Promise<T>): Promise<T> {
+  return retrying(async () => {
+    for (let round = 1; ; round++) {
+      const unit = await Unit.open(store, names, tools)
+      let value: T | undefined, failed: { error: unknown } | undefined
+      try {
+        value = await work(Fleet.on(env, unitState(unit)), unit)
+      } catch (error) {
+        failed = { error }
+      }
+      // The work may have caught the refusal itself and carried on as if the state were empty.
+      const section = unit.missing
+      if (section === undefined) {
+        if (failed) throw failed.error
+        await unit.commit()
+        return value as T
+      }
+      if (decide("storeWiden", { known: names.has(section), round }) !== "again") throw failed?.error ?? new NotLoaded(section)
+      names.add(section)
+    }
+  })
+}
+
+/** The fleet logic as code on either storage calls it: the same methods, each answering later. */
+export type FleetCalls = {
+  [K in keyof Fleet as Fleet[K] extends (...args: any[]) => any ? K : never]:
+    Fleet[K] extends (...args: infer A) => infer R ? (...args: A) => Promise<Awaited<R>> : never
+}
+
+// The fields of the fleet document each method was seen to use, so its next call loads them at once.
+// Only those are remembered: there is a fixed number of them, while saved keys are named by callers.
+const seen = new Map<string, Set<string>>()
+
+/**
+ * The fleet logic on the database for one request. Each method call is one piece of work with its
+ * own state, committed when the method returns, as each is one transaction on the Durable Object.
+ * Calls take turns, since a store does one thing at a time.
+ *
+ * A piece of work may run more than once, so a method that reaches outside Core's own data is
+ * refused, as the storeOutside rule names them. Those stay on the Durable Object until each is
+ * split into the state it reads, the call it makes and the state it writes.
+ */
+export function fleetCalls(env: Env, store: Store): FleetCalls {
+  const tools = serviceTools(env, store)
+  let turn: Promise<unknown> = Promise.resolve()
+  return new Proxy({}, {
+    get: (_, method) => (...args: unknown[]) => {
+      const name = String(method), names = new Set(seen.get(name))
+      if (holds("storeOutside", name)) return Promise.reject(new TypeError(name + " reaches outside Core and is not run on the database"))
+      const call = turn.then(() => onStore(store, env, tools, names, fleet => (fleet as any)[name](...args)))
+      turn = call.then(() => {
+        seen.set(name, new Set([...names].filter(section => section.startsWith("doc:"))))
+      }, () => {})
+      return call
+    },
+  }) as FleetCalls
 }

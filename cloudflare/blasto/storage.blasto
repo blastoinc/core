@@ -192,6 +192,14 @@ export function storeWiden(value: string): string {
     return round >= 1 && round < 32 ? "again" : "stop";
 }
 
+/// Whether a method of the fleet logic reaches outside Core's own data: an AI provider, a version
+/// control host, a connector, a container or the object store. The database runs a method again
+/// when it lost a race or needed more state, and such a method may not simply run again, so the
+/// database refuses to run it as one piece of work.
+export function storeOutside(method: string): string {
+    return "workersAI providerChat postChat routeAI exchangeChat renewOAuth refreshOAuth connectionRequest launch vcs github intake".split(" ").includes(method) ? "true" : "false";
+}
+
 /// What the Durable Object does with a call while Core's data moves to the database. `/kind` is
 /// "request", or "alarm" or "wait" for work the Durable Object starts itself. `/configured` is the
 /// length of the migration secret and `/match` whether the caller presented it. Answers "pass",

@@ -118,6 +118,25 @@ for (const [backend, skip] of backends) test("the fleet logic on request-scoped 
     assert.equal((await node("n1")).retry_at, 15)
   })
 
+  await t.test("each call of the fleet logic is its own piece of work", async () => {
+    const calls = groups => ok("calls", { groups })
+    const before = (await rows("SELECT revision FROM core_nodes WHERE id='n1'"))[0].revision
+    // Two writes and a read, one after another on one store. Each write is committed before the next call.
+    const [[first], [second], [read]] = await calls([[["saveFileNodes", { n1: { retry_at: 21 } }]], [["saveFileNodes", { n1: { retry_at: 22 } }]], [["get", "owner"]]])
+    assert.deepEqual([first, second, read], [null, null, input.credentials.owner])
+    assert.equal((await node("n1")).retry_at, 22)
+    assert.equal((await rows("SELECT revision FROM core_nodes WHERE id='n1'"))[0].revision, Number(before) + 2)
+    // Calls started together take turns, and a call that fails leaves the others alone.
+    const [together] = await calls([[["saveFileNodes", { n1: { retry_at: 23 } }], ["noSuchMethod"], ["ensureProject", "turns"], ["saveFileNodes", { n1: { retry_at: 24 } }]]])
+    assert.deepEqual([together[0], together[2], together[3]], [null, null, null])
+    assert.match(together[1].threw, /not a function/)
+    assert.equal((await node("n1")).retry_at, 24)
+    assert.equal((await rows("SELECT COUNT(*) AS n FROM core_projects WHERE id='turns'"))[0].n, 1)
+    // A method that calls another service is refused: a piece of work may run twice.
+    const [[outside]] = await calls([[["github", "/api/github/repos", "GET", {}]]])
+    assert.match(outside.threw, /reaches outside Core/)
+  })
+
   await t.test("a request encrypts file server secrets as the fleet logic does", async () => {
     const stored = async node => JSON.parse((await rows("SELECT value FROM core_secrets WHERE original_key=?", ["file_secret:" + node]))[0].value)
     const local = async () => (await rows("SELECT value FROM core_secrets WHERE original_key=?", ["local_key"]))[0]?.value

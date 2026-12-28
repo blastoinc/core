@@ -11,7 +11,7 @@ import { NotLoaded, Unit, type Tools } from "./unit"
 import { Fleet } from "../fleet"
 import { unitState } from "../fleet_state"
 import type { Env } from "../index"
-import { withFleet } from "./request"
+import { fleetCalls, withFleet } from "./request"
 
 type Row = Record<string, SqlValue>
 // A statement as the tests write it: plain SQL, or one of the portable builders.
@@ -57,6 +57,16 @@ async function called(fleet: any, calls: [string, ...unknown[]][], swallow = fal
 }
 
 const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => Promise<unknown>> = {
+  // Methods of the fleet logic called one after another on the request's store, each its own piece of work.
+  // Calls in one inner list are started together. A call that fails is answered with its message.
+  async calls(store, { groups }, env) {
+    const fleet: any = fleetCalls(env as Env, store), results = []
+    for (const group of groups as [string, ...unknown[]][][])
+      results.push(await Promise.all(group.map(([method, ...args]) =>
+        fleet[method](...args.map(revive)).then(plain, (error: Error) => ({ threw: String(error?.message ?? error) })))))
+    return results
+  },
+
   // A whole request as the service runs it: its own store, state, encryption and retries. `set` writes
   // paths of the fleet document. `between` is another request that commits during the first try.
   // `fail` is work that fails after it made its changes.
