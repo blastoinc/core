@@ -240,48 +240,52 @@ export async function smtpDeliver(config: Record<string, any>, payload: Payload,
   let decoder = new TextDecoder()
   const encoder = new TextEncoder()
   let buffer = ""
-  // A reply can arrive in pieces. Its last line has a space after the code, and every line before it a hyphen.
-  const read = async () => {
-    let end: RegExpExecArray | null
-    while (!(end = /^\d{3}(?: [^\r\n]*)?\r?\n/m.exec(buffer))) {
+  const line = async () => {
+    let end: number
+    while ((end = buffer.indexOf("\n")) < 0) {
       const { value, done } = await reader.read()
       if (done || buffer.length > 100_000) throw Error("smtp")
       buffer += decoder.decode(value, { stream: true })
     }
-    const reply = end[0]
-    buffer = buffer.slice(end.index + reply.length)
-    return reply
+    const out = buffer.slice(0, end).replace(/\r$/, "")
+    buffer = buffer.slice(end + 1)
+    return out
   }
-  const cmd = async (line: string) => {
-    await writer.write(encoder.encode(line + "\r\n"))
-    return read()
-  }
-  const expect = (reply: string, code: string) => {
-    if (!reply.startsWith(code)) throw Error("smtp")
-  }
-  try {
-    expect(await read(), "220")
-    expect(await cmd("EHLO blasto.core"), "250")
-    expect(await cmd("STARTTLS"), "220")
-    // Nothing may arrive before encryption starts, or it could be someone else speaking.
-    if (buffer) throw Error("smtp")
-    reader.releaseLock()
-    writer.releaseLock()
-    socket = socket.startTls()
-    reader = socket.readable.getReader()
-    writer = socket.writable.getWriter()
-    decoder = new TextDecoder()
-    expect(await cmd("EHLO blasto.core"), "250")
-    expect(await cmd("AUTH LOGIN"), "334")
-    expect(await cmd(base64(config.username || config.from || payload.from.email)), "334")
-    expect(await cmd(base64(config.password || config.app_password)), "235")
-    expect(await cmd("MAIL FROM:<" + payload.from.email + ">"), "250")
-    expect(await cmd("RCPT TO:<" + payload.to + ">"), "250")
-    expect(await cmd("DATA"), "354")
+  const lines: Record<string, () => string> = {
+    hello: () => "EHLO blasto.core",
+    encrypt: () => "STARTTLS",
+    "hello again": () => "EHLO blasto.core",
+    "sign in": () => "AUTH LOGIN",
+    user: () => base64(config.username || config.from || payload.from.email),
+    password: () => base64(config.password || config.app_password),
+    from: () => "MAIL FROM:<" + payload.from.email + ">",
+    to: () => "RCPT TO:<" + payload.to + ">",
+    data: () => "DATA",
     // A line with only a dot ends the message, so a line of the text that starts with one gets a second.
-    expect(await cmd(mime(payload).replace(/\r?\n/g, "\r\n").replace(/^\./gm, "..") + "\r\n."), "250")
-    // The server has the message now, so a problem with the goodbye does not matter.
-    await cmd("QUIT").catch(() => {})
+    message: () => mime(payload).replace(/\r?\n/g, "\r\n").replace(/^\./gm, "..") + "\r\n.",
+    goodbye: () => "QUIT",
+  }
+  const say = (step: string) => writer.write(encoder.encode(lines[step]() + "\r\n"))
+  try {
+    // The policy checks each reply and names the next step. "goodbye" comes only after the server accepted the message.
+    for (let step = "greeting"; step !== "goodbye";) {
+      let next = "more"
+      while (next === "more") {
+        const answer = (await line()).slice(0, 4)
+        next = decide("mailStep", { step, line: answer, early: buffer !== "" })
+      }
+      if (!next) throw Error("smtp")
+      if (step === "encrypt") {
+        reader.releaseLock()
+        writer.releaseLock()
+        socket = socket.startTls()
+        reader = socket.readable.getReader()
+        writer = socket.writable.getWriter()
+        decoder = new TextDecoder()
+      }
+      await (next === "goodbye" ? say(next).catch(() => {}) : say(next))
+      step = next
+    }
     return true
   } finally {
     socket.close().catch(() => {})
