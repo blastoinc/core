@@ -27,7 +27,9 @@ for (const [backend, skip] of backends) test("queue deliveries use durable outbo
 
   assert.deepEqual(await ok("outboxPublish", { ids: [id] }), [{ body: { id } }])
   assert.equal(sent, 0)
-  assert.deepEqual(await deliver(telemetry, [id, "invalid"]), { acknowledged: [id, "invalid"], retried: [], dead: [] })
+  const { acknowledged, ...other } = await deliver(telemetry, [id, "invalid"])
+  assert.deepEqual(acknowledged.toSorted(), [id, "invalid"].toSorted())
+  assert.deepEqual(other, { retried: [], dead: [] })
   assert.equal(sent, 0)
   assert.deepEqual(await deliver(jobs, [id, id]), { acknowledged: [id, id], retried: [], dead: [] })
   await deliver(jobs, [id])
