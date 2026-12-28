@@ -4,11 +4,11 @@ import { buildSync } from "esbuild"
 import { alias } from "./fixtures/sql.mjs"
 import { Miniflare } from "./licensed.mjs"
 
-test("the original Durable Object stages encrypted rollback pages across restarts", async t => {
+function local(t) {
   const script = buildSync({ entryPoints: ["test/fixtures/reverse_target.ts"], alias, external: ["cloudflare:workers"],
     bundle: true, format: "esm", write: false }).outputFiles[0].text
   const mf = new Miniflare({ script, compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
-    durableObjects: { TARGET: { className: "ReverseTargetFixture", useSQLite: true } } })
+    durableObjects: { TARGET: { className: "ReverseTargetFixture", useSQLite: true } }, d1Databases: ["DB"] })
   t.after(() => mf.dispose())
   const call = async (op, input = {}, location = "target") => {
     const reply = await mf.dispatchFetch("https://core.test/" + location, { method: "POST", body: JSON.stringify({ op, ...input }) })
@@ -22,7 +22,11 @@ test("the original Durable Object stages encrypted rollback pages across restart
   const stage = (plan, index, input = {}, location) => call("stage", { envelope: plan.envelope, index,
     page: plan.pages[index], ...input }, location)
   const refused = async promise => assert.equal((await promise).status, 503)
+  return { mf, call, ok, stage, refused }
+}
 
+test("the original Durable Object stages encrypted rollback pages across restarts", async t => {
+  const { mf, call, ok, stage, refused } = local(t)
   await ok("state", { active: 1 })
   const first = await ok("make"), retry = await ok("make")
   assert.equal(first.envelope.id, retry.envelope.id)
@@ -121,4 +125,49 @@ test("the original Durable Object stages encrypted rollback pages across restart
   await ok("damage", { page: 0 }, changed)
   await refused(call("apply", { receipt: reply.data }, changed))
   assert.deepEqual((await ok("inspect", {}, changed)).jobs, before.jobs)
+})
+
+test("target transport requires bounded requests, the migration secret and both freeze proofs", async t => {
+  const { call, ok } = local(t)
+  await ok("state", { held: false })
+  const plan = await ok("make")
+  const request = (step, payload = plan.proof, input = {}) => call("transport", { step: "reverse-" + step, payload, ...input })
+  const status = async (response, expected) => assert.equal((await response).status, expected)
+  const stage = (index, payload = {}, input = {}) => request("stage", { ...plan.proof, envelope: plan.envelope,
+    index, ciphertext: plan.pages[index], ...payload }, input)
+
+  await status(request("verify"), 409)
+  await ok("state")
+  await status(request("verify", plan.proof, { configured: false }), 404)
+  await status(request("verify", plan.proof, { key: "wrong-key" }), 403)
+  await status(request("verify", plan.proof, { method: "GET" }), 404)
+  await status(request("verify", plan.proof, { length: 4097 }), 413)
+  await status(request("verify", plan.proof, { stream: true }), 413)
+  await status(request("verify", plan.proof, { raw: "broken-json" }), 400)
+  await status(request("verify", { ...plan.proof, expected: { ...plan.proof.expected, frozen_at: 101 } }), 409)
+
+  await ok("source", { draining: true })
+  await status(stage(0), 503)
+  await ok("source", { active: true })
+  await status(stage(0), 503)
+  await ok("source")
+  await status(stage(0, { backend: "mysql" }), 409)
+  await status(stage(0, { envelope: { ...plan.envelope, salt: "bad-" } }), 400)
+  await status(stage(0, { ciphertext: "!" }), 400)
+  assert.equal((await ok("inspect")).started, false)
+
+  let result
+  for (let index = 0; index < plan.pages.length; index++) {
+    result = await stage(index)
+    assert.equal(result.status, 200, JSON.stringify(result.data))
+    assert.equal(result.data.next_page, index + 1)
+  }
+  const receipt = result.data
+  assert.deepEqual(await request("verify"), { status: 200, data: receipt })
+  await ok("source", { id: "different-direct-freeze" })
+  await status(request("apply", { ...plan.proof, receipt }), 503)
+  assert.equal((await ok("inspect")).saved.applied, 0)
+  await ok("source")
+  assert.deepEqual(await request("apply", { ...plan.proof, receipt }), { status: 200, data: { action: "applied", receipt } })
+  assert.equal((await call("thaw")).status, 409)
 })

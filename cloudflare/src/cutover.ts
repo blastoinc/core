@@ -3,7 +3,9 @@ import { decide } from "./blasto-policy"
 import { MOVED } from "./db/serve"
 import { importCheckpoints } from "./db/checkpoint_import"
 import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown, sha256, type Legacy, type Row, limits } from "./db/legacy"
+import { checkFrozenReverse } from "./db/reverse"
 import { ReverseImportTarget } from "./db/reverse_target"
+import { readReverseRequest, ReverseTransportError, type ReverseStep } from "./db/reverse_transport"
 import { chunks } from "./fleet_state"
 import { Conflict, openStore, storageFailure, StorageUnavailable, upsert, type Store } from "./db/store"
 import type { Fleet } from "./fleet"
@@ -47,7 +49,7 @@ export class Cutover {
   private awake = false
   /** Forward migration steps drain before internal reverse staging can begin. */
   private forwardInFlight = 0
-  /** Internal only. No migration step can stage or apply a reverse import until both ends are wired. */
+  /** Owned by the migration path. Ordinary Durable Object callers cannot reach it. */
   readonly reverseImport: ReverseImportTarget
 
   constructor(private ctx: DurableObjectState, private env: Env, private fleet: Fleet, private hooks: Hooks) {
@@ -82,6 +84,8 @@ export class Cutover {
     if (step === "off") return reply({ error: "not_found" }, 404)
     if (step === "denied") return reply({ error: "forbidden" }, 403)
     if (step === "thaw") return reply({ error: "not_frozen" }, 409)
+    if (step === "reverse-stage" || step === "reverse-verify" || step === "reverse-apply")
+      return this.reverse(request, step, secret)
     const changes = step !== "status"
     if (changes && this.reverseImport.blocksForward(this.moved().frozen_at))
       return reply({ error: "reverse_import_pending" }, 409)
@@ -121,6 +125,33 @@ export class Cutover {
     return {
       ...this.state, in_flight: this.inFlight, database: this.env.BLASTO_DATABASE ?? null, object_id: this.ctx.id.toString(),
       backup: !!(this.env.STORAGE_BUCKET ?? this.env.R2_BUCKET),
+    }
+  }
+
+  private async reverse(request: Request, step: ReverseStep, secret: string) {
+    try {
+      const reverse = await readReverseRequest(request, step, { ...this.moved(), object_id: this.ctx.id.toString() })
+      const { expected, freeze, backend } = reverse
+      const confirm = async () => {
+        const current = this.moved()
+        if (!current.frozen || current.frozen_at !== expected.frozen_at)
+          throw new ReverseTransportError(409, "reverse_freeze_changed")
+        await this.stored(async store => {
+          if (store.dialect !== backend) throw new ReverseTransportError(409, "reverse_database_changed")
+          if ((await checkFrozenReverse(store, freeze)).forwardFrozenAt !== expected.frozen_at)
+            throw new ReverseTransportError(409, "reverse_freeze_changed")
+        })
+      }
+      // Read it before doing cryptographic work, and again just before changing the target's storage.
+      await confirm()
+      if (reverse.step === "reverse-stage") return reply(await this.reverseImport.stage(freeze, secret, reverse.envelope,
+        reverse.index, reverse.ciphertext, confirm))
+      if (reverse.step === "reverse-apply") return reply(await this.reverseImport.apply(freeze, secret, reverse.receipt, confirm))
+      return reply(await this.reverseImport.verify(freeze, secret, confirm))
+    } catch (error) {
+      if (error instanceof ReverseTransportError) return reply({ error: error.code }, error.status)
+      if (error instanceof Conflict || error instanceof StorageUnavailable) return storageFailure(error)
+      throw error
     }
   }
 

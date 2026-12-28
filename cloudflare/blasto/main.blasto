@@ -2465,6 +2465,11 @@ test(signalCount("{\"\":\"s1:5\"}") === 0);
 test(signalCount("{\"\":\"n1.5\"}") === 0);
 test(signalCount("{\"\":\"t\"}") === 0);
 
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s4:POST\",\"/path\":\"s28:/api/migration/reverse-stage\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "reverse-stage");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s4:POST\",\"/path\":\"s29:/api/migration/reverse-verify\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "thaw");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s4:POST\",\"/path\":\"s28:/api/migration/reverse-apply\",\"/configured\":\"i40\",\"/match\":\"f\"}") === "denied");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s3:GET\",\"/path\":\"s28:/api/migration/reverse-apply\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "off");
+
 function main(op: string, value: string): void {
     if (op === "intakePath") { console.log(intakePath(value)); }
     else if (op === "intakeRoute") { console.log(intakePermission(value)); }

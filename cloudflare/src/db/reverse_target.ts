@@ -120,7 +120,7 @@ export class ReverseImportTarget {
 
   /** Commit one authenticated page and its next receipt together. A lost response can be retried. */
   async stage(expected: ReverseFreeze, secret: string, envelope: ReverseEnvelope, index: number,
-      ciphertext: Uint8Array<ArrayBuffer>): Promise<ReverseReceipt> {
+      ciphertext: Uint8Array<ArrayBuffer>, confirm?: () => Promise<void>): Promise<ReverseReceipt> {
     const frozenAt = this.held(expected), saved = this.saved()
     // Copy mutable call inputs before asynchronous authentication so only validated bytes can be written.
     if (envelope.manifest.length > reversePacketLimit() || ciphertext.length > reversePacketLimit() ||
@@ -131,6 +131,7 @@ export class ReverseImportTarget {
     if (plan.manifest.forward_frozen_at !== frozenAt) throw absent()
     const page = await plan.page(index, ciphertext, saved)
     if (page.action === "apply") keysFor(page.target.table, page.from, page.rows, new Set())
+    await confirm?.()
     return this.storage.transactionSync(() => {
       if (this.held(expected) !== frozenAt) throw absent()
       const current = this.saved()
@@ -188,8 +189,9 @@ export class ReverseImportTarget {
   }
 
   /** Record that the staged import is complete and verified. */
-  async verify(expected: ReverseFreeze, secret: string): Promise<ReverseReceipt> {
+  async verify(expected: ReverseFreeze, secret: string, confirm?: () => Promise<void>): Promise<ReverseReceipt> {
     const { frozenAt, receipt } = await this.checked(expected, secret)
+    await confirm?.()
     this.storage.transactionSync(() => {
       if (this.held(expected) !== frozenAt || !same(receipt, this.saved())) throw absent()
       this.storage.sql.exec("UPDATE reverse_import_state SET verified=1 WHERE id=1")
@@ -198,11 +200,12 @@ export class ReverseImportTarget {
   }
 
   /** Apply the exact requested receipt once. This entry point is internal and leaves the Durable Object frozen. */
-  async apply(expected: ReverseFreeze, secret: string, ready: ReverseReceipt) {
+  async apply(expected: ReverseFreeze, secret: string, ready: ReverseReceipt, confirm?: () => Promise<void>) {
     if (!ready || !same(ready, this.saved())) throw absent()
     const pages: LegacyImportPage[] = []
     const { frozenAt, receipt } = await this.checked(expected, secret, page => pages.push(page))
     if (!same(ready, receipt)) throw absent()
+    await confirm?.()
     return this.storage.transactionSync(() => {
       const current = this.saved()
       if (this.held(expected) !== frozenAt || !current || !same(receipt, current)) throw absent()

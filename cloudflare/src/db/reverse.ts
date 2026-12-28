@@ -46,7 +46,7 @@ function json(value: unknown): any {
   try { return JSON.parse(String(value)) } catch { throw refuse("contains an unreadable record") }
 }
 
-async function checkFrozen(store: Store, expected: ReverseFreeze) {
+export async function checkFrozenReverse(store: Store, expected: ReverseFreeze) {
   const rows = await store.query("SELECT k,v,revision FROM core_meta WHERE k IN (?,?,?) ORDER BY k",
     [REVERSE_FREEZE, MOVED, "legacy_object_id"])
   const markers = new Map(rows.map(row => [row.k, json(row.v)]))
@@ -360,7 +360,7 @@ async function verifyLegacyHistory(store: Store, rows: StoredRow[]) {
 export async function readFrozenLegacySnapshot(store: Store, freeze: ReverseFreeze, tools: Tools,
     preserveHistory = false): Promise<ReverseSnapshot> {
   try {
-    const before = await checkFrozen(store, freeze)
+    const before = await checkFrozenReverse(store, freeze)
     const { archive, legacyHistory, auxiliary } = await inspectSchema(store, preserveHistory)
     const source: Legacy = { tenant: tools.tenant, object_id: freeze.object_id, ...await credentialsAndFleet(store, tools) }
     if (archive) await mergeArchives(store, source.doc)
@@ -370,7 +370,7 @@ export async function readFrozenLegacySnapshot(store: Store, freeze: ReverseFree
     const { rows } = await legacyRows(source, value => tools.seal(value))
     const checks = await compareProjection(store, rows, tools, archive, sidecar)
     if (preserveHistory && legacyHistory) await verifyLegacyHistory(store, sidecar.legacyCheckpoints)
-    if ((await checkFrozen(store, freeze)).evidence !== before.evidence) throw refuse("changed freeze generation during the read")
+    if ((await checkFrozenReverse(store, freeze)).evidence !== before.evidence) throw refuse("changed freeze generation during the read")
     return { source, checks, sidecar, forwardFrozenAt: before.forwardFrozenAt }
   } catch (error) {
     if (error instanceof ReverseSnapshotRefusal) throw error

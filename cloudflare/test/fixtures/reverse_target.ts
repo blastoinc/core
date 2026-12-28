@@ -4,7 +4,7 @@ import { limits } from "../../src/db/legacy"
 import type { ReverseSnapshot } from "../../src/db/reverse"
 import { sealReverseSnapshot } from "../../src/db/reverse_plan"
 
-type Env = { TARGET: DurableObjectNamespace }
+type Env = { TARGET: DurableObjectNamespace; DB: D1Database }
 const secret = "reverse-target-test-key".padEnd(40, "x")
 const binary = (value: string) => Uint8Array.from(atob(value), char => char.charCodeAt(0))
 const pack = (value: Uint8Array<ArrayBuffer>) => Buffer.from(value).toString("base64")
@@ -32,7 +32,25 @@ export class ReverseTargetFixture extends DurableObject<Env> {
       } satisfies ReverseSnapshot, expected, secret)
       const pages = []
       for await (const packet of plan.pages) pages.push(pack(packet))
-      return Response.json({ envelope: { id: plan.envelope.id, salt: pack(plan.envelope.salt), manifest: pack(plan.envelope.manifest) }, pages })
+      return Response.json({ envelope: { id: plan.envelope.id, salt: pack(plan.envelope.salt), manifest: pack(plan.envelope.manifest) },
+        pages, proof: { backend: "d1", expected: { object_id, frozen_at: input.forward ?? 100 }, freeze: expected } })
+    }
+    if (input.op === "source") {
+      const db = this.env.DB
+      await db.batch([
+        db.prepare("CREATE TABLE IF NOT EXISTS core_meta (k TEXT PRIMARY KEY, v TEXT, revision INTEGER DEFAULT 1)"),
+        db.prepare("CREATE TABLE IF NOT EXISTS core_auth_flows (kind TEXT PRIMARY KEY)"),
+        db.prepare("CREATE TABLE IF NOT EXISTS core_settings (scope TEXT, owner_id TEXT, k TEXT, value TEXT)"),
+      ])
+      await db.batch([
+        ...Object.entries({ moved: { state: "verified", object_id, frozen_at: 100 }, legacy_object_id: object_id,
+          reverse_frozen: { ...expected, state: input.draining ? "draining" : "frozen", in_flight: 0, dialect: "d1",
+            forward_frozen_at: input.forward ?? 100 } }).map(([key, value]) =>
+          db.prepare("INSERT OR REPLACE INTO core_meta(k,v) VALUES (?,?)").bind(key, JSON.stringify(value))),
+        db.prepare("DELETE FROM core_auth_flows"),
+      ])
+      if (input.active) await db.prepare("INSERT INTO core_auth_flows VALUES ('reverse_activity')").run()
+      return Response.json({})
     }
     if (input.op === "state") {
       sql.exec("CREATE TABLE IF NOT EXISTS fixture_target (frozen INTEGER, frozen_at INTEGER, in_flight INTEGER)")
@@ -78,12 +96,28 @@ export class ReverseTargetFixture extends DurableObject<Env> {
     }
     const target = sql.exec<{ frozen: number; frozen_at: number; in_flight: number }>("SELECT * FROM fixture_target").one()
     // Exercise the component owned by ForemanState. Only this local fixture exposes the internal calls.
-    const cutover = new Cutover(this.ctx, { CORE_MIGRATION_SECRET: secret }, {
+    const cutover = new Cutover(this.ctx, {
+      CORE_MIGRATION_SECRET: input.configured === false ? undefined : secret, BLASTO_DATABASE: "d1", DB: this.env.DB,
+    }, {
       get: () => JSON.parse(String(sql.exec("SELECT data FROM credentials WHERE id='cutover'").one().data)),
     } as never,
       { initialize() {}, synced: () => ({}), table: () => [], wake: async () => {} })
     cutover.inFlight = target.in_flight
     try {
+      if (input.op === "transport") {
+        const headers = new Headers({ "X-Blasto-Migration-Secret": input.key ?? secret, "Content-Type": "application/json" })
+        if (input.length !== undefined) headers.set("Content-Length", String(input.length))
+        const body = input.stream ? new ReadableStream({
+          start(controller) {
+            controller.enqueue(new Uint8Array(4096))
+            controller.enqueue(new Uint8Array(1))
+            controller.close()
+          },
+        }) : input.raw ?? JSON.stringify(input.payload)
+        return (await cutover.answer(new Request("https://core.test/api/migration/" + input.step, {
+          method: input.method ?? "POST", headers, body: input.method === "GET" ? null : body,
+        })))!
+      }
       if (input.op === "verify") return Response.json(await cutover.reverseImport.verify(expected, input.secret ?? secret))
       if (input.op === "apply") return Response.json(await cutover.reverseImport.apply(expected, input.secret ?? secret, input.receipt))
       if (input.op === "thaw") return (await cutover.answer(new Request("https://core.test/api/migration/unfreeze", {
