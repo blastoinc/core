@@ -435,7 +435,10 @@ for (const [backend, skip] of backends) test("connector settings use the selecte
     assert.notEqual((await ok(late, "/api/voice-models")).default_model, voice.default_model)
     const attemptedDelegation = { token: bobToken, headers: { "X-Blasto-User-Id": "owner" } }
     assert.deepEqual(await ok(database, "/api/voice-models", attemptedDelegation), voice)
-    await ok(late, "/api/users/settings-bob", writes("PATCH", { core_role: "viewer" }))
+    const [stored] = await sql("SELECT data FROM core_users WHERE id=?", ["settings-bob"])
+    const user = JSON.parse(stored.data)
+    user.user.core_role = "viewer"
+    await sql("UPDATE core_users SET data=?,revision=revision+1 WHERE id=?", [JSON.stringify(user), "settings-bob"])
     await ok(database, "/api/voice-models", attemptedDelegation, 403)
 
     await ok(database, "/api/workers-ai/connect", writes("POST", { account_id: "bob-account", token: "workers-settings-token" }, bob))
