@@ -214,6 +214,14 @@ for (const [backend, skip] of backends) test("GitHub pulls preserve job metadata
   assert.equal((await audit("github.merge")).length, 2)
   assert.equal((await job()).pr_unlinked, true)
 
+  const [{ data: projectData }] = await sql("SELECT data FROM core_projects WHERE id='default'")
+  inFlight = () => sql("UPDATE core_projects SET data=?,revision=revision+1 WHERE id='default'",
+    [JSON.stringify({ ...JSON.parse(projectData), repos: ["octo/other"] })])
+  const beforeProjectChange = requests.length
+  await api(database, `${pulls}?repo=${repo}`, undefined, 400)
+  assert.equal(requests.length, beforeProjectChange + 1)
+  await sql("UPDATE core_projects SET data=?,revision=revision+1 WHERE id='default'", [projectData])
+
   assert.deepEqual(await api(database, `/api/vcs/prs?repo=${repo}`, post({ title: "VCS pull", head: "change", base: "main" })), { number: 43 })
   assert.equal((await audit("vcs.review")).length, 1)
 })
