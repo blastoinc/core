@@ -36,6 +36,9 @@ export function githubBrowser(value: string): string {
         return yes(m, "/cookie_match") && yes(m, "/state_match") && isNumber(m, "/expires") &&
             isNumber(m, "/now") && amount(m, "/expires", 0.0) >= amount(m, "/now", 0.0) ? "ok" : "deny";
     }
+    if (step === "consumed") {
+        return yes(m, "/taken") && yes(m, "/owner_current") ? "ok" : "deny";
+    }
     if (step === "account") {
         const expected = text(m, "/expected");
         return yes(m, "/owner_current") && expected !== "" &&
