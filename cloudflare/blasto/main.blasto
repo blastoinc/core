@@ -895,6 +895,17 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/nodes/
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/n1/revoke\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/nodes/n1/claim/x\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s18:/api/nodes/secrets\",\"/waits\":\"f\"}") === "secrets");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s25:/api/connectors/providers\",\"/waits\":\"f\"}") === "connector-local");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s5:PATCH\",\"/path\":\"s32:/api/connectors/accounts/example\",\"/waits\":\"f\"}") === "connector-local");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:PUT\",\"/path\":\"s26:/api/ai/keys/global/openai\",\"/waits\":\"f\"}") === "connector-local");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s18:/api/github/status\",\"/waits\":\"f\"}") === "connector-local");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/vcs/bindings\",\"/waits\":\"f\"}") === "connector-local");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/voice-models\",\"/waits\":\"f\"}") === "connector-local");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s35:/api/connections/oauth/github/start\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s37:/api/connectors/accounts/example/test\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s25:/api/connectors/mail/send\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s32:/api/connectors/1password/status\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s12:/api/vcs/prs\",\"/waits\":\"f\"}") === "later");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i0\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i4\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i5\",\"/due\":\"t\",\"/leased\":\"f\"}") === "dead");

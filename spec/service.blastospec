@@ -87,6 +87,7 @@
         "Broker codes require S256 and exact verified redirects. Core checks asymmetric signatures, client, instance, organization, time and nonce before sign-in.",
         "Core is the OpenID Connect provider for the stack. Apps never read Core cookies. Only confidential server apps may pass a password, through the password grant. Others use codes with S256, exact registered redirects, RS256 tokens that last five minutes and introspection.",
         "Each app request resolves the live session, the active user, the MFA policy and the app role. Ending a session or removing a role takes effect at the next refresh or introspection.",
+        "When the Worker serves from D1 or MySQL, local connector catalogs, account settings, GitHub status, version-control bindings and AI settings use the same authenticated owner and project scope as the Durable Object. These settings requests read or save encrypted credentials without contacting the provider or renewing OAuth tokens.",
         "Turnstile is optional. With neither TURNSTILE_SITE_KEY nor TURNSTILE_SECRET_KEY, and TURNSTILE_REQUIRED unset, browser forms work without a token. Both keys enforce fail-closed verification of cf-turnstile-response, hostname and action. Partial config or TURNSTILE_REQUIRED=true with missing keys returns a server error. PKCE authorization_code and refresh_token grants stay unchanged. Password grants need a valid Turnstile token when Turnstile is enabled."
       ]
     },

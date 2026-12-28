@@ -30,7 +30,7 @@ const renamed = `
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-async function pair(t, backend, { ttl = "1", admin, mail, github } = {}) {
+async function pair(t, backend, { ttl = "1", admin, mail, github, extraBindings, outbound } = {}) {
   const mysql = backend === "mysql"
   const shared = name => ({
     name, modules: [...(mysql ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
@@ -43,12 +43,12 @@ async function pair(t, backend, { ttl = "1", admin, mail, github } = {}) {
         return (mail.push(await request.json()), Response.json({ success: true }))
       // Blasto Admin is down when a test says so, and counts who asked.
       if (admin?.down && request.url === "https://license.test/api/v1/licenses/checkin") return (admin.calls++, new Response("down", { status: 503 }))
-      return checkin(request) ?? Response.error()
+      return checkin(request) ?? await outbound?.(request) ?? Response.error()
     },
   })
   // A lease of one second: a worker that stops reporting loses its job soon enough to test.
   const bindings = { ...licenseEnv, CORE_API_TOKEN: "admin-token", BLASTO_DATABASE: mysql ? "hyperdrive_mysql" : "d1",
-    CORE_MIGRATION_SECRET: secret, LEASE_TTL: ttl, ...(mail ? { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
+    CORE_MIGRATION_SECRET: secret, LEASE_TTL: ttl, ...extraBindings, ...(mail ? { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
       CLOUDFLARE_EMAIL_API_TOKEN: "mail-token", EMAIL_FROM: "core@example.test" } : {}) }
   const mf = new Miniflare({ workers: [
     { ...shared("object"), bindings, durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } },
@@ -255,6 +255,122 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
   await t.test("a Worker that served the database looks again within half a minute", { skip: backend === "mysql" && "the wait is tested on D1" }, async () => {
     await sleep(31_000)
     assert.deepEqual(await database("/api/jobs/d-1"), { status: 503, retry: "5", body: unavailable })
+  })
+})
+
+for (const [backend, skip] of backends) test("connector settings use the selected database on " + backend, { skip }, async t => {
+  const upstream = [], github = { access_token: "github-settings-token", refresh_token: "github-settings-refresh", expires_in: 30 }
+  const { object, database, late, run, sql } = await pair(t, backend, {
+    extraBindings: { BLASTO_CONNECTOR_KEY: "settings-fixture-key", BLASTO_OAUTH_GITHUB_CLIENT_ID: "settings-client",
+      BLASTO_OAUTH_GITHUB_CLIENT_SECRET: "github-settings-secret" },
+    outbound: async request => {
+      if (request.url.startsWith("https://license.test/")) return
+      upstream.push(request.url)
+      return request.url === "https://github.com/login/oauth/access_token" ? Response.json(github) : Response.error()
+    },
+  })
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  async function ok(send, path, request, status = 200) {
+    const answer = await send(path, request)
+    assert.equal(answer.status, status, JSON.stringify([path, answer.body]))
+    return answer.body
+  }
+  const writes = (method, body = {}, headers) => ({ method, body, headers })
+  const bob = { "X-Blasto-User-Id": "settings-bob" }
+  const openai = "openai-settings-1234"
+  await ok(object, "/api/users", writes("POST", { id: "settings-bob", username: "settings-bob" }))
+  const { token: bobToken } = await ok(object, "/api/users/settings-bob/token", writes("POST"))
+  const saved = await ok(object, "/api/connections", writes("POST", { provider: "openai", token: openai }))
+  const oauth = "/api/connectors/oauth/github/"
+  const { state } = await ok(object, oauth + "start", writes("POST", { account_label: "Repository account" }))
+  const { account } = await ok(object, oauth + "callback", writes("POST", { state, code: "settings-code" }))
+  assert.equal(upstream.length, 1)
+  const providers = await ok(object, "/api/connectors/providers")
+  const catalog = await ok(object, "/api/connections/catalog")
+  const move = await run("--skip-backup")
+  assert.equal(move.code, 0, move.lines.join("\n"))
+  upstream.length = 0
+
+  await t.test("catalogs, saved accounts and GitHub metadata preserve their shapes and user scope", async () => {
+    assert.deepEqual(await ok(database, "/api/connectors/providers"), providers)
+    assert.deepEqual(await ok(database, "/api/connections/providers"), providers)
+    assert.deepEqual(await ok(database, "/api/connections/catalog"), catalog)
+    assert.deepEqual(await ok(database, "/api/github/app"), { client_id: "settings-client" })
+    const status = await ok(database, "/api/github/status?account_id=" + account.id)
+    assert.deepEqual([status.connected, status.login, status.auth_mode, status.token_masked], [true, "Repository account", "oauth", "****"])
+    await ok(late, "/api/github/status?account_id=" + account.id, { headers: bob }, 403)
+    const connections = await ok(late, "/api/connections")
+    assert.deepEqual(connections.connections.map(entry => entry.id).sort(), [account.id, saved.id].sort())
+    assert.deepEqual(await ok(late, "/api/connections", { headers: bob }), { connections: [] })
+    assert.equal((await ok(late, "/api/connections/context")).connections[0].id, saved.id)
+    assert.doesNotMatch(JSON.stringify(connections), /openai-settings|github-settings-/)
+    await ok(late, "/api/connections/" + saved.id, writes("PATCH", { account_label: "Other user's account" }, bob), 404)
+    await ok(database, "/api/connections", { token: "wrong" }, 401)
+  })
+
+  await t.test("local credential edits are isolated and visible from another Worker", async () => {
+    const [patched, other] = await Promise.all([
+      ok(database, "/api/connections/" + saved.id, writes("PATCH", { account_label: "Private" })),
+      ok(late, "/api/connections", writes("POST", { provider: "openai", token: "secondary-settings-4567" }, bob)),
+    ])
+    assert.equal(patched.account_label, "Private")
+    assert.deepEqual((await ok(database, "/api/connections", { headers: bob })).connections.map(entry => entry.id), [other.id])
+    assert.equal((await ok(late, "/api/connections")).connections.find(entry => entry.id === saved.id).account_label, "Private")
+
+    const { connector } = await ok(database, "/api/connectors/custom", writes("POST", {
+      type: "rest", url: "https://connector.test", auth_mode: "bearer", token: "custom-settings-token", account_label: "Private REST",
+    }))
+    const path = "/api/connectors/custom/" + connector.id
+    await ok(late, path, writes("PATCH", { account_label: "Updated REST" }))
+    const custom = await ok(database, "/api/connectors/custom")
+    assert.equal(custom.custom[0].account_label, "Updated REST")
+    assert.doesNotMatch(JSON.stringify(custom), /custom-settings-token/)
+    assert.deepEqual(await ok(late, "/api/connectors/custom", { headers: bob }), { custom: [] })
+    await ok(late, path, writes("DELETE"))
+    assert.deepEqual(await ok(database, "/api/connectors/custom"), { custom: [] })
+
+    assert.deepEqual(await ok(database, "/api/connectors/apple/device-bridge", writes("POST", { snapshot: { events: [] } })),
+      { synced: { events: 0 } })
+    assert.equal((await ok(late, "/api/connectors/apple/device-bridge")).mode, "snapshot")
+    const secrets = await sql("SELECT value FROM core_secrets WHERE kind IN ('connections','connectors')")
+    assert.ok(secrets.length > 0)
+    assert.doesNotMatch(JSON.stringify(secrets), /openai-settings|github-settings-token|secondary-settings/)
+  })
+
+  await t.test("version-control and AI settings work without upstream calls", async () => {
+    assert.deepEqual((await ok(database, "/api/vcs/providers")).providers, ["github", "bitbucket", "origin"])
+    assert.deepEqual(await ok(database, "/api/vcs/bindings", writes("POST", { product: "bots", repo: "example/project" })),
+      { bots: { provider: "github", repo: "example/project" } })
+    assert.deepEqual(await ok(late, "/api/vcs/bindings", { headers: bob }), {})
+    assert.deepEqual(await ok(late, "/api/vcs/bindings?product=bots", { method: "DELETE" }), {})
+
+    const global = "/api/ai/keys/global/openai", personal = "/api/ai/keys/user/openai"
+    await ok(database, global, writes("PUT", { api_key: "global-settings-4321" }))
+    const key = await ok(late, personal, writes("PUT", { api_key: "personal-settings-9876" }, bob))
+    assert.deepEqual(await ok(database, personal, { headers: bob }), key)
+    assert.doesNotMatch(JSON.stringify(key), /personal-settings-/)
+    await ok(database, global, writes("DELETE"))
+    await ok(late, personal, writes("DELETE", {}, bob))
+    assert.ok(Array.isArray((await ok(database, "/api/ai/models")).providers))
+    const voice = await ok(database, "/api/voice-models", writes("PUT", { default_model: "grok-voice" }, bob))
+    assert.deepEqual(await ok(late, "/api/voice-models", { headers: bob }), voice)
+    assert.notEqual((await ok(late, "/api/voice-models")).default_model, voice.default_model)
+    const attemptedDelegation = { token: bobToken, headers: { "X-Blasto-User-Id": "owner" } }
+    assert.deepEqual(await ok(database, "/api/voice-models", attemptedDelegation), voice)
+    await ok(late, "/api/users/settings-bob", writes("PATCH", { core_role: "viewer" }))
+    await ok(database, "/api/voice-models", attemptedDelegation, 403)
+
+    await ok(database, "/api/workers-ai/connect", writes("POST", { account_id: "bob-account", token: "workers-settings-token" }, bob))
+    assert.deepEqual(await ok(late, "/api/workers-ai/status", { headers: bob }), { connected: true, account_id: "bob-account", token_masked: "****" })
+    assert.equal((await ok(late, "/api/workers-ai/status")).connected, false)
+    await ok(late, "/api/workers-ai/disconnect", writes("POST", {}, bob))
+    assert.equal((await ok(database, "/api/workers-ai/status", { headers: bob })).connected, false)
+
+    for (const [path, method] of [[oauth + "start", "POST"], ["/api/connectors/accounts/" + account.id + "/test", "POST"],
+      ["/api/connectors/mail/send", "POST"], ["/api/vcs/prs", "POST"], ["/api/v1/ai/route", "POST"]])
+      assert.deepEqual(await database(path, method === "GET" ? {} : writes(method)), { status: 503, retry: "5", body: unavailable })
+    assert.deepEqual(upstream, [])
+    assert.deepEqual(await sql("SELECT id FROM core_outbox WHERE topic='oauth'"), [])
   })
 })
 

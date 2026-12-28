@@ -937,6 +937,7 @@ export class Fleet {
     const target = d.repo === undefined ? bindings[d.product] : vcs.repository(d.repo, d.provider)
     valid(target && (!project.repos.length || project.repos.includes(target.repo)))
     if (path === "bindings") {
+      this.state.hold?.(pid)
       bindings[d.product] = target
       this.put(key, bindings)
       return json(bindings)

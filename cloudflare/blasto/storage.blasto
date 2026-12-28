@@ -227,6 +227,7 @@ export function storeRoute(value: string): string {
     if ((method === "GET" || method === "POST") && text(m, "/path") === "/api/github/repos") { return "github-repos"; }
     const parts: string[] = text(m, "/path").slice(0, 1000).split("/");
     if ((parts[0] ?? "x") !== "" || (parts[1] ?? "") !== "api") { return "later"; }
+    if (storeConnectorSettings(method, parts)) { return "connector-local"; }
     const group = parts[2] ?? "";
     const name = parts[3] ?? "";
     if (name === "") { return "later"; }
@@ -241,6 +242,46 @@ export function storeRoute(value: string): string {
     if (parts.length !== 5) { return "later"; }
     const step = parts[4] ?? "";
     return step === "heartbeat" || step === "claim" || step === "complete" ? step : "later";
+}
+
+/// Connector and AI settings that can be answered with stored state. Provider requests and
+/// callbacks take separate paths, since the database can rerun a settings request after a conflict.
+export function storeConnectorSettings(method: string, parts: string[]): boolean {
+    const group = parts[2] ?? "";
+    const name = parts[3] ?? "";
+    const item = parts[4] ?? "";
+    if (parts.length === 3) {
+        if (group === "connections") { return method === "GET" || method === "POST"; }
+        return group === "voice-models" && (method === "GET" || method === "PUT");
+    }
+    if (parts.length === 4) {
+        if (group === "connections") {
+            if (method === "GET") { return ["catalog", "context", "providers"].includes(name); }
+            // The providers alias is handled by Hub and supports GET only.
+            return name !== "providers" && alnum(name, "_-") && ["PUT", "PATCH", "DELETE"].includes(method);
+        }
+        if (group === "connectors") {
+            return (method === "GET" && name === "providers") ||
+                (["GET", "POST"].includes(method) && ["accounts", "custom"].includes(name));
+        }
+        if (group === "github") { return method === "GET" && ["app", "status"].includes(name); }
+        if (group === "vcs") {
+            return (method === "GET" && name === "providers") ||
+                (name === "bindings" && ["GET", "POST", "DELETE"].includes(method));
+        }
+        if (group === "ai") { return method === "GET" && name === "models"; }
+        if (group === "workers-ai") {
+            return (method === "GET" && name === "status") ||
+                (method === "POST" && ["connect", "disconnect"].includes(name));
+        }
+        return false;
+    }
+    if (parts.length === 5 && group === "connectors") {
+        if (name === "apple" && item === "device-bridge") { return method === "GET" || method === "POST"; }
+        return ["accounts", "custom"].includes(name) && alnum(item, "_-") && ["PATCH", "DELETE"].includes(method);
+    }
+    return parts.length === 6 && group === "ai" && name === "keys" && ["global", "user"].includes(item) &&
+        alnum(parts[5] ?? "", "_.-") && ["GET", "PUT", "DELETE"].includes(method);
 }
 
 /// What happens to a row of the outbox: work that follows a change and reaches outside Core, such

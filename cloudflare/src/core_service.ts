@@ -119,7 +119,7 @@ export interface Host {
   enqueue(worker: string, kind: string, data: object): any
   /** In place of sending a notification at once: a host that sends it after its change is saved. */
   notify?: Notify
-  /** In place of renewing a user's OAuth tokens at once: a host that does it after its change is saved. */
+  /** The storage host can renew after its commit, or use the saved tokens for a settings request. */
   renewOAuth?: (origin: string, user: string) => Promise<void> | void
   githubRepos?: (user: string) => GitHubRepoHooks
 }
@@ -486,14 +486,15 @@ export class CoreService {
         this.host.fleet.put(key, pointer)
         return Response.json({ ...metadata, id: pointer.id, scope_id: scope })
       }
+      const renewOAuth = (user: string) => this.host.renewOAuth ? this.host.renewOAuth(url.origin, user) : this.host.fleet.refreshOAuth(url.origin, user)
       if (path.startsWith("/api/vcs/")) {
-        if (post) await this.host.fleet.refreshOAuth(url.origin, current)
+        if (post) await renewOAuth(current)
         return await this.host.fleet.vcs(url, request.method, body, pid, lang, current)
       }
       if (path.startsWith("/api/github/") || path.startsWith("/auth/github/")) {
         const api = admin && path.startsWith("/api/github/")
         const cache = api && "githubRepos" in this.host ? this.host.githubRepos?.(current) : undefined
-        if (api) await (cache ? this.host.renewOAuth!(url.origin, current) : this.host.fleet.refreshOAuth(url.origin, current))
+        if (api) await renewOAuth(current)
         const hub = api ? await this.host.hub.github(current, url.origin) : []
         const res = await this.host.fleet.github(url, request, body, admin, notify, lang, current, hub, cache)
         if (res.ok && post && path.startsWith("/api/github/pulls/")) {
@@ -548,7 +549,7 @@ export class CoreService {
       const completing = post && /^\/api\/nodes\/[\w.-]+\/complete$/.test(path)
       const claimOwner = completing ? this.host.fleet.completionOwner(token, digest, body)
         : path === "/api/nodes/secrets" ? this.host.fleet.claimOwner(token, digest, body) : undefined
-      if (claimOwner && !completing) await (this.host.renewOAuth ?? ((origin, user) => this.host.fleet.refreshOAuth(origin, user)))(url.origin, claimOwner)
+      if (claimOwner && !completing) await renewOAuth(claimOwner)
       const github = claimOwner && !completing
         ? { owner: claimOwner, accounts: await this.host.hub.github(claimOwner, url.origin) } : undefined
       if (github) this.host.fleet.rememberGithub(github.accounts)
@@ -588,7 +589,7 @@ export class CoreService {
       if (res?.ok && post && /^\/api\/nodes\/[\w.-]+\/claim$/.test(path)) {
         const { task } = await res.clone().json<{ task: Job | null }>()
         if (task) {
-          await (this.host.renewOAuth ?? ((origin, user) => this.host.fleet.refreshOAuth(origin, user)))(url.origin, task.owner_user_id ?? "owner")
+          await renewOAuth(task.owner_user_id ?? "owner")
           await this.host.wakeSchedules()
         }
       }

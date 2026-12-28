@@ -115,6 +115,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     let changed = new Set<string>(), last: Fleet | undefined, queue: string[] = []
     const github = { refresh: undefined as (() => Promise<unknown>) | undefined }
     const ticket = crypto.randomUUID()
+    const connectorSettings = kind === "connector-local"
     const response = await workOn(store, env, "route:" + kind, async (fleet, unit) => {
       refusal.error = undefined
       github.refresh = undefined
@@ -154,6 +155,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
             () => repositoryCreated(open, scope, create))
         },
       })
+      const hub = connectorSettings || kind === "secrets" || kind === "github-repos" ? new Hub(fleet, env) : undefined
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
         ctx: only<DurableObjectState>({
@@ -172,14 +174,16 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         broadcast: (project?: string) => { projects.add(project ?? "*") },
         notify: notifier(env, () => {}, undefined, async (to, kind, message) =>
           (afterwards({ topic: "email", payload: { to, kind, message } }, "email:" + ticket + ":" + waiting.length), true)),
-        // The accounts as they are saved. What was due has been renewed before this request reads them.
-        ...(kind === "secrets" || kind === "github-repos" ?
-          { hub: only<Hub>({ github: (user: string) => new Hub(fleet, env).github(user) }, later, "hub") } : {}),
+        // Read saved accounts here; any provider call is outside the Unit.
+        ...(hub ? { hub: only<Hub>({ github: (user: string) => hub.github(user),
+          ...(connectorSettings ? { handle: hub.handle.bind(hub) } : {}),
+        }, later, "hub") } : {}),
         ...(kind === "github-repos" ? { githubRepos: repos } : {}),
-        // One renewal waits for a user at a time.
-        renewOAuth: (origin: string, user: string) => kind === "github-repos"
-          ? effects!.run("github-renew", user, () => renewFirst(env, origin, () => user))
-          : kind === "secrets" ? undefined : afterwards({ topic: "oauth", payload: { origin, user } }, "oauth:" + user),
+        renewOAuth: (origin: string, user: string) => {
+          if (kind === "github-repos") return effects!.run("github-renew", user, () => renewFirst(env, origin, () => user))
+          if (kind !== "secrets" && !connectorSettings)
+            afterwards({ topic: "oauth", payload: { origin, user } }, "oauth:" + user)
+        },
       }, later, "host")
       const answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }))
       // The handler turned the refusal into an answer. What it changed before that is not kept.
