@@ -47,7 +47,7 @@ export async function fetchGitHubRepositories(token: string,
     const response = await request(url, { redirect: "manual", headers: {
       Authorization: "Bearer " + token, Accept: "application/json", "User-Agent": "blasto-node",
     } })
-    if (!response.ok) throw new GitHubRepositoryError(response.status)
+    if (!allows("providerHttpSuccess", response.status)) throw new GitHubRepositoryError(response.status)
     const data: unknown = await response.json()
     const rows = Array.isArray(data) ? data : null, length = rows?.length ?? 0
     const accepted: any[] = []

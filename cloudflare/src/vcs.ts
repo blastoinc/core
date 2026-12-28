@@ -38,7 +38,7 @@ export async function execute(provider: string, repo: string, token: string, met
         headers: { Authorization: "Bearer " + request.token, Accept: "application/json",
           "Content-Type": "application/json", "User-Agent": "blasto-node" },
       })
-      if (!response.ok) throw Error("VCS request failed")
+      if (!allows("providerHttpSuccess", response.status)) throw Error("VCS request failed")
       return JSON.parse(await response.text() || '{"ok":true}')
     }
     return dispatch ? dispatch(request, perform) : perform()

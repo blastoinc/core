@@ -42,7 +42,7 @@ export class Connector {
       base.href.replace(/\/$/, "") + "/v1/vaults" + (v ? "/" + v + "/items" : "") + (id ? "/" + id : ""),
       { headers: { Authorization: "Bearer " + token }, redirect: "manual" },
     )
-    check(res.ok)
+    check(allows("providerHttpSuccess", res.status))
     return res.json()
   }
   async vaults() {
