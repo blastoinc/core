@@ -47,8 +47,6 @@ const rule = (op: string, table: string) => {
 const kept = (table: string) => rule("storeKept", table).split(" ").filter(Boolean)
 /** Whether deleting a row spends it, so the delete must remove exactly one. The storeOnce rule decides. */
 const once = (table: string) => rule("storeOnce", table) === "once"
-/** D1 takes at most 100 bound values in a statement, so a longer insert is sent as several. */
-const VALUES = 100
 
 const parse = (text: unknown) => JSON.parse(String(text))
 const map = (rows: Found[], key: string, column = "data") => Object.fromEntries(rows.map(row => [row[key], parse(row[column])]))
@@ -491,13 +489,15 @@ export class Unit {
 
   /** Rows for one table with the same columns go into one statement, as far as the values fit. */
   private inserted(rows: { table: string, row: Found }[]) {
-    const statements: Statement[] = [], groups = new Map<string, Found[]>()
+    // A statement takes only so many bound values, so a longer insert is sent as several. The storeValues rule says how many.
+    const statements: Statement[] = [], groups = new Map<string, Found[]>(), values = Number(rule("storeValues", this.store.dialect))
+    if (rows.length && !(values >= 1)) throw new RangeError("no statement size for " + this.store.dialect)
     for (const { table, row } of rows) {
       const name = table + "\0" + Object.keys(row).join(",")
       groups.set(name, [...groups.get(name) ?? [], row])
     }
     for (const [name, list] of groups) {
-      const [table, columns] = name.split("\0"), width = columns.split(",").length, most = Math.max(1, Math.floor(VALUES / width))
+      const [table, columns] = name.split("\0"), width = columns.split(",").length, most = Math.max(1, Math.floor(values / width))
       for (let from = 0; from < list.length; from += most) {
         const batch = list.slice(from, from + most)
         statements.push({

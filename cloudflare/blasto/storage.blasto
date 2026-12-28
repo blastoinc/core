@@ -149,6 +149,11 @@ export function storeRetry(value: string): string {
     return "{\"again\":true,\"wait_ms\":" + wait.toString() + "}";
 }
 
+/// The most bound values in one statement and the most statements in one atomic batch. D1 sets the
+/// first, and Core holds itself to the second.
+export function mostValues(): i64 { return 100; }
+export function mostStatements(): i64 { return 100; }
+
 /// Whether one write fits the database. D1 takes at most 100 bound parameters in a statement, and
 /// Core sends at most 100 statements in one atomic batch, guards included. Answers "" when the
 /// write fits, or the limit it breaks. Missing counts are refused.
@@ -157,16 +162,23 @@ export function storeAdmit(value: string): string {
     const dialect = text(m, "/dialect");
     if (dialect === "mysql") { return ""; }
     if (dialect !== "d1") { return "dialect"; }
-    if (whole(m, "/params", 101) > 100) { return "params"; }
-    if (whole(m, "/statements", 101) > 100) { return "statements"; }
+    if (whole(m, "/params", mostValues() + 1) > mostValues()) { return "params"; }
+    if (whole(m, "/statements", mostStatements() + 1) > mostStatements()) { return "statements"; }
     return "";
+}
+
+/// The most bound values Core puts in one statement, on either database, so an insert of many rows
+/// is sent as several statements that storeAdmit takes. Answers "0" for a database Core does not
+/// know, and nothing is written.
+export function storeValues(dialect: string): string {
+    return dialect === "d1" || dialect === "mysql" ? mostValues().toString() : "0";
 }
 
 /// The most statements Core puts in one batch of reads, on either database. It is the number
 /// storeAdmit holds a D1 batch to, so a read sized by this rule is never refused there. Answers
 /// "0" for a database Core does not know, and nothing is read.
 export function storeBatch(dialect: string): string {
-    return dialect === "d1" || dialect === "mysql" ? "100" : "0";
+    return dialect === "d1" || dialect === "mysql" ? mostStatements().toString() : "0";
 }
 
 /// What the Durable Object does with a call while Core's data moves to the database. `/kind` is
