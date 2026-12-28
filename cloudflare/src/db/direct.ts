@@ -8,7 +8,7 @@ import { notifier } from "../email"
 import type { Fleet } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
-import { drain, queued, renewFirst, type Effect } from "./outbox"
+import { drain, outboxFor, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
 import { NotLoaded } from "./unit"
@@ -107,17 +107,17 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     // One for the whole request, and one verdict: a second run does not ask Blasto Admin again.
     const licensing = new Licensing(env, storage, true)
     const heard = kind === "job" ? await liveText(store, path) : undefined
+    const outbox = outboxFor(env, store)
     let changed = new Set<string>(), last: Fleet | undefined, queue: string[] = []
     const ticket = crypto.randomUUID()
     const response = await workOn(store, env, "route:" + kind, async (fleet, unit) => {
       refusal.error = undefined
       for (const [node, partials] of heard ?? []) fleet.hear(node, partials)
-      const projects = new Set<string>(), staged = new Map<string, unknown>(), waiting: string[] = []
+      const projects = new Set<string>(), staged = new Map<string, unknown>()
+      const effects: { effect: Effect, key: string }[] = [], waiting: string[] = []
       // Work for the outbox. Its row is written with what this run changes, and a run that is thrown away queues nothing.
       const afterwards = (effect: Effect, key: string) => {
-        const { id, statement } = queued(store.dialect, effect, key)
-        unit.beside([statement])
-        waiting.push(id)
+        effects.push({ effect, key })
       }
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
@@ -136,7 +136,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         wakeSchedules: async () => {},
         broadcast: (project?: string) => { projects.add(project ?? "*") },
         notify: notifier(env, () => {}, undefined, async (to, kind, message) =>
-          (afterwards({ topic: "email", payload: { to, kind, message } }, "email:" + ticket + ":" + waiting.length), true)),
+          (afterwards({ topic: "email", payload: { to, kind, message } }, "email:" + ticket + ":" + effects.length), true)),
         // The accounts as they are saved. What was due has been renewed before this request reads them.
         ...(kind === "secrets" ? { hub: only<Hub>({ github: (user: string) => new Hub(fleet, env).github(user) }, later, "hub") } : {}),
         // One renewal waits for a user at a time.
@@ -145,6 +145,12 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       const answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }))
       // The handler turned the refusal into an answer. What it changed before that is not kept.
       if (refusal.error) throw refusal.error
+      if (unit.missing.length) return answer
+      for (const { effect, key } of effects) {
+        const { id, statement } = await outbox.queue(effect, key)
+        unit.beside([statement])
+        waiting.push(id)
+      }
       changed = projects
       queue = waiting
       last = fleet

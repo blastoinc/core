@@ -14,17 +14,17 @@ import { NotLoaded, Unit, type Tools } from "./unit"
  * with the credentials. That key is read once for a request, and made the first time something
  * is encrypted.
  */
-export function serviceTools(env: Env, store: Store): Tools {
+export function serviceTools(env: Env, store: Store, secret = env.BLASTO_CONNECTOR_KEY): Tools {
   const tools: Tools = {
     tenant: env.LICENSE_TENANT_ID?.trim() || "owner",
     // What a field of the fleet document holds before anything was stored in it.
     initial: fresh(),
     async seal(value) {
-      const local = !env.BLASTO_CONNECTOR_KEY
-      return { ...await seal(value, local ? await key(true) : env.BLASTO_CONNECTOR_KEY), local }
+      const local = !secret
+      return { ...await seal(value, local ? await key(true) : secret), local }
     },
     async open(saved) {
-      return unseal(saved, saved.local ? await key(false) : env.BLASTO_CONNECTOR_KEY)
+      return unseal(saved, saved.local ? await key(false) : secret)
     },
   }
   let known: string | undefined
