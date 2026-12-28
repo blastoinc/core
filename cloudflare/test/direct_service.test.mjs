@@ -3,6 +3,7 @@
 // store, as two deployments of one Core would. On MySQL this file writes rows with fixed keys, so
 // it runs on its own, not beside the other database tests.
 import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
 import test from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { Miniflare, Response } from "miniflare"
@@ -437,10 +438,98 @@ for (const [backend, skip] of backends) test("connector settings use the selecte
     assert.equal((await ok(database, "/api/workers-ai/status", { headers: bob })).connected, false)
 
     for (const [path, method] of [[oauth + "start", "POST"], ["/api/connectors/accounts/" + account.id + "/test", "POST"],
-      ["/api/connectors/mail/send", "POST"], ["/api/vcs/prs", "POST"], ["/api/v1/ai/route", "POST"]])
+      ["/api/connectors/mail/send", "POST"], ["/api/vcs/prs", "POST"]])
       assert.deepEqual(await database(path, method === "GET" ? {} : writes(method)), { status: 503, retry: "5", body: unavailable })
     assert.deepEqual(upstream, [])
     assert.deepEqual(await sql("SELECT id FROM core_outbox WHERE topic='oauth'"), [])
+  })
+})
+
+for (const [backend, skip] of backends) test("app model calls commit their usage before dispatch on " + backend, { skip }, async t => {
+  const owner = "owner", user = "model-user", requests = [], path = "/api/v1/ai/route"
+  const research = { api_version: "1", task: "pulse.research", locale: "en", model: "auto", input: { industry: "Retail" } }
+  const turn = { api_version: "1", task: "command_center.turn", locale: "en", model_id: "astra-6.3-ultra", max_output_tokens: 640,
+    prefix: {}, context: {}, prompt: "Find the blockers" }
+  const idea = { title: "Recovery queue", kind: "feature", solution: "Shows what is missing", problem: "Details go missing",
+    tags: ["ops"], evidence: ["Hypothesis"], mvp_scope: ["Import a sample"],
+    score: { pain_severity: 80, frequency: 70, willingness_to_pay: 60, market_gap: 50, build_feasibility: 90 } }
+  const modelReply = content => Response.json({ choices: [{ message: { content: JSON.stringify(content) } }],
+    usage: { prompt_tokens: 40, completion_tokens: 9, total_tokens: 49, prompt_tokens_details: { cached_tokens: 30 } } })
+  let fallback = true, retireSession
+  const { object, database, late, run, sql } = await pair(t, backend, {
+    extraBindings: { OPENAI_API_KEY: "fixture-openai", ANTHROPIC_API_KEY: "fixture-anthropic", BLASTO_INVITE_CODES: "TEST" },
+    outbound: async request => {
+      const url = new URL(request.url)
+      if (!(["api.openai.com", "api.anthropic.com"].includes(url.hostname))) return
+      const personal = request.headers.get("Authorization") === "Bearer fixture-model-user"
+      const turns = await usage(personal ? user : owner)
+      requests.push({ url: url.hostname, admitted: turns.tool_calls, key: request.headers.get("Authorization") })
+      if (personal) {
+        await retireSession()
+        return modelReply({ text: "This answer needs a live session" })
+      }
+      if (fallback && url.hostname === "api.openai.com") return Response.json({}, { status: 401 })
+      return modelReply({ opportunities: [idea] })
+    },
+  })
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const request = (body, extra = {}) => ({ method: "POST", body, ...extra })
+  async function expect(send, path, init, status = 200) {
+    const answer = await send(path, init)
+    assert.equal(answer.status, status, JSON.stringify([path, answer.body]))
+    return answer.body
+  }
+  async function usage(user) {
+    const [row] = await sql("SELECT data FROM core_trust WHERE user_id=?", [user])
+    return row ? JSON.parse(row.data).counts?.["user/daily"].counts ?? {} : {}
+  }
+  const audit = async user => (await sql("SELECT data FROM core_audit WHERE user_id=? AND kind='trust' ORDER BY id", [user]))
+    .map(row => JSON.parse(row.data)).filter(row => row.action === "model.infer")
+
+  await expect(object, "/auth/setup", request({ username: "owner", password: randomUUID(), invite_code: "TEST", setup_token: "admin-token" },
+    { headers: { Origin: "https://core.test" } }))
+  await expect(object, "/api/trust/caps", { method: "PUT", body: { scope: "user", daily: { tool_calls: 3 } } })
+  const password = randomUUID(), clientId = "center-model-test"
+  await expect(object, "/api/users", request({ id: user, username: user, password, apps: { command_center: { role: "operator" } } }))
+  const client = await expect(object, "/api/admin/sso/clients", request({ client_id: clientId, app: "command_center",
+    redirect_uris: ["https://center.test/callback"] }))
+  const login = await expect(object, "/token", request({ client_id: clientId, client_secret: client.client_secret, grant_type: "password",
+    scope: "openid", username: user, password }, { headers: { Authorization: "" } }))
+  await expect(object, "/api/ai/keys/user/openai", { method: "PUT", body: { api_key: "fixture-model-user" },
+    headers: { "X-Blasto-User-Id": user } })
+  const moved = await run("--skip-backup")
+  assert.equal(moved.code, 0, moved.lines.join("\n"))
+
+  await t.test("a fallback has one committed reservation per provider", async () => {
+    await expect(database, path, request(research, { token: "bad-token" }), 401)
+    const found = await expect(database, path, request(research))
+    assert.deepEqual([found.provider, found.opportunities, found.input_tokens, found.cached_tokens, found.output_tokens],
+      ["anthropic", [idea], 40, 30, 9])
+    assert.deepEqual(requests.map(call => [call.url, call.admitted]), [["api.openai.com", 1], ["api.anthropic.com", 2]])
+    assert.deepEqual((await audit(owner)).map(entry => entry.decision), ["allow", "allow", "completed"])
+    assert.deepEqual([(await usage(owner)).tool_calls, (await usage(owner)).tokens], [2, 49])
+  })
+
+  await t.test("two concurrent attempts cannot spend the same remaining budget", async () => {
+    fallback = false
+    const replies = await Promise.all([database(path, request(research)), late(path, request(research))])
+    assert.deepEqual(replies.map(reply => reply.status).sort(), [200, 429])
+    assert.equal(replies.find(reply => reply.status === 429).body.code, "cap_exceeded")
+    assert.equal(requests.length, 3)
+    assert.equal(requests[2].admitted, 3)
+    assert.deepEqual((await audit(owner)).map(entry => entry.decision), ["allow", "allow", "completed", "allow", "completed"])
+    assert.deepEqual([(await usage(owner)).tool_calls, (await usage(owner)).tokens], [3, 98])
+  })
+
+  await t.test("revoking the app session in flight keeps the charge and denies the reply", async () => {
+    retireSession = () => sql("DELETE FROM core_sessions WHERE sid=?", [login.sid])
+    const basic = "Basic " + Buffer.from(clientId + ":" + client.client_secret).toString("base64")
+    const denied = await expect(late, path, request(turn, { headers: { Authorization: basic, "X-Blasto-Session": login.sid } }), 401)
+    assert.doesNotMatch(JSON.stringify(denied), /This answer needs/)
+    assert.deepEqual(requests.at(-1), { url: "api.openai.com", admitted: 1, key: "Bearer fixture-model-user" })
+    assert.equal(requests.length, 4)
+    assert.deepEqual((await audit(user)).map(entry => entry.decision), ["allow", "completed"])
+    assert.deepEqual([(await usage(user)).tool_calls, (await usage(user)).tokens], [1, 49])
   })
 })
 

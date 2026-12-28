@@ -21,6 +21,7 @@ import { checkpointKey, latestCheckpoint, saveCheckpoint } from "./state_sync"
 import * as sso from "./sso"
 import * as idp from "./idp"
 import { AI_ROUTE, aiPlan, aiRefusal } from "./ai_route"
+import type { AppModelEffects } from "./ai_provider"
 import { Access, CHAT_PATH, chatSetting, isTheme, MFA_COOKIE, savePreference, THEME_PATH, themeCookie, userChatSendMode, userPreferences, userTheme, type Caller } from "./access"
 import { account, cookie, cookieSession, endSessions, equal, hash, legacyGithub, liveSession, sessionCookie, signedIn, type Owner } from "./auth"
 import { Refused, hasPermission } from "./rbac"
@@ -124,6 +125,7 @@ export interface Host {
   renewOAuth?: (origin: string, user: string) => Promise<void> | void
   githubRepos?: (user: string) => GitHubRepoHooks
   vcsDispatch?: VcsRequestEffect
+  appModels?: AppModelEffects
 }
 
 /** Core's request handling: sign-in, permissions and every route. It keeps nothing between requests. */
@@ -372,7 +374,8 @@ export class CoreService {
           if (!post) return refuse(405)
           const plan = aiPlan(body, caller.kind === "service", app?.app)
           if (plan.status !== 200) return aiRefusal(plan.status, lang)
-          return await this.host.fleet.routeAI(body, plan, current, source, lang)
+          const effects = "appModels" in this.host ? this.host.appModels : undefined
+          return await this.host.fleet.routeAI(body, plan, current, source, lang, effects)
         }
         if (path.startsWith("/api/license/")) return await this.host.licensing.handle(request.method, path, body, lang)
         if (Access.handles(path))

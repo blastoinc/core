@@ -13,7 +13,8 @@ import { githubRepoCacheKey, githubRepoOwnerInvalidation, readGitHubRepoCache } 
 import { loadGitHubRepos, refreshGitHubRepos, repositoryCreated } from "./github_repos"
 import { drain, queued, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
-import { requestEffects } from "./request_effects"
+import { isRequestEffectPause, requestEffects } from "./request_effects"
+import { databaseAppModels } from "./app_models"
 import type { GitHubRepoConnection, GitHubRepoHooks } from "../github_repos"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
 import { NotLoaded } from "./unit"
@@ -120,7 +121,8 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     const github = { refresh: undefined as (() => Promise<unknown>) | undefined }
     const ticket = crypto.randomUUID()
     const connectorSettings = kind === "connector-local"
-    const response = await workOn(store, env, "route:" + kind, async (fleet, unit) => {
+    const appModels = kind === "ai-app" ? databaseAppModels(store, env, request.signal) : undefined
+    const run = () => workOn(store, env, "route:" + kind, async (fleet, unit) => {
       refusal.error = undefined
       github.refresh = undefined
       for (const [node, partials] of heard ?? []) fleet.hear(node, partials)
@@ -186,6 +188,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         }, later, "hub") } : {}),
         ...(kind === "github-repos" ? { githubRepos: repos } : {}),
         ...(kind === "vcs" ? { vcsDispatch } : {}),
+        ...(appModels ? { appModels: appModels.app } : {}),
         renewOAuth: (origin: string, user: string) => {
           if (kind === "github-repos") return effects!.run("github-renew", user, () => renewFirst(env, origin, () => user))
           if (kind === "vcs") return effects!.run("vcs-renew", user, () => renewFirst(env, origin, () => user))
@@ -194,7 +197,14 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         },
       }, later, "host")
       const reader = { user: "" }
-      const answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }), reader)
+      let answer: Response
+      try {
+        answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }), reader)
+      } catch (error) {
+        // The AI admission is an intentional write. Release its provider call only once the Unit commits.
+        if (appModels && isRequestEffectPause(error) && !refusal.error) return { pause: error }
+        throw error
+      }
       // The handler turned the refusal into an answer. What it changed before that is not kept.
       if (refusal.error) throw refusal.error
       if (answer.ok && reader.user && connectorSettings && allows("storeGitHubCacheChange", { method: request.method, path }))
@@ -204,6 +214,12 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       last = fleet
       return answer
     })
+    const attempt = async () => {
+      const answer = await run()
+      if (!(answer instanceof Response)) throw answer.pause
+      return answer
+    }
+    const response = await (appModels ? appModels.respond(attempt) : attempt())
     // Start on the queued work now. What does not get done here is found by the clock.
     if (queue.length) exec.waitUntil(drain(env, queue).catch(error => console.error("outbox", String(error))))
     if (response.ok && github.refresh) exec.waitUntil(github.refresh().catch(() => {

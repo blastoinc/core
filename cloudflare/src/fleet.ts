@@ -7,7 +7,7 @@ import { scrub } from "./redaction"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import { boundAttachments, contextOptions, enforceContext, jobAttachments } from "./context_limit"
 import { aiFailure, aiMessages, aiReply, type Plan } from "./ai_route"
-import { compressMessages, expandMessage } from "./prompt_compression"
+import { fetchChat, type AppModelEffects, type ChatAnswer, type ChatResult } from "./ai_provider"
 import { seal, unseal } from "./vault"
 import type { Language } from "./languages"
 import { t } from "./i18n"
@@ -684,24 +684,31 @@ export class Fleet {
   }
 
   /** Answer an app's AI request with the first provider that has a key and replies in the expected shape. */
-  async routeAI(body: Data, plan: Plan, current: string, source: string, lang: Language) {
-    const accounts = this.connections("", current).selected("default") ?? []
+  async routeAI(body: Data, plan: Plan, current: string, source: string, lang: Language, effects?: AppModelEffects) {
+    const vault = this.connections("", current)
+    const accounts = vault.selected("default") ?? []
     const targets = plan.providers.flatMap(id => {
       const { base_url } = keyProvider(id)!
       const target = this.aiKeys.proxy(id, { type: "openai_compatible", options: { base_url } }, current, accounts)
       return target ? [{ ...target, id, model: defaultTiers[new URL(base_url).hostname][plan.tier] }] : []
     })
     if (!targets.length) return aiFailure(undefined, lang)
-    const messages = aiMessages(body), signal = AbortSignal.timeout(plan.timeout_ms)
+    const messages = aiMessages(body)
+    const signal = effects ? effects.signal(plan.timeout_ms) : AbortSignal.timeout(plan.timeout_ms)
     for (const { id, model } of targets) enforceContext(messages.map(m => m.content).join("\n"), model, id)
+    const fingerprint = effects ? await hash(JSON.stringify([current, source, plan, body.task, messages,
+      targets.map(({ id, model, url, key }) => [id, model, url, key])])) : ""
     let status = 502
-    for (const { id, model, url, key } of targets) {
+    for (const [index, { id, model, url, key }] of targets.entries()) {
       // Every attempt can be billed, so each one needs its own reservation.
-      const reserved = this.trust(current, source, policy =>
+      const reserve = () => this.trust(current, source, policy =>
         policy.reserveRun({}, "model.infer", { task: body.task }, this.env as unknown as Data))
       const payload = { model, messages, max_completion_tokens: plan.max_tokens,
         ...(id === "openai" && { reasoning_effort: plan.effort, response_format: { type: "json_object" } }) }
-      const result = await this.exchangeChat(url, key, payload, { job: {}, reserved }, current, "standard", signal)
+      const result = effects
+        ? await effects.call(String(index), fingerprint, current, reserve,
+          () => fetchChat(url, key, payload, "standard", message => scrub(vault.redact(message)), signal))
+        : await this.exchangeChat(url, key, payload, { job: {}, reserved: reserve() }, current, "standard", signal)
       const reply = typeof result === "number" ? null : aiReply(body.task, String(result.message.content))
       if (reply && typeof result !== "number") {
         const { prompt_tokens = 0, completion_tokens = 0, prompt_tokens_details } = result.usage ?? {}
@@ -717,26 +724,16 @@ export class Fleet {
     return aiFailure(status, lang)
   }
 
+  modelResult(current: string, job: Data, reserved: Data, result: ChatResult) {
+    this.trust(current, "worker", policy => policy.modelResult(job, reserved, result.usage ?? {}, result.message))
+  }
+
   private async exchangeChat(url: string, token: string, payload: Data, metering: Data, current: string, mode: string,
-    signal?: AbortSignal): Promise<{ message: Data; usage?: Data } | number> {
+    signal?: AbortSignal): Promise<ChatAnswer> {
     try {
-      const headers = new Headers({ "Content-Type": "application/json", Authorization: "Bearer " + token })
-      if (mode === "fast" || mode === "speed") headers.set("X-Blasto-Speed-Mode", mode)
-      // Only the provider's copy is shorter. Usage, audit and limits see the original messages.
-      const { messages, aliases } = compressMessages(payload.messages as Data[])
-      const response = await fetch(url, {
-        method: "POST", redirect: "manual", headers, signal,
-        body: JSON.stringify({ ...payload, messages }),
-      })
-      if (!response.ok) return response.status < 400 ? 502 : response.status
-      const result = await response.json<Data>()
-      const reply = result.choices?.[0]?.message
-      if (typeof reply?.content !== "string") return 502
-      const message = expandMessage<Data>(reply, aliases)
-      if (JSON.stringify(message).includes(JSON.stringify(token).slice(1, -1))) return 502
-      const output = scrub(this.connections("", current).redact(message))
-      this.trust(current, "worker", policy => policy.modelResult(metering.job, metering.reserved, result.usage, output))
-      return { message: output, usage: result.usage }
+      const result = await fetchChat(url, token, payload, mode, message => scrub(this.connections("", current).redact(message)), signal)
+      if (typeof result !== "number") this.modelResult(current, metering.job, metering.reserved, result)
+      return result
     } catch (e) {
       // A policy runtime failure is a service failure, not an upstream AI failure.
       if (isBlastoRuntimeError(e)) throw e
