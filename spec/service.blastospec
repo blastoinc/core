@@ -84,6 +84,7 @@
         "MFA is optional by default. Trust and Guardrails, Vibe, and owner or admin API calls succeed without a second factor unless the saved MFA policy explicitly requires it.",
         "Where MFA policy requires it, no session is issued before the second factor passes.",
         "Secrets are redacted from responses and never logged.",
+        "Connections OAuth in database mode keeps the existing state cookie and same-origin continuation. A callback POST commits consumption of its pending state before sending the authorization code to the provider. Core checks the original user and current client configuration before it saves the grant encrypted.",
         "Broker codes require S256 and exact verified redirects. Core checks asymmetric signatures, client, instance, organization, time and nonce before sign-in.",
         "Core is the OpenID Connect provider for the stack. Apps never read Core cookies. Only confidential server apps may pass a password, through the password grant. Others use codes with S256, exact registered redirects, RS256 tokens that last five minutes and introspection.",
         "Each app request resolves the live session, the active user, the MFA policy and the app role. Ending a session or removing a role takes effect at the next refresh or introspection.",

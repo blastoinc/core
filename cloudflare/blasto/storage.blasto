@@ -235,6 +235,12 @@ export function storeRoute(value: string): string {
     const group = parts[2] ?? "";
     const name = parts[3] ?? "";
     if (name === "") { return "later"; }
+    if (group === "connections" && name === "oauth" && parts.length === 6 && alnum(parts[4] ?? "", "_")) {
+        const stage = parts[5] ?? "";
+        if ((method === "POST" && ["start", "callback"].includes(stage)) || (method === "GET" && stage === "callback")) {
+            return "connections-oauth";
+        }
+    }
     if (group === "vcs" && ["prs", "actions"].includes(name) && ["GET", "POST"].includes(method)) { return "vcs"; }
     if (group === "migration") { return parts.length === 4 ? "move" : "later"; }
     if (method === "GET") {

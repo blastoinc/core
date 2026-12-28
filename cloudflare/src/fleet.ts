@@ -1,7 +1,7 @@
 import { durableState, type FleetState } from "./fleet_state"
 import { intakePlan, intakeReply, writeUploads } from "./intake-bridge"
 import * as schedules from "./schedules"
-import { hasPermission, Refused, type User } from "./rbac"
+import { hasPermission, Refused, usersOf, type User } from "./rbac"
 import { Trust, Reject, context, surface, control, prepare } from "./trust"
 import { scrub } from "./redaction"
 import { isBlastoRuntimeError } from "./blasto-runtime"
@@ -38,7 +38,7 @@ import type { Env } from "./index"
 import { equal, hash, cookie, setCookie, startSession, legacyGithub, type Owner, type Session } from "./auth"
 import { Connections, definition, githubAppId, oauthClient, options, publicCatalog, secretValues } from "./connections"
 import { AIKeys, keyId, keyProvider } from "./ai_keys"
-import { authorize, continueWithPost, exchange, exchangeGrant } from "./oauth"
+import { authorize, continueWithPost, exchange, exchangeGrant, type ConnectionOAuthEffects, type PendingConnection } from "./oauth"
 import { sessionLoads, versioned } from "./browser"
 import { WORK_TYPES, defaultTiers, effective, candidates, resolveRoute, isPaid, isRouted, meets, nodeStatus, requirements, selectWorker, wantsRepo, workerReport,
   automatic, inferProvider, modelCatalog, offered, smartRouting, canonicalModel, migrateConfig,
@@ -820,8 +820,8 @@ export class Fleet {
     })
   }
 
-  private pending(flow: string, url: URL, request: Request) {
-    const pending = this.get(flow)
+  private pending(flow: string, url: URL, request: Request, admitted?: PendingConnection): PendingConnection | undefined {
+    const pending: PendingConnection | null = admitted ?? this.get(flow)
     if (!pending || pending.expires <= Date.now() ||
         pending.state !== cookie(request, flow) || pending.state !== url.searchParams.get("state")) return
     return pending
@@ -832,7 +832,7 @@ export class Fleet {
   }
 
   async connectionRequest(url: URL, request: Request, d: Data, admin: boolean, lang: Language = "en", current = "owner",
-      hub: Data[] = []) {
+      hub: Data[] = [], effects?: ConnectionOAuthEffects) {
     const fail = reject(lang)
     const { pathname: path, origin } = url, { method } = request
     const oauth = path.match(/^\/api\/connections\/oauth\/(\w+)\/(start|callback)$/)
@@ -842,6 +842,7 @@ export class Fleet {
       let flow = prefix + (current === "owner" ? "" : "." + await hash(current))
       const client = oauthClient(this.env, origin, provider, this.githubApp())
       if (!client) return fail(400)
+      const clientDigest = effects ? await hash(JSON.stringify(client)) : undefined
       if (oauth[2] === "start") {
         valid(method === "POST")
         const state = crypto.randomUUID()
@@ -849,7 +850,8 @@ export class Fleet {
         const project = url.searchParams.get("project") || d.project || "default"
         valid(safe(project))
         const sealed = start.verifier ? await this.encrypt(start.verifier) : undefined
-        this.put(flow, { state, owner_user_id: current, expires: Date.now() + 600000, sealed, options: options(d), project })
+        this.put(flow, { state, owner_user_id: current, expires: Date.now() + 600000, sealed, options: options(d), project,
+          client_digest: clientDigest })
         return Response.json({ url: start.url }, { headers: {
           "Set-Cookie": setCookie(flow, state, 600), "Cache-Control": "no-store",
         } })
@@ -865,22 +867,32 @@ export class Fleet {
           }
         }
       }
-      const pending = this.pending(flow, url, request)
+      const pending = this.pending(flow, url, request, effects?.pending(flow))
       if (!pending || (admin && (pending.owner_user_id ?? "owner") !== current)) return fail(403)
       current = pending.owner_user_id ?? "owner"
+      if (effects) {
+        const users = usersOf(this)
+        if (!allows("connectionCallback", { active: Object.hasOwn(users, current) && users[current].active,
+          same_client: pending.client_digest === undefined || pending.client_digest === clientDigest })) return fail(403)
+      }
       const project = pending.project === "default" ? "" : "?project=" + encodeURIComponent(pending.project)
-      if (url.searchParams.get("error") || !url.searchParams.get("code"))
+      const code = url.searchParams.get("code")
+      if (url.searchParams.get("error") || !code)
         return redirect("/" + project + (project ? "&" : "?") + "oauth=connect#settings", setCookie(flow, "", 0))
       if (method === "GET") return continueWithPost()
       valid(method === "POST")
-      this.put(flow, null)
+      const consume = () => this.put(flow, null)
+      if (!effects) consume()
       const verifier = pending.sealed ? await this.decrypt(pending.sealed) : pending.verifier
-      const grant = await exchangeGrant(client, url.searchParams.get("code")!, verifier)
+      const perform = () => exchangeGrant(client, code, verifier)
+      const grant = effects ? await effects.exchange(flow, pending, await hash(JSON.stringify([flow, pending.state, current,
+        clientDigest, code])), consume, perform) : await perform()
       // Reload after the network call so concurrent account edits survive.
       const vault = this.connections("", current)
       vault.save({ ...pending.options, provider, env: { [client.oauth.env_var]: grant.access_token }, oauth: grant },
         undefined, true)
       await this.saveConnections(vault)
+      effects?.saved(current)
       return redirect("/" + project + "#settings", setCookie(flow, "", 0))
     }
     if (method === "GET" && path === "/api/connections/catalog")

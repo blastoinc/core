@@ -98,6 +98,8 @@ Local connector catalogs, accounts, GitHub status, version-control bindings and 
 
 Email and the renewal of OAuth tokens no longer happen inside the request. Core writes them to the `core_outbox` table together with the change they follow, and does them right after. If one fails, the cron trigger tries it again a minute later, up to five times. After that the row stays in the table with the status `dead`, for you to look at. An email can arrive twice if Core stops right after sending it.
 
+Connections OAuth retains in-flight consent across the move. The callback page checks its state cookie and continues with a POST. That POST spends the pending record before sending the code to the provider, so two database Workers cannot send it twice.
+
 Blasto Pulse and Blasto Command Center can use `POST /api/v1/ai/route` in database mode. Each provider attempt has its own committed Trust usage reservation. Core saves observed usage after the call and rechecks the caller before returning the result.
 
 Worker model requests through `POST /api/nodes/ai-chat` and `POST /api/nodes/workers-ai` also reserve usage in the database before contacting a provider. The reservation checks the current worker token, node and any active job lease. If that lease ends during the call, the completed usage belongs to the job owner and the reply is refused.

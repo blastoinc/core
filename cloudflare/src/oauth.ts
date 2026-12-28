@@ -75,6 +75,25 @@ export interface Grant {
   expires_at?: number
 }
 
+export interface PendingConnection {
+  state: string
+  owner_user_id?: string
+  expires: number
+  project: string
+  options: Record<string, unknown>
+  verifier?: string
+  sealed?: { iv: string; data: string; local?: boolean }
+  client_digest?: string
+}
+
+/** A database callback consumes its state before it sends the one-use code. */
+export interface ConnectionOAuthEffects {
+  pending(key: string): PendingConnection | undefined
+  exchange(key: string, pending: PendingConnection, fingerprint: string, consume: () => void,
+    perform: () => Promise<Grant>): Promise<Grant>
+  saved(user: string): void
+}
+
 function grant(result: TokenResponse, previous?: Grant): Grant {
   const out: Grant = { access_token: result.access_token! }
   const refresh = typeof result.refresh_token === "string" && result.refresh_token.trim()

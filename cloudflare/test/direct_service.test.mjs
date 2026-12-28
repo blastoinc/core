@@ -3,7 +3,7 @@
 // store, as two deployments of one Core would. On MySQL this file writes rows with fixed keys, so
 // it runs on its own, not beside the other database tests.
 import assert from "node:assert/strict"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import test from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { Miniflare, Response } from "miniflare"
@@ -76,10 +76,14 @@ async function pair(t, backend, { ttl = "1", admin, mail, github, extraBindings,
     for (const statement of schema("d1")) await db.prepare(statement).run()
     sql = async (text, params = []) => (await db.prepare(text).bind(...params).all()).results
   }
-  const sender = async name => {
+  const request = async name => {
     const worker = await mf.getWorker(name)
+    return (path, init) => worker.fetch("https://core.test" + path, init)
+  }
+  const sender = async name => {
+    const send = await request(name)
     return async (path, { method = "GET", body, token = "admin-token", headers = {} } = {}) => {
-      const response = await worker.fetch("https://core.test" + path, { method, body: body && JSON.stringify(body),
+      const response = await send(path, { method, body: body && JSON.stringify(body),
         headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", ...headers } })
       return { status: response.status, retry: response.headers.get("Retry-After"), body: await response.json().catch(() => null) }
     }
@@ -95,7 +99,7 @@ async function pair(t, backend, { ttl = "1", admin, mail, github, extraBindings,
   const tick = async (name = "database") => (await mf.getWorker(name)).scheduled({ cron: "* * * * *" })
   const mark = async () => (await sql("SELECT v FROM core_meta WHERE k='moved'")).map(row => JSON.parse(row.v))
   const browser = (path, init) => mf.dispatchFetch("https://core.test" + path, init)
-  return { object, database, unknown, late, stale, call, run, sql, tick, mark, browser }
+  return { object, database, unknown, late, stale, call, run, sql, tick, mark, browser, request }
 }
 
 for (const [backend, skip] of backends) test("GitHub repository responses reuse and invalidate the direct cache, on " + backend, { skip }, async t => {
@@ -539,12 +543,95 @@ for (const [backend, skip] of backends) test("connector settings use the selecte
     await ok(late, "/api/workers-ai/disconnect", writes("POST", {}, bob))
     assert.equal((await ok(database, "/api/workers-ai/status", { headers: bob })).connected, false)
 
-    for (const [path, method] of [[oauth + "start", "POST"], ["/api/connectors/accounts/" + account.id + "/test", "POST"],
+    for (const [path, method] of [["/api/connectors/accounts/" + account.id + "/test", "POST"],
       ["/api/connectors/mail/send", "POST"], ["/api/github/pulls/merge", "GET"]])
       assert.deepEqual(await database(path, method === "GET" ? {} : writes(method)), { status: 503, retry: "5", body: unavailable })
     assert.deepEqual(upstream, [])
     assert.deepEqual(await sql("SELECT id FROM core_outbox WHERE topic='oauth'"), [])
   })
+})
+
+for (const [backend, skip] of backends) test("Connections OAuth spends its state before exchange on " + backend, { skip }, async t => {
+  const base = "/api/connections/oauth/github/", user = "oauth-tenant", exchanges = []
+  let revoke
+  const { object, database, run, sql, request } = await pair(t, backend, {
+    extraBindings: { BLASTO_CONNECTOR_KEY: "connection-oauth-fixture", BLASTO_OAUTH_GITHUB_CLIENT_ID: "connection-oauth-client",
+      BLASTO_OAUTH_GITHUB_CLIENT_SECRET: "connection-oauth-secret" },
+    outbound: async request => {
+      if (request.url !== "https://github.com/login/oauth/access_token") return
+      const data = await request.json()
+      const pending = await sql("SELECT original_key FROM core_secrets WHERE kind='connect' AND owner_user_id=?", [user])
+      exchanges.push({ data, spent: pending.length === 0 })
+      if (data.code === "revoked-user") await revoke()
+      return Response.json({ access_token: "fixture-oauth-grant-" + data.code, refresh_token: "fixture-oauth-renewal" })
+    },
+  })
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const legacy = await request("object"), first = await request("database"), second = await request("late")
+  const delegated = { Authorization: "Bearer admin-token", "X-Blasto-User-Id": user }
+  const tenant = await object("/api/users", { method: "POST", body: { id: user, username: user } })
+  assert.equal(tenant.status, 200)
+
+  async function begin(send, account_label) {
+    const response = await send(base + "start", { method: "POST", headers: { ...delegated, "Content-Type": "application/json" },
+      body: JSON.stringify({ account_label }) })
+    assert.equal(response.status, 200)
+    const target = new URL((await response.json()).url)
+    assert.equal(target.origin, "https://github.com")
+    assert.equal(target.searchParams.get("code_challenge_method"), "S256")
+    const state = target.searchParams.get("state"), cookie = response.headers.get("Set-Cookie").split(";")[0]
+    assert.ok(cookie.endsWith("=" + state))
+    return { state, cookie, challenge: target.searchParams.get("code_challenge") }
+  }
+  function callback(send, { state, cookie }, code, method = "POST", headers = {}) {
+    return send(base + "callback?" + new URLSearchParams({ state, code }), { method, redirect: "manual",
+      headers: { Cookie: cookie, Origin: "https://core.test", ...headers } })
+  }
+  const checkExchange = (flow, result, code) => {
+    assert.equal(result.spent, true)
+    assert.equal(result.data.code, code)
+    assert.equal(result.data.grant_type, "authorization_code")
+    assert.equal(result.data.redirect_uri, "https://core.test" + base + "callback")
+    assert.equal(createHash("sha256").update(result.data.code_verifier).digest("base64url"), flow.challenge)
+  }
+
+  const staged = await begin(legacy, "Started before the move")
+  const moved = await run("--skip-backup")
+  assert.equal(moved.code, 0, moved.lines.join("\n"))
+  const hello = await callback(first, staged, "legacy-code", "GET")
+  assert.equal(hello.status, 200)
+  assert.match(await hello.text(), /method="post"/)
+  assert.equal((await callback(first, { ...staged, cookie: "" }, "legacy-code")).status, 403)
+  assert.equal((await callback(first, staged, "legacy-code", "POST", { Authorization: "Bearer admin-token" })).status, 403)
+  assert.deepEqual(exchanges, [])
+
+  const replies = await Promise.all([callback(first, staged, "legacy-code"), callback(second, staged, "legacy-code")])
+  assert.deepEqual(replies.map(response => response.status).sort(), [302, 403])
+  const success = replies.find(response => response.status === 302)
+  assert.equal(success.headers.get("Location"), "/#settings")
+  assert.match(success.headers.get("Set-Cookie"), /Max-Age=0/i)
+  assert.equal(exchanges.length, 1)
+  checkExchange(staged, exchanges[0], "legacy-code")
+
+  const renewed = await begin(first, "Started in database mode")
+  const [flow] = await sql("SELECT value FROM core_secrets WHERE kind='connect' AND owner_user_id=?", [user])
+  assert.match(JSON.parse(flow.value).client_digest, /^[0-9a-f]{64}$/)
+  revoke = async () => {
+    const [row] = await sql("SELECT data FROM core_users WHERE id=?", [user])
+    const data = JSON.parse(row.data)
+    data.user.active = false
+    await sql("UPDATE core_users SET active=0, data=?, revision=revision+1 WHERE id=?", [JSON.stringify(data), user])
+  }
+  assert.equal((await callback(second, renewed, "revoked-user")).status, 403)
+  assert.equal((await callback(first, renewed, "revoked-user")).status, 403)
+  assert.equal(exchanges.length, 2)
+  checkExchange(renewed, exchanges[1], "revoked-user")
+  const listed = await database("/api/connections", { headers: delegated })
+  assert.equal(listed.status, 200)
+  assert.deepEqual(listed.body.connections.map(account => account.account_label), ["Started before the move"])
+  const ciphertext = await sql("SELECT value FROM core_secrets WHERE kind='connections'")
+  assert.ok(ciphertext.length > 0)
+  assert.doesNotMatch(JSON.stringify(ciphertext), /fixture-oauth-grant|fixture-oauth-renewal/)
 })
 
 for (const [backend, skip] of backends) test("app model calls commit their usage before dispatch on " + backend, { skip }, async t => {

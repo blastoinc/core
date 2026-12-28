@@ -8,6 +8,7 @@ import { notifier } from "../email"
 import type { Fleet, GitHubPullHooks } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
+import type { ConnectionOAuthEffects, PendingConnection } from "../oauth"
 import type { VcsRequestEffect } from "../vcs"
 import { githubRepoCacheKey, githubRepoOwnerInvalidation, readGitHubRepoCache } from "./github_cache"
 import { loadGitHubRepos, refreshGitHubRepos, repositoryCreated } from "./github_repos"
@@ -20,7 +21,12 @@ import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure
 import { NotLoaded } from "./unit"
 
 type Refusal = { error?: StorageUnavailable }
-type DeferredRequest = { effects: ReturnType<typeof requestEffects>; licensing?: Licensing; admitted?: boolean }
+type DeferredRequest = {
+  effects: ReturnType<typeof requestEffects>
+  licensing?: Licensing
+  admitted?: boolean
+  connection?: { key: string; pending: PendingConnection }
+}
 
 /** What the Durable Object keeps beside its tables and the handler still reads: the license record and the machine it was activated on. */
 function licenseKeys(store: Store, tenant: string, later: (what: string) => never) {
@@ -184,6 +190,18 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       const hub = connectorSettings || ["secrets", "github-repos", "github-pulls"].includes(kind) ? new Hub(fleet, env) : undefined
       const vcsDispatch: VcsRequestEffect = async (scope, providerRequest, perform) =>
         runProvider("vcs-provider", await hash(JSON.stringify([scope, providerRequest])), perform)
+      const connectionOAuth: ConnectionOAuthEffects = {
+        pending: key => deferred?.connection?.key === key ? deferred.connection.pending : undefined,
+        async exchange(key, pending, fingerprint, consume, perform) {
+          admitProvider(consume)
+          return runProvider("connection-oauth", fingerprint, () => {
+            // Only the request whose deletion committed can distinguish its spent state from a replay.
+            deferred!.connection = { key, pending }
+            return perform()
+          })
+        },
+        saved: user => unit.beside(githubRepoOwnerInvalidation(user)),
+      }
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
         ctx: only<DurableObjectState>({
@@ -209,6 +227,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         ...(kind === "github-repos" ? { githubRepos: repos } : {}),
         ...(kind === "github-pulls" ? { githubPulls: pulls } : {}),
         ...(kind === "vcs" ? { vcsDispatch } : {}),
+        ...(kind === "connections-oauth" ? { connectionOAuth } : {}),
         ...(modelCalls ? { modelEffects: modelCalls.on(unit) } : {}),
         ...(["github-pulls", "vcs"].includes(kind) ? { admitProvider } : {}),
         renewOAuth: (origin: string, user: string) => {
@@ -277,7 +296,7 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   if (down) return storageFailure(down)
   if (kind === "later" || kind === "move") return storageFailure(new StorageUnavailable(request.method + " " + url.pathname + " is not answered from the database yet"))
   try {
-    if (["github-repos", "github-pulls", "vcs"].includes(kind)) {
+    if (["github-repos", "github-pulls", "vcs", "connections-oauth"].includes(kind)) {
       const deferred: DeferredRequest = { effects: requestEffects() }
       return await deferred.effects.respond(() => respond(request.clone(), env, exec, kind, deferred))
     }

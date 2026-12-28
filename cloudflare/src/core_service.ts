@@ -22,6 +22,7 @@ import * as sso from "./sso"
 import * as idp from "./idp"
 import { AI_ROUTE, aiPlan, aiRefusal } from "./ai_route"
 import type { ModelEffects } from "./ai_provider"
+import type { ConnectionOAuthEffects } from "./oauth"
 import { Access, CHAT_PATH, chatSetting, isTheme, MFA_COOKIE, savePreference, THEME_PATH, themeCookie, userChatSendMode, userPreferences, userTheme, type Caller } from "./access"
 import { account, cookie, cookieSession, endSessions, equal, hash, legacyGithub, liveSession, sessionCookie, signedIn, type Owner } from "./auth"
 import { Refused, hasPermission } from "./rbac"
@@ -127,6 +128,7 @@ export interface Host {
   githubPulls?: (user: string) => GitHubPullHooks
   vcsDispatch?: VcsRequestEffect
   modelEffects?: ModelEffects
+  connectionOAuth?: ConnectionOAuthEffects
   /** A database provider request keeps its trust admission through the replay of its result. */
   admitProvider?: (reserve: () => void) => void
 }
@@ -516,9 +518,11 @@ export class CoreService {
         }
         return res
       }
-      if (/^\/api\/(connections|secrets)(\/|$)/.test(path))
+      if (/^\/api\/(connections|secrets)(\/|$)/.test(path)) {
+        const oauth = "connectionOAuth" in this.host ? this.host.connectionOAuth : undefined
         return await this.host.fleet.connectionRequest(url, request, body, admin, lang, current,
-          admin && get && path === "/api/connections" ? await this.host.hub.github(current) : [])
+          admin && get && path === "/api/connections" ? await this.host.hub.github(current) : [], oauth)
+      }
       const workerRollout = path === "/api/updates/rollout" &&
         ["scope", "worker_ids", "force", "dry_run"].some(key => key in body)
       if (["/api/health", "/api/status", "/api/updates/components", "/api/updates/rollback"].includes(path) ||
