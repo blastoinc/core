@@ -107,13 +107,13 @@ export async function migrate(chosen, call, { log = console.log, wait = sleep, s
   }
 
   const wrong = []
-  let counts = [], secrets = { checked: 0, unreadable: 0 }
+  let counts = [], secrets = { checked: 0, unreadable: 0 }, marked
   for (let from = 0, done = false; !done;) {
     const answer = await step("POST", "verify", { from })
     wrong.push(...answer.wrong)
     from = answer.next
     done = answer.done
-    if (done) ({ counts, secrets } = answer)
+    if (done) ({ counts, secrets, marked } = answer)
   }
   const missing = counts.filter(row => row.stored < row.expected), extra = counts.filter(row => row.stored > row.expected)
   for (const row of wrong.slice(0, 20)) log("Differs: " + row.table + " " + JSON.stringify(row.key))
@@ -125,6 +125,7 @@ export async function migrate(chosen, call, { log = console.log, wait = sleep, s
     return 1
   }
   log("Verified: " + plan.total + " rows match, and " + secrets.checked + " encrypted secrets read back.")
+  if (marked === false) log("The database is not marked as holding Core's data, because it also holds rows the move did not write. A Worker will not answer from it. Move into an empty database to get the mark.")
   log("Core is still frozen. Deploy the release that serves from the database, or go back with --unfreeze.")
   return 0
 }

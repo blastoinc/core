@@ -53,7 +53,7 @@
   },
   "core_data": "Checkpoint records and fleet and health snapshots. The Durable Object or fleet.json keeps queues, leases, settings and accounts.",
   "direct_storage": {
-    "status": "Planned: the schemas, the store interface, its rules and its contract tests are in place. The Worker still serves from the Durable Object until the service moves to this store.",
+    "status": "Planned: the schemas, the store interface, its rules and its contract tests are in place. The Worker serves from the Durable Object by default. With BLASTO_SERVE_FROM set to database it answers a first group of routes from this store and refuses the rest, so that setting is for rehearsals until every route has moved.",
     "purpose": "The Core Worker reads and writes its own tables on D1 or on MySQL 8 through Hyperdrive, one request at a time, with no Durable Object in between.",
     "selection": "BLASTO_DATABASE names the one database. hyperdrive_mysql uses the HYPERDRIVE binding and d1 uses the DB binding. Core never falls back to the other database. At cutover the database records its backend in core_settings (scope global, key storage_backend) and afterwards serves only that backend.",
     "unavailable": "An unset or unknown value, a missing binding, a different recorded backend or a database that cannot answer returns 503 {\"error\":\"storage_unavailable\"} with Retry-After. Nothing is written elsewhere.",
@@ -84,7 +84,7 @@
       "module": "cloudflare/blasto/storage.blasto",
       "operations": ["storeBackend", "storeFault", "storeRetry", "storeAdmit",
         "storeParts",
-        "storeHome", "storeUpsert", "storeFits", "storeNames", "storeSound", "cutoverGate", "storeKept", "storeOnce", "storeBatch", "storeValues", "cutoverFrom", "storeWiden", "storeOutside"
+        "storeHome", "storeUpsert", "storeFits", "storeNames", "storeSound", "cutoverGate", "storeKept", "storeOnce", "storeBatch", "storeValues", "cutoverFrom", "storeWiden", "storeOutside", "storeServes", "storeRoute", "cutoverMark"
       ]
     },
     "tests": ["cloudflare/test/direct_store.test.mjs", "cloudflare/test/direct_concurrency.test.mjs",
@@ -130,7 +130,7 @@
     },
     "cutover": {
       "summary": "Two releases. The first freezes the Durable Object, copies its data to the selected database, checks it and serves from the database while the frozen Durable Object stays as the way back. A later release deletes the Durable Object class.",
-      "status": "The freeze, the backup, the copy and the check are built and tested on both databases. Serving from the database, the copy back and the deletion of the class are not built yet.",
+      "status": "The freeze, the backup, the copy and the check are built and tested on both databases. Serving from the database is built for a first group of routes. The other routes, the copy back and the deletion of the class are not built yet.",
       "module": "cloudflare/src/cutover.ts",
       "script": "scripts/migrate-to-mysql.mjs",
       "secret": "CORE_MIGRATION_SECRET, a Worker secret of 32 characters or more, sent as X-Blasto-Migration-Secret. Without it the routes answer 404. With a wrong one they answer 403. It is deleted with the Durable Object.",
@@ -153,7 +153,23 @@
         "The cutoverFrom rule decides where a copy or a check starts, and the storeParts rule holds the rows in one call and the size of one backup file.",
         "The backup is one or more files of JSON lines, one line for each row of fleet, credentials, workers, jobs, events, pending and cutover_live and for each storage key. Each file is encrypted with AES-256-GCM under a key derived from the migration secret with HKDF-SHA-256, and starts with its 12-byte nonce. manifest.json holds the salt, the files with the SHA-256 of their plain text, and the rows and SHA-256 of every table. Each export has a key of its own, writes its files into a folder of its own and replaces manifest.json last in one write, so an export that fails leaves the backup before it readable.",
         "The script refuses a --target that is not the database the Worker runs with. It keeps its place in a state file, so a stopped move continues with --resume. What the file says counts only for the freeze it was written in: after a thaw and a new freeze the copy starts over and the backup is written again.",
-        "A row that differs or is missing fails the check, and Core stays frozen. Rows in the database that the move did not write are reported and do not fail it."
+        "A row that differs or is missing fails the check, and Core stays frozen. Rows in the database that the move did not write are reported and do not fail it.",
+        "A check that started at the first row, ran every step in order and found no row that differs, no table with another number of rows than the move wrote and no secret it could not open writes the mark: the core_meta row moved, holding {state: verified, frozen_at, object_id}. The cutoverMark rule decides it. A new check, a copy and a thaw remove the mark first. The answer of the last step says whether it was written in `marked`."
+      ]
+    },
+    "serving": {
+      "summary": "Which store answers a request. One Worker release holds both ways, and a variable and the mark of a passed check choose between them.",
+      "status": "Built and tested on both databases for the first routes: issuing a worker token, registering a worker, a worker's heartbeat, submitting tasks and reading one job without waiting. Every other route answers 503 in this mode until it has moved. Queues, schedules, live updates and the hourly work are not built yet.",
+      "modules": ["cloudflare/src/db/serve.ts", "cloudflare/src/db/direct.ts", "cloudflare/src/background.ts"],
+      "variable": "BLASTO_SERVE_FROM: unset or durable_object serves from the Durable Object, database serves from the selected database. Any other value answers 503.",
+      "rules": [
+        "The storeServes rule decides. The database is served only when BLASTO_SERVE_FROM is database, the mark of a passed check is in core_meta and, while a Durable Object is bound, that object is still frozen by the freeze the mark names. Otherwise every request answers 503 with {\"error\":\"storage_unavailable\"} and Retry-After. Core never falls back to the Durable Object by itself.",
+        "A Worker isolate that found the database to be the one to serve goes on for up to 30 seconds, then looks again. So a thaw of the Durable Object stops the database from being served within half a minute.",
+        "The storeRoute rule names the routes that have moved. A request for another route answers 503 and writes nothing. The steps of the move still go to the Durable Object, also when the database cannot be served, since they are the way back.",
+        "A request that has moved runs as one piece of work on a Fleet of its own: it loads the sections it needs, and commits the rows it changed in one atomic write. A part of Core that has not moved stops the request before anything is written.",
+        "The license and the machine it is bound to are kept in core_licenses. A change that others should see adds one to the project's row in core_changes after the commit.",
+        "The Worker has a cron trigger for every minute. While the Durable Object serves, the trigger does nothing and the object's alarm keeps doing the timed work. When the database serves, the trigger gives back the jobs of workers that stopped reporting and removes context previews that ran out. When the database may not be served, it does nothing.",
+        "A deployment without a Durable Object binding and without BLASTO_SERVE_FROM set to database answers 503."
       ]
     }
   }

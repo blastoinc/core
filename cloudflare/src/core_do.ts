@@ -410,6 +410,11 @@ export class ForemanState extends DurableObject<Env> {
     }
   }
 
+  /** For the Worker that answers from the database: whether this Durable Object is frozen, and by which freeze. */
+  moved() {
+    return this.cutover.moved()
+  }
+
   private respond(request: Request, reader?: { user: string }) {
     // The base class keeps env and ctx to itself. The handler reads them from here all the same.
     return new CoreService(this as unknown as Host).respond(request, reader)

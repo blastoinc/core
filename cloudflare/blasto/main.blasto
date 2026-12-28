@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside } from "./storage.blasto";
+import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, cutoverMark } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -863,6 +863,74 @@ test(storeOutside("schedule") === "false");
 test(storeOutside("") === "false");
 test(storeOutside("vcs github") === "false");
 test(storeOutside("VCS") === "false");
+test(storeServes("{\"\":\"o2\",\"/serve\":\"s0:\",\"/checked\":\"f\"}") === "object");
+test(storeServes("{\"\":\"o2\",\"/serve\":\"s14:durable_object\",\"/checked\":\"f\"}") === "object");
+test(storeServes("{\"\":\"o2\",\"/serve\":\"s8:database\",\"/checked\":\"f\"}") === "check");
+test(storeServes("{\"\":\"o3\",\"/serve\":\"s8:database\",\"/checked\":\"f\",\"/age\":\"i0\"}") === "database");
+test(storeServes("{\"\":\"o3\",\"/serve\":\"s8:database\",\"/checked\":\"f\",\"/age\":\"i29\"}") === "database");
+test(storeServes("{\"\":\"o3\",\"/serve\":\"s8:database\",\"/checked\":\"f\",\"/age\":\"i30\"}") === "check");
+test(storeServes("{\"\":\"o3\",\"/serve\":\"s8:database\",\"/checked\":\"f\",\"/age\":\"i-1\"}") === "check");
+test(storeServes("{\"\":\"o3\",\"/serve\":\"s8:database\",\"/checked\":\"f\",\"/age\":\"s1:5\"}") === "check");
+test(storeServes("{\"\":\"o3\",\"/serve\":\"s14:durable_object\",\"/checked\":\"f\",\"/age\":\"i0\"}") === "object");
+test(storeServes("{\"\":\"o3\",\"/serve\":\"s2:d1\",\"/checked\":\"f\",\"/age\":\"i0\"}") === "unavailable");
+test(storeServes("{\"\":\"o1\",\"/serve\":\"s8:database\"}") === "unavailable");
+test(storeServes("{\"\":\"o3\",\"/checked\":\"t\",\"/state\":\"s8:verified\",\"/object\":\"f\"}") === "unavailable");
+test(storeServes("{\"\":\"o2\",\"/serve\":\"s2:d1\",\"/checked\":\"f\"}") === "unavailable");
+test(storeServes("{\"\":\"o4\",\"/serve\":\"s8:Database\",\"/checked\":\"t\",\"/state\":\"s8:verified\",\"/object\":\"f\"}") === "unavailable");
+test(storeServes("{\"\":\"o4\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/state\":\"s8:verified\",\"/object\":\"f\"}") === "database");
+test(storeServes("{\"\":\"o4\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/state\":\"s0:\",\"/object\":\"f\"}") === "unavailable");
+test(storeServes("{\"\":\"o4\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/state\":\"s6:copied\",\"/object\":\"f\"}") === "unavailable");
+test(storeServes("{\"\":\"o3\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/state\":\"s8:verified\"}") === "unavailable");
+test(storeServes("{\"\":\"o6\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/state\":\"s8:verified\",\"/object\":\"t\",\"/frozen\":\"t\",\"/same\":\"t\"}") === "database");
+test(storeServes("{\"\":\"o6\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/state\":\"s8:verified\",\"/object\":\"t\",\"/frozen\":\"f\",\"/same\":\"t\"}") === "unavailable");
+test(storeServes("{\"\":\"o6\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/state\":\"s8:verified\",\"/object\":\"t\",\"/frozen\":\"t\",\"/same\":\"f\"}") === "unavailable");
+test(storeServes("{\"\":\"o5\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/state\":\"s8:verified\",\"/object\":\"t\",\"/frozen\":\"t\"}") === "unavailable");
+test(storeServes("{\"\":\"o5\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/state\":\"s8:verified\",\"/object\":\"t\",\"/same\":\"t\"}") === "unavailable");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/nodes/tokens\",\"/waits\":\"f\"}") === "token");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/nodes/register\",\"/waits\":\"f\"}") === "register");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s23:/api/nodes/n1/heartbeat\",\"/waits\":\"f\"}") === "heartbeat");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/tasks/submit\",\"/waits\":\"f\"}") === "submit");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"f\"}") === "job");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"t\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/nodes/n1/claim\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/nodes/n1/complete\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s25:/api/nodes/n1/heartbeat/x\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/nodes//heartbeat\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/container\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/nodes/tokens\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/state\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s9:/api/jobs\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/jobs/\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/jobs/t1/logs\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s6:DELETE\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/tasks/submit/x\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s16:/api/tasks/other\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s11:/auth/login\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s1:/\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s16:api/nodes/tokens\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/x/api/nodes/tokens\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/API/nodes/tokens\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o2\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/nodes/tokens\"}") === "later");
+test(storeRoute("{\"\":\"o2\",\"/path\":\"s17:/api/nodes/tokens\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o2\",\"/method\":\"s4:POST\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s23:/api/migration/unfreeze\",\"/waits\":\"f\"}") === "move");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s21:/api/migration/status\",\"/waits\":\"f\"}") === "move");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/migration/verify\",\"/waits\":\"f\"}") === "move");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/migration/copy/x\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s15:/api/migration/\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s14:/api/migration\",\"/waits\":\"f\"}") === "later");
+test(cutoverMark("{\"\":\"o5\",\"/done\":\"t\",\"/whole\":\"t\",\"/wrong\":\"i0\",\"/counts\":\"i0\",\"/unreadable\":\"i0\"}") === "verified");
+test(cutoverMark("{\"\":\"o5\",\"/done\":\"f\",\"/whole\":\"t\",\"/wrong\":\"i0\",\"/counts\":\"i0\",\"/unreadable\":\"i0\"}") === "");
+test(cutoverMark("{\"\":\"o5\",\"/done\":\"t\",\"/whole\":\"f\",\"/wrong\":\"i0\",\"/counts\":\"i0\",\"/unreadable\":\"i0\"}") === "");
+test(cutoverMark("{\"\":\"o5\",\"/done\":\"t\",\"/whole\":\"t\",\"/wrong\":\"i1\",\"/counts\":\"i0\",\"/unreadable\":\"i0\"}") === "");
+test(cutoverMark("{\"\":\"o5\",\"/done\":\"t\",\"/whole\":\"t\",\"/wrong\":\"i0\",\"/counts\":\"i2\",\"/unreadable\":\"i0\"}") === "");
+test(cutoverMark("{\"\":\"o5\",\"/done\":\"t\",\"/whole\":\"t\",\"/wrong\":\"i0\",\"/counts\":\"i0\",\"/unreadable\":\"i1\"}") === "");
+test(cutoverMark("{\"\":\"o4\",\"/done\":\"t\",\"/whole\":\"t\",\"/counts\":\"i0\",\"/unreadable\":\"i0\"}") === "");
+test(cutoverMark("{\"\":\"o4\",\"/done\":\"t\",\"/whole\":\"t\",\"/wrong\":\"i0\",\"/unreadable\":\"i0\"}") === "");
+test(cutoverMark("{\"\":\"o4\",\"/done\":\"t\",\"/whole\":\"t\",\"/wrong\":\"i0\",\"/counts\":\"i0\"}") === "");
+test(cutoverMark("{\"\":\"o4\",\"/whole\":\"t\",\"/wrong\":\"i0\",\"/counts\":\"i0\",\"/unreadable\":\"i0\"}") === "");
+test(cutoverMark("{\"\":\"o4\",\"/done\":\"t\",\"/wrong\":\"i0\",\"/counts\":\"i0\",\"/unreadable\":\"i0\"}") === "");
 test(storeAdmit("{\"\":\"o3\",\"/dialect\":\"s2:d1\",\"/statements\":\"i1\",\"/params\":\"i0\"}") === "");
 test(storeAdmit("{\"\":\"o3\",\"/dialect\":\"s2:d1\",\"/statements\":\"i100\",\"/params\":\"i100\"}") === "");
 test(storeAdmit("{\"\":\"o3\",\"/dialect\":\"s2:d1\",\"/statements\":\"i101\",\"/params\":\"i1\"}") === "statements");
@@ -2355,6 +2423,9 @@ function main(op: string, value: string): void {
     if (op === "storeValues") { console.log(storeValues(value)); }
     if (op === "storeWiden") { console.log(storeWiden(value)); }
     if (op === "storeOutside") { console.log(storeOutside(value)); }
+    if (op === "storeServes") { console.log(storeServes(value)); }
+    if (op === "storeRoute") { console.log(storeRoute(value)); }
+    if (op === "cutoverMark") { console.log(cutoverMark(value)); }
     if (op === "cutoverFrom") { console.log(cutoverFrom(value)); }
     if (op === "turnstileMode") { console.log(turnstileMode(value)); }
     if (op === "turnstilePath") { console.log(turnstilePath(value)); }

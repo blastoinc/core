@@ -1,8 +1,9 @@
 import { equal } from "./auth"
 import { decide } from "./blasto-policy"
+import { MOVED } from "./db/serve"
 import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown, sha256, type Legacy, type Row, limits } from "./db/legacy"
 import { chunks } from "./fleet_state"
-import { Conflict, openStore, storageFailure, StorageUnavailable, type Store, type StoreEnv } from "./db/store"
+import { Conflict, openStore, storageFailure, StorageUnavailable, upsert, type Store, type StoreEnv } from "./db/store"
 import type { Fleet } from "./fleet"
 
 // The move of Core's data out of the ForemanState Durable Object and into the database chosen with
@@ -34,6 +35,8 @@ const base64 = (bytes: Uint8Array) => btoa(Array.from(bytes, byte => String.from
 const reply = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store", ...headers } })
 const frozen = () => reply({ error: "frozen" }, 503, { "Retry-After": "30" })
+// The move's own rows do not include the mark of a passed check, so it is removed before they are counted.
+const unmark = (store: Store) => store.run("DELETE FROM core_meta WHERE k=?", [MOVED])
 
 export class Cutover {
   /** Requests and alarms the Durable Object is still working on. The move waits for this to reach zero. */
@@ -41,6 +44,8 @@ export class Cutover {
   private saved?: Saved
   /** The rows to write, mapped once. The state cannot change while Core is frozen. */
   private mapped?: { rows: Row[], skipped: string[] }
+  /** How far the check of the copy has come without a gap, and how many rows differed so far. A restart forgets it. */
+  private checking?: { next: number, wrong: number }
   /** Whether this instance froze Core itself. One that started frozen has lost what was in memory, and uses the saved copy. */
   private awake = false
 
@@ -53,6 +58,11 @@ export class Cutover {
   /** Whether work the Durable Object starts itself ("alarm" or "wait") must stop: Core is frozen. */
   held(kind: "alarm" | "wait") {
     return decide("cutoverGate", { kind, frozen: this.state.frozen }) === "pass" ? null : frozen()
+  }
+
+  /** Whether Core is frozen, and by which freeze. The database is served only while this matches its mark. */
+  moved() {
+    return { frozen: this.state.frozen, frozen_at: this.state.frozen_at ?? 0 }
   }
 
   /** Answer a request the move owns or stops. Null lets the request through. */
@@ -78,7 +88,13 @@ export class Cutover {
         const start = decide("cutoverFrom", { given: body.from !== undefined, whole, from: whole ? Number(body.from) : 0, total: rows.length })
         if (start === "") return reply({ error: "invalid_cursor" }, 400)
         const from = Number(start)
-        return reply(await this.stored(store => step === "copy" ? legacyWrite(store, rows, from, limits().step) : this.verify(store, from)))
+        return reply(await this.stored(async store => {
+          if (step === "verify") return this.verify(store, from)
+          // The database changes, so the mark of an earlier check no longer holds.
+          await unmark(store)
+          this.checking = undefined
+          return legacyWrite(store, rows, from, limits().step)
+        }))
       }
       if (step === "export") return reply(await this.backup(secret))
       return reply(this.status())
@@ -108,6 +124,9 @@ export class Cutover {
 
   private async thaw() {
     if (!this.state.frozen) return
+    // The Durable Object changes again from here on, so the database no longer holds Core's data. The Worker that
+    // answers from the database also asks whether Core is still frozen, so a mark that cannot be removed now is refused there.
+    await this.stored(unmark).catch(error => console.error("cutover mark", String(error)))
     this.save({ frozen: false, frozen_at: this.state.frozen_at, unfrozen_at: Date.now() })
     this.ctx.storage.sql.exec("DROP TABLE IF EXISTS cutover_live")
     this.awake = false
@@ -118,6 +137,7 @@ export class Cutover {
     this.ctx.storage.transactionSync(() => this.fleet.put("cutover", state))
     this.saved = state
     this.mapped = undefined
+    this.checking = undefined
   }
 
   /**
@@ -180,7 +200,12 @@ export class Cutover {
 
   /** Compare one step of rows. The last step also counts every table and opens the secrets that were encrypted on the way. */
   private async verify(store: Store, from: number) {
+    if (from === 0) {
+      await unmark(store)
+      this.checking = { next: 0, wrong: 0 }
+    }
     const { rows } = await this.rows(), result = await legacyCheck(store, rows, from, limits().step)
+    this.checking = this.checking?.next === from ? { next: result.next, wrong: this.checking.wrong + result.wrong.length } : undefined
     if (!result.done) return result
     const counts = (await legacyCounts(store, rows)).filter(row => row.expected !== row.stored)
     const secrets = rows.filter(item => item.sealed), { state, open } = this.source(), tokens = state({}).doc.file_secrets ?? {}
@@ -190,7 +215,11 @@ export class Cutover {
       const token = await Promise.resolve().then(() => open(JSON.parse(String(found?.value)))).catch(() => undefined)
       if (token === undefined || token !== tokens[String(row.original_key).slice("file_secret:".length)]) unreadable++
     }
-    return { ...result, counts, secrets: { checked: secrets.length, unreadable } }
+    // A check that passed from the first row to the last marks the database as holding Core's data as of this freeze.
+    const mark = decide("cutoverMark", { done: true, whole: !!this.checking, wrong: this.checking?.wrong ?? 0, counts: counts.length, unreadable })
+    if (mark) await store.atomic([upsert(store.dialect, "core_meta", ["k"],
+      { k: MOVED, v: JSON.stringify({ state: mark, frozen_at: this.state.frozen_at ?? 0, object_id: this.ctx.id.toString() }) })])
+    return { ...result, counts, secrets: { checked: secrets.length, unreadable }, marked: !!mark }
   }
 
   /**

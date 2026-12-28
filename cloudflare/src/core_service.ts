@@ -38,6 +38,7 @@ import { API, Busy, ComponentUpdates } from "./component_updates"
 import { StackUpdates, stackPath } from "./stack_updates"
 import { Updater } from "./update"
 import { ensureReview, type ReviewJob } from "./review"
+import { Conflict, StorageUnavailable, storageFailure } from "./db/store"
 
 export interface Job extends ReviewJob {
   task_id: string
@@ -611,6 +612,8 @@ export class CoreService {
       return this.legacy(prefix, path, get, post, body, current)
     } catch (e) {
       if (isBlastoRuntimeError(e)) throw e
+      // The database could not answer, or a part of Core has not moved to it. Never an invalid request.
+      if (e instanceof StorageUnavailable || e instanceof Conflict) return storageFailure(e)
       if (e && typeof e === "object" && "response" in e && (e as { response: Response }).response instanceof Response)
         return (e as { response: Response }).response
       if (e instanceof Reject) return e.response(lang)

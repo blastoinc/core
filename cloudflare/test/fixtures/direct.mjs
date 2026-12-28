@@ -9,6 +9,21 @@ import { join } from "node:path"
 import { Miniflare } from "../licensed.mjs"
 
 export const url = process.env.MYSQL_TEST_URL
+
+/** The secret that opens the steps of the move in the tests of the whole Worker. */
+export const secret = "migration-secret-".padEnd(40, "x")
+let whole
+/** The whole Worker as Wrangler builds it for a deployment, built once. */
+export function bundle() {
+  if (whole) return whole
+  const out = mkdtempSync(join(tmpdir(), "core-worker-"))
+  try {
+    execFileSync("npx", ["wrangler", "deploy", "--dry-run", "--outdir", out], { stdio: ["ignore", "ignore", "inherit"] })
+    return whole = readFileSync(join(out, "index.js"), "utf8")
+  } finally {
+    rmSync(out, { recursive: true, force: true })
+  }
+}
 const migrations = new URL("../../../migrations/", import.meta.url)
 
 /** The statements of one dialect's migrations, in file order. */

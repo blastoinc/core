@@ -18,18 +18,23 @@ export function signed(overrides = {}) {
 }
 const active = { ok: true, signed: signed() }
 
+/** The modules of a built Worker, with the Blasto program beside it under every name the build imports it by. */
+export const modules = script => [
+  { type: "ESModule", path: "index.js", contents: 'import program from "./program.wasm"; globalThis.BLASTO_PROGRAM = program;\n' + script },
+  { type: "CompiledWasm", path: "program.wasm", contents: readFileSync("generated/blasto/program.wasm") },
+  // Wrangler's --outdir bundle (database.test.mjs) imports the program under its content-hashed name.
+  ...[...new Set([...String(script).matchAll(/["']\.\/([^"'\/]+\.wasm)["']/g)].map(match => match[1]))]
+    .filter(name => name !== "program.wasm")
+    .map(name => ({ type: "CompiledWasm", path: name, contents: readFileSync("generated/blasto/program.wasm") })),
+]
+/** Blasto Admin's answer to a license check-in, for a Worker whose outbound requests a test answers itself. */
+export const checkin = request => request.url === "https://license.test/api/v1/licenses/checkin" ? Response.json(active) : undefined
+
 export class Miniflare extends Runtime {
   #built
   constructor({ license = active, ...options }) {
     const { script, ...config } = options
-    const built = { ...config, modules: [
-      { type: "ESModule", path: "index.js", contents: 'import program from "./program.wasm"; globalThis.BLASTO_PROGRAM = program;\n' + script },
-      { type: "CompiledWasm", path: "program.wasm", contents: readFileSync("generated/blasto/program.wasm") },
-      // Wrangler's --outdir bundle (database.test.mjs) imports the program under its content-hashed name.
-      ...[...new Set([...String(script).matchAll(/["']\.\/([^"'\/]+\.wasm)["']/g)].map(match => match[1]))]
-        .filter(name => name !== "program.wasm")
-        .map(name => ({ type: "CompiledWasm", path: name, contents: readFileSync("generated/blasto/program.wasm") })),
-    ], bindings: {
+    const built = { ...config, modules: modules(script), bindings: {
       LICENSE_ED25519_PUBLIC_KEY: spki,
       BLASTO_LICENSE_KEY: key, ADMIN_PUBLIC_URL: "https://license.test", ...options.bindings
     }, outboundService: req => req.url === "https://license.test/api/v1/licenses/checkin"

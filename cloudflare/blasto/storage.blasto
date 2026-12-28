@@ -192,6 +192,64 @@ export function storeWiden(value: string): string {
     return round >= 1 && round < 32 ? "again" : "stop";
 }
 
+/// Who answers Core's requests. `/serve` is BLASTO_SERVE_FROM: unset or "durable_object" leaves the
+/// Durable Object in charge and answers "object". "database" is served only once it is known
+/// (`/checked`) that a check of the move passed for this database (`/state` is "verified") and,
+/// while the Durable Object still exists (`/object`), that it is frozen (`/frozen`) by the freeze
+/// the database was copied in (`/same`). Until that is looked up the answer is "check". A Worker
+/// that found the database to be the one to serve may go on for half a minute without looking
+/// again: `/age` is the seconds since it looked. After that it looks again, so a thaw stops it.
+/// Anything else is "unavailable": the database is never served on a guess and nothing falls back
+/// to the Durable Object.
+export function storeServes(value: string): string {
+    const m = parsed(value);
+    if (!isText(m, "/serve")) { return "unavailable"; }
+    const serve = text(m, "/serve");
+    if (serve === "" || serve === "durable_object") { return "object"; }
+    if (serve !== "database" || !isFlag(m, "/checked")) { return "unavailable"; }
+    if (!yes(m, "/checked")) { return whole(m, "/age", 0 - 1) >= 0 && whole(m, "/age", 30) < 30 ? "database" : "check"; }
+    if (text(m, "/state") !== "verified" || !isFlag(m, "/object")) { return "unavailable"; }
+    if (!yes(m, "/object")) { return "database"; }
+    return isFlag(m, "/frozen") && yes(m, "/frozen") && isFlag(m, "/same") && yes(m, "/same") ? "database" : "unavailable";
+}
+
+/// Which of Core's routes the database answers yet. They move to the database in groups, and one
+/// that has not moved is refused with 503, never sent to the Durable Object. The first group is
+/// the start of a job's life, and the answer names the route: "token" for a new worker token,
+/// "register" and "heartbeat" for a worker, "submit" for a new task and "job" for reading a job.
+/// `/waits` says the caller asked to wait for the job to change, which has not moved. The steps
+/// of the move itself stay with the Durable Object and answer "move". Everything else, and
+/// missing facts, answer "later".
+export function storeRoute(value: string): string {
+    const m = parsed(value);
+    if (!isText(m, "/method") || !isText(m, "/path") || !isFlag(m, "/waits")) { return "later"; }
+    const method = text(m, "/method");
+    const parts: string[] = text(m, "/path").slice(0, 1000).split("/");
+    if ((parts[0] ?? "x") !== "" || (parts[1] ?? "") !== "api") { return "later"; }
+    const group = parts[2] ?? "";
+    const name = parts[3] ?? "";
+    if (name === "") { return "later"; }
+    if (group === "migration") { return parts.length === 4 ? "move" : "later"; }
+    if (method === "GET") {
+        return group === "jobs" && parts.length === 4 && !yes(m, "/waits") ? "job" : "later";
+    }
+    if (method !== "POST") { return "later"; }
+    if (group === "tasks") { return parts.length === 4 && name === "submit" ? "submit" : "later"; }
+    if (group !== "nodes") { return "later"; }
+    if (parts.length === 4) { return name === "tokens" ? "token" : name === "register" ? "register" : "later"; }
+    return parts.length === 5 && (parts[4] ?? "") === "heartbeat" ? "heartbeat" : "later";
+}
+
+/// Whether a finished check of the move lets the database be marked as holding Core's data. Every
+/// step from the first row must have run in turn (`/whole`), with no row that differs (`/wrong`),
+/// no table holding more or fewer rows than were moved (`/counts`) and no encrypted secret that
+/// cannot be read back (`/unreadable`). Answers "verified" or "". Missing facts answer "".
+export function cutoverMark(value: string): string {
+    const m = parsed(value);
+    if (!isFlag(m, "/done") || !yes(m, "/done") || !isFlag(m, "/whole") || !yes(m, "/whole")) { return ""; }
+    return whole(m, "/wrong", 1) === 0 && whole(m, "/counts", 1) === 0 && whole(m, "/unreadable", 1) === 0 ? "verified" : "";
+}
+
 /// Whether a method of the fleet logic reaches outside Core's own data: an AI provider, a version
 /// control host, a connector, a container or the object store. The database runs a method again
 /// when it lost a race or needed more state, and such a method may not simply run again, so the

@@ -2,30 +2,13 @@
 // up, copy, verify and thaw, driven by scripts/migrate-to-mysql.mjs. On MySQL this file writes rows
 // with fixed keys, so it runs on its own, not beside the other database tests.
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
 import { createDecipheriv, createHash, hkdfSync } from "node:crypto"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import test from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { migrate, options } from "../../scripts/migrate-to-mysql.mjs"
-import { backends, schema, url } from "./fixtures/direct.mjs"
+import { backends, bundle as script, schema, secret, url } from "./fixtures/direct.mjs"
 import { TABLES } from "./fixtures/legacy_source.mjs"
 import { Miniflare } from "./licensed.mjs"
-
-const secret = "migration-secret-".padEnd(40, "x")
-let bundled
-function script() {
-  if (bundled) return bundled
-  const out = mkdtempSync(join(tmpdir(), "core-cutover-"))
-  try {
-    execFileSync("npx", ["wrangler", "deploy", "--dry-run", "--outdir", out], { stdio: ["ignore", "ignore", "inherit"] })
-    return bundled = readFileSync(join(out, "index.js"), "utf8")
-  } finally {
-    rmSync(out, { recursive: true, force: true })
-  }
-}
 
 async function core(t, backend, bindings = {}) {
   const mf = new Miniflare({
