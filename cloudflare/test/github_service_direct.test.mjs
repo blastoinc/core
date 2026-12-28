@@ -7,7 +7,7 @@ import { TABLES } from "./fixtures/legacy_source.mjs"
 import { pair, providerGate } from "./fixtures/service.mjs"
 
 for (const [backend, skip] of backends) test("GitHub repository responses reuse and invalidate the direct cache, on " + backend, { skip, timeout: 120_000 }, async t => {
-  let listed = 0, created = 0
+  let listed = 0, created = 0, malformed = false
   const project = name => ({ full_name: "example/" + name, name, private: true,
     html_url: "https://github.com/example/" + name, owner: { login: "example" }, default_branch: "main" })
   const github = async request => {
@@ -20,7 +20,8 @@ for (const [backend, skip] of backends) test("GitHub repository responses reuse 
     assert.equal(request.method, "GET")
     assert.equal(new URL(request.url).pathname, "/user/repos")
     listed++
-    return Response.json([project("core"), project("vibe"), ...(created ? [project("new-repo")] : [])])
+    return Response.json([project("core"), project("vibe"), ...(created ? [project("new-repo")] : []),
+      ...(malformed ? [project("x".repeat(248))] : [])])
   }
   const { object, database, late, run, sql } = await pair(t, backend, { github, httpDispatch: true })
   for (const table of [...TABLES, "core_github_repos", "core_github_cache", "core_node_live", "core_job_live", "core_changes", "core_outbox"])
@@ -40,8 +41,12 @@ for (const [backend, skip] of backends) test("GitHub repository responses reuse 
   assert.equal(listed, 2)
   assert.equal((await database("/api/connections/" + connection.body.id, { method: "PATCH", body: { account_label: "New label" } })).status, 200)
   assert.deepEqual(await sql("SELECT full_name FROM core_github_repos WHERE owner_user_id='owner'"), [])
+  malformed = true
+  assert.ok((await database("/api/github/repos")).status >= 500, "an oversized name refuses the snapshot")
+  assert.deepEqual(await sql("SELECT full_name FROM core_github_repos WHERE owner_user_id='owner'"), [])
+  malformed = false
   assert.equal((await database("/api/github/repos?q=core")).body[0].full_name, "example/core")
-  assert.equal(listed, 3)
+  assert.equal(listed, 4)
 })
 
 for (const [backend, skip] of backends) test("GitHub pulls preserve job metadata and commit provider admission on " + backend, { skip, timeout: 120_000 }, async t => {
