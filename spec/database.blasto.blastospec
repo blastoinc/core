@@ -51,6 +51,13 @@
     "service_prefixes": ["CORE", "ADMIN", "BOTS", "PULSE", "COMMAND_CENTER", "VIBE"],
     "databases": ["core", "admin", "bots", "pulse", "command_center", "vibe"]
   },
+  "managed_workspace": {
+    "setting": "BLASTO_SERVE_FROM=managed, BLASTO_DATABASE=hyperdrive_mysql and an operator-provisioned identity in migrations/managed/001_core.sql. Only fresh Blasto Cloud workspaces use this mode.",
+    "persistence": "Aurora stores ordered Core rows, machine identity and license cache. Each private workspace coordinator replays its own schema and commits changed rows with a revision check before returning. Commit metered AI usage reservations before each provider call and commit the result separately. Permit broker logout even during license suspension. There is no automatic fallback to object-only storage.",
+    "setup": "Only for a deployed managed workspace, require the operator setup token and Admin’s signed workspace origin and owner digest. Never accept a local override as a managed claim. Customers choose their password via the existing email verification flow.",
+    "seats": "Use the signed max_users for active people, including the owner. Apply an additional nonzero operator seat_limit during a paid seat change. Guard commits against a concurrent ceiling change. Return 409 cloud_seat_limit when creation or reactivation would exceed the allocation. Managed licenses cannot be replaced through the customer UI.",
+    "files": "Require R2_BUCKET. Use the core prefix. Refuse client storage reconfiguration and the legacy Durable Object cutover protocol."
+  },
   "core_data": "Checkpoint records and fleet and health snapshots. The Durable Object or fleet.json keeps queues, leases, settings and accounts.",
   "direct_storage": {
     "status": "Planned: the schemas, the store interface, its rules and its contract tests are in place. The Worker serves from the Durable Object by default. With BLASTO_SERVE_FROM set to database it answers a first group of routes from this store and refuses the rest, so that setting is for rehearsals until every route has moved.",
@@ -129,11 +136,11 @@
       "checking": "Every row is read back and compared, and every table is counted. Encrypted file server secrets are compared by key only."
     },
     "cutover": {
-      "summary": "Two releases. The first freezes the Durable Object, copies its data to the selected database, checks it and serves from the database while the frozen Durable Object stays as the way back. A later release deletes the Durable Object class.",
+      "summary": "The first release freezes the standard Core Durable Object, copies and verifies its data, and serves from the selected database while retaining the frozen object for rollback. After the retention period, a verified backup and operator approval, a later release can remove the binding from standard database deployments. Class deletion permanently removes the object data and requires a separate migration for managed Cloud workspaces, which depend on ForemanState.",
       "status": "The freeze, the backup, the copy and the check are built and tested on both databases. Serving from the database is built for a first group of routes. The other routes, the copy back and the deletion of the class are not built yet.",
       "module": "cloudflare/src/cutover.ts",
       "script": "scripts/migrate-to-mysql.mjs",
-      "secret": "CORE_MIGRATION_SECRET, a Worker secret of 32 characters or more, sent as X-Blasto-Migration-Secret. Without it the routes answer 404. With a wrong one they answer 403. It is deleted with the Durable Object.",
+      "secret": "CORE_MIGRATION_SECRET, a Worker secret of 32 characters or more, sent as X-Blasto-Migration-Secret. Without it the routes answer 404. With a wrong one they answer 403. Remove it from the deployment when retiring the migration routes.",
       "routes": {
         "GET /api/migration/status": "Whether Core is frozen and since when, the requests and alarms still at work, the selected database and whether an object store is bound for the backup.",
         "POST /api/migration/freeze": "Freeze Core and write down what heartbeats left in memory.",

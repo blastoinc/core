@@ -224,6 +224,7 @@ for (const [backend, skip] of backends) test("GitHub pulls preserve job metadata
   // Drive other Worker and database calls from the test while GitHub holds its reply.
   async function whileProviderWaits(start, expectedCall, check) {
     const arrived = Promise.withResolvers(), reply = Promise.withResolvers()
+    t.signal.addEventListener("abort", reply.resolve, { once: true })
     providerCheckpoint = { arrived, reply }
     const response = start()
     try {
@@ -235,6 +236,7 @@ for (const [backend, skip] of backends) test("GitHub pulls preserve job metadata
     } finally {
       providerCheckpoint = undefined
       reply.resolve()
+      t.signal.removeEventListener("abort", reply.resolve)
       await response.catch(() => {})
     }
     return response
