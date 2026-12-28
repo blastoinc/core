@@ -202,13 +202,19 @@ jobs:
           for backend in d1 mysql; do
             node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-name-pattern " on ${backend}$" test/connector_oauth_direct.test.mjs
           done
-      - name: Verify connector settings in a separate Worker process on D1 and MySQL
+      - name: Verify connector settings in fresh Workers on D1 and MySQL
         working-directory: cloudflare
         env:
           MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core_connectors
         run: |
           for backend in d1 mysql; do
-            node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-name-pattern " on ${backend}$" test/connector_settings_direct.test.mjs
+            test_database="$MYSQL_TEST_URL"
+            if [[ "$backend" == d1 ]]; then test_database=""; fi
+            for scenario in catalog credentials device-bridge vcs-and-keys voice-and-workers-ai unsupported; do
+              MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs \
+                --test --test-force-exit --test-name-pattern "^connector settings use the selected database for ${scenario} on ${backend}$" \
+                test/connector_settings_direct.test.mjs
+            done
           done
       - name: Verify GitHub repository and pull request operations on D1 and MySQL
         working-directory: cloudflare
