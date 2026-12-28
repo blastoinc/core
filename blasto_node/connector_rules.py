@@ -472,6 +472,11 @@ def stream(answer, message):
     return "answer" if answer else "message" if message else ""
 
 
+def client_field(provider):
+    """What a sign-in service calls the client ID. See clientField."""
+    return "client_key" if provider == "tiktok" else "client_id"
+
+
 def grant(status, token):
     """Whether a sign-in server granted a token, and the status to report when it did not. See connectorGrant."""
     success = 200 <= status < 300

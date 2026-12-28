@@ -38,6 +38,11 @@ function tenant(value: string): boolean {
     return matches(value, "abcdefghijklmnopqrstuvwxyz0123456789-");
 }
 
+/// What a sign-in service calls the client ID. TikTok calls it a client key.
+function clientField(provider: string): string {
+    return provider === "tiktok" ? "client_key" : "client_id";
+}
+
 /// A verified state still has to be fresh and belong to the provider that calls back.
 function claims(c: Claims): boolean {
     return c.expires > c.now && c.provider === c.expected;
@@ -111,6 +116,9 @@ test(sampleStart("S256", true, "") === false);
 test(sampleClaims(101.0, "google") === true);
 test(sampleClaims(100.0, "google") === false);
 test(sampleClaims(101.0, "github") === false);
+test(clientField("tiktok") === "client_key");
+test(clientField("google") === "client_id");
+test(clientField("custom") === "client_id");
 test(denial("code") === "");
 test(denial("error") === "provider");
 test(denial("none") === "access_denied");
@@ -132,6 +140,7 @@ function main(op: string, value: string): void {
         const state: Claims = JSON.parse(value);
         console.log(claims(state));
     } else if (op === "denial") { console.log(denial(value)); }
+    else if (op === "clientField") { console.log(clientField(value)); }
     else if (op === "company") { console.log(company(value)); }
     else if (op === "health") { console.log("{\"ok\":true,\"service\":\"blasto-oauth-broker\"}"); }
 }

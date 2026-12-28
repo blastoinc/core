@@ -28,7 +28,7 @@ import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute } from "./mail.blasto";
-import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, callbackCompany, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
+import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, callbackCompany, connectionProjects, connectionLabel, connectionName, clientField } from "./connectors.blasto";
 import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
 import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
@@ -2152,6 +2152,9 @@ test(connectorStream("{\"\":\"o2\",\"/answer\":\"t\",\"/message\":\"t\"}") === "
 test(connectorStream("{\"\":\"o2\",\"/answer\":\"t\",\"/message\":\"f\"}") === "answer");
 test(connectorStream("{\"\":\"o2\",\"/answer\":\"f\",\"/message\":\"t\"}") === "message");
 test(connectorStream("{\"\":\"o2\",\"/answer\":\"f\",\"/message\":\"f\"}") === "");
+test(clientField("tiktok") === "client_key");
+test(clientField("google") === "client_id");
+test(clientField("custom") === "client_id");
 test(connectorGrant("{\"\":\"o2\",\"/status\":\"i200\",\"/token\":\"t\"}") === "{\"ok\":true,\"status\":200}");
 test(connectorGrant("{\"\":\"o2\",\"/status\":\"i201\",\"/token\":\"t\"}") === "{\"ok\":true,\"status\":201}");
 test(connectorGrant("{\"\":\"o2\",\"/status\":\"i200\",\"/token\":\"f\"}") === "{\"ok\":false,\"status\":400}");
@@ -2722,6 +2725,7 @@ function main(op: string, value: string): void {
     if (op === "connectorHandshake") { console.log(connectorHandshake(value)); }
     if (op === "connectorStream") { console.log(connectorStream(value)); }
     if (op === "connectorGrant") { console.log(connectorGrant(value)); }
+    if (op === "clientField") { console.log(clientField(value)); }
     if (op === "connectorToolsReply") { console.log(connectorToolsReply(value)); }
     if (op === "connectorSecret") { console.log(connectorSecret(value)); }
     if (op === "connectorCredentials") { console.log(connectorCredentials(value)); }
