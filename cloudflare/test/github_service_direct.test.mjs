@@ -4,7 +4,7 @@ import test from "node:test"
 import { Response } from "miniflare"
 import { backends } from "./fixtures/direct.mjs"
 import { TABLES } from "./fixtures/legacy_source.mjs"
-import { pair } from "./fixtures/service.mjs"
+import { pair, providerGate } from "./fixtures/service.mjs"
 
 for (const [backend, skip] of backends) test("GitHub repository responses reuse and invalidate the direct cache, on " + backend, { skip, timeout: 120_000 }, async t => {
   let listed = 0, created = 0
@@ -47,18 +47,14 @@ for (const [backend, skip] of backends) test("GitHub repository responses reuse 
 for (const [backend, skip] of backends) test("GitHub pulls preserve job metadata and commit provider admission on " + backend, { skip, timeout: 120_000 }, async t => {
   const repo = "octo/source", pr = `https://github.com/${repo}/pull/42`, path = `/repos/${repo}/pulls`
   const requests = []
-  let providerCheckpoint, merged = false
+  const provider = providerGate(t)
+  let merged = false
   const { object, database, late, run, sql } = await pair(t, backend, { ttl: "120", httpDispatch: true, github: async request => {
     const endpoint = new URL(request.url)
     const isMerge = request.method === "PUT" && endpoint.pathname === path + "/42/merge"
     if (isMerge) assert.deepEqual(await request.json(), { sha: "head" })
     requests.push([request.method, endpoint.pathname])
-    const checkpoint = providerCheckpoint
-    providerCheckpoint = undefined
-    if (checkpoint) {
-      checkpoint.arrived.resolve([request.method, endpoint.pathname])
-      await checkpoint.reply.promise
-    }
+    await provider.arrive([request.method, endpoint.pathname])
     if (isMerge) {
       merged = true
       return Response.json({ merged: true, sha: "merge-commit" })
@@ -80,24 +76,11 @@ for (const [backend, skip] of backends) test("GitHub pulls preserve job metadata
     assert.ok(admitted.every(entry => entry.outputs?.committed && entry.outputs.approval_id))
   }
   // Drive other Worker and database calls from the test while GitHub holds its reply.
-  async function whileProviderWaits(start, expectedCall, check) {
-    const arrived = Promise.withResolvers(), reply = Promise.withResolvers()
-    t.signal.addEventListener("abort", reply.resolve, { once: true })
-    providerCheckpoint = { arrived, reply }
-    const response = start()
-    try {
-      const call = await Promise.race([arrived.promise, response.then(() => {
-        assert.fail("Core responded before reaching the GitHub fixture")
-      })])
+  function whileProviderWaits(start, expectedCall, check) {
+    return provider.during(start, async call => {
       assert.deepEqual(call, expectedCall)
       await check()
-    } finally {
-      providerCheckpoint = undefined
-      reply.resolve()
-      t.signal.removeEventListener("abort", reply.resolve)
-      await response.catch(() => {})
-    }
-    return response
+    })
   }
   const post = (body, token) => ({ method: "POST", body, token })
   const api = async (send, path, input, status = 200) => {
