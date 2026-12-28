@@ -23,6 +23,11 @@ import { workOn } from "./request"
 import { databaseSso } from "./sso"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, type Statement, type Store } from "./store"
 import { syncHeartbeat } from "./sync_service"
+import { openLocalObjects } from "./objects"
+import { authorizeCheckpoint } from "./checkpoints"
+import { admitTelemetry, intakeJobs, processedTelemetry } from "./telemetry"
+import { stageIntakeUpload } from "./intake_uploads"
+import { intakeBody, type IntakeUpload } from "../intake-bridge"
 import { NotLoaded } from "./unit"
 import type { OAuthExchangeEffects, PendingConnection } from "../oauth"
 import { Remote } from "../remote_desktop"
@@ -126,7 +131,11 @@ async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
  */
 async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string,
     reader = { user: "" }, deferred?: DeferredRequest): Promise<Response> {
-  const body = request.body ? await request.arrayBuffer() : undefined
+  const body = kind !== "telemetry" && request.body ? await request.arrayBuffer() : undefined
+  let telemetryBody: Promise<ArrayBuffer | undefined> | undefined
+  const withBody = (bytes?: ArrayBuffer) => new Request(request.url, {
+    method: request.method, headers: request.headers, body: bytes?.slice(0),
+  })
   if (kind === "secrets") await renewSecrets(request, env, body)
   const store = await openStore(env)
   const auth = authEffects(store)
@@ -145,9 +154,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     const effects = deferred?.effects
     if (kind === "introspect") {
       const lang = resolveLanguage(cookie(request, "blasto_language"), request.headers.get("Accept-Language"))
-      return await licensing.gate(lang) ?? await introspectFromStore(new Request(request.url, {
-        method: request.method, headers: request.headers, body,
-      }), env, store)
+      return await licensing.gate(lang) ?? await introspectFromStore(withBody(body), env, store)
     }
     const outbox = outboxFor(env, store)
     let last: Fleet | undefined, queue: string[] = [], subscription: string | undefined
@@ -178,10 +185,12 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
           throw error
         }
       }
+      const telemetry = { permit: undefined as Awaited<ReturnType<typeof admitTelemetry>> | undefined }
       // Work for the outbox. Its row is written with what this run changes, and a run that is thrown away queues nothing.
       const afterwards = (effect: Effect, key: string) => {
         outboxEffects.push({ effect, key })
       }
+      let checkpoint: Statement | undefined
       const open = () => openStore(env)
       const repoScope = async (userId: string, connection: GitHubRepoConnection) => {
         const connectionKey = await githubRepoCacheKey(JSON.stringify([connection.source, connection.id, connection.updatedAt, connection.token]))
@@ -270,6 +279,46 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         guard: signIn ? auth.guard : undefined, verifyAccess: auth.verifyAccess,
         redeemInvite: auth.redeem, propagateStorageErrors: true,
         ssoEffects: kind === "sso" ? broker?.effects : undefined, githubBrowser,
+        selectedDatabase: store.dialect === "mysql" ? { database: "hyperdrive", dialect: "mysql" } : { database: "d1" },
+        ...(kind === "storage-io" ? {
+          localObjects: openLocalObjects(() => openStore(env)), objectEffect: effects!.run,
+          checkpointOwner: async (token: string, digest: string, scope: string, lease?: string) => {
+            const access = await authorizeCheckpoint(store, token, digest, scope, lease)
+            checkpoint = access?.guard
+            return access?.owner
+          },
+          guardCheckpoint: () => {
+            if (!checkpoint) throw new Conflict("revision")
+            unit.beside([checkpoint])
+          },
+        } : {}),
+        ...(kind === "telemetry" ? {
+          readIntake: async () => {
+            telemetryBody ??= request.body ? request.arrayBuffer() : Promise.resolve(undefined)
+            return intakeBody(withBody(await telemetryBody))
+          },
+          admitTelemetry: async (current: string) => {
+            telemetry.permit = await admitTelemetry(store, current)
+            if (!telemetry.permit.allowed) return telemetry.permit.retryAfter
+            unit.beside(telemetry.permit.statements)
+            return 0
+          },
+        } : {}),
+        ...(kind === "telemetry" || kind === "intake" ? {
+          telemetryIntake: (current: string) => ({
+            jobs: (linked: string[]) => intakeJobs(store, current, linked),
+            ...(kind === "telemetry" ? { accepted: async (batch: Parameters<typeof processedTelemetry>[2]) => {
+              if (!telemetry.permit?.allowed || telemetry.permit.owner !== current) throw new Conflict("revision")
+              unit.beside(await processedTelemetry(store, telemetry.permit, batch, ticket))
+            } } : {}),
+            uploads: async (uploads: IntakeUpload[]) => {
+              for (const upload of uploads) {
+                unit.beside(await stageIntakeUpload(store, upload))
+                afterwards({ topic: "intake-upload", payload: { key: upload.info.key, contentType: upload.info.type } }, "intake-upload:" + upload.info.key)
+              }
+            },
+          }),
+        } : {}),
         ctx: only<DurableObjectState>({
           waitUntil: (promise: Promise<unknown>) => exec.waitUntil(promise),
           // What the handler saves here is written with the state it changed, or not at all.
@@ -327,7 +376,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       }, later, "host")
       let answer: Response
       try {
-        answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }), reader)
+        answer = await new CoreService(host).respond(withBody(body), reader)
       } catch (error) {
         // A provider admission commits before dispatch. Earlier pauses, such as OAuth renewal, discard the attempt.
         const admitted = admission && providerPause === error
@@ -401,7 +450,7 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
         return { response, user: reader.user }
       }, request.signal)
     }
-    if (["github-repos", "github-pulls", "vcs", "connections-oauth", "hub-oauth", "hub-provider", "onepassword-read"].includes(kind)) {
+    if (["github-repos", "github-pulls", "vcs", "connections-oauth", "hub-oauth", "hub-provider", "onepassword-read", "storage-io"].includes(kind)) {
       const deferred: DeferredRequest = { effects: requestEffects() }
       return await deferred.effects.respond(() => respond(request.clone(), env, exec, kind, undefined, deferred))
     }

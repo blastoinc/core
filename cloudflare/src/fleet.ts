@@ -1,5 +1,5 @@
 import { durableState, type AuthFlowKind, type FleetState, type OidcGrantKind } from "./fleet_state"
-import { intakePlan, intakeReply, writeUploads } from "./intake-bridge"
+import { intakePlan, intakeReply, intakeUploads, writeUploads, type IntakeBatch, type IntakeUpload } from "./intake-bridge"
 import * as schedules from "./schedules"
 import { hasPermission, Refused, usersOf, type User } from "./rbac"
 import { Trust, Reject, context, surface, control, prepare } from "./trust"
@@ -61,6 +61,12 @@ type GitHubPullRequest = { project: string; path: string; sha?: string;
 export interface GitHubPullHooks {
   renew(): Promise<void>
   request(connection: GitHubRepoConnection, request: GitHubPullRequest, send: () => Promise<Data>): Promise<Data>
+}
+
+export interface IntakeOptions {
+  jobs: (linked: string[]) => Promise<Data[]>
+  accepted?: (batch: IntakeBatch) => Promise<void>
+  uploads?: (uploads: IntakeUpload[]) => Promise<void>
 }
 const DEFER_S = 30 // how long a job waits for a better worker to claim it
 function redirect(location: string, header: string) {
@@ -1296,15 +1302,18 @@ export class Fleet {
     return { state: { projects, queues, schedules, schedule_runs, intake }, health: { nodes: s.nodes, events: s.recoveries ?? [] } }
   }
 
-  async intake(url: URL, method: string, data: Data, uid: string, user: User, bearer: boolean, lang: Language) {
+  async intake(url: URL, method: string, data: Data, uid: string, user: User, bearer: boolean, lang: Language,
+      options?: IntakeOptions) {
     const key = userKey("intake", uid)
     const vault = this.connections("", uid)
     const endpoint = new URL("/api/tasks/submit", url)
     const execute = async () => {
+      if (options) this.state.useIntake?.(uid)
       const { s } = this.read()
       this.restore(s)
       const saved = s.intake?.[key] ?? {}
-      const jobs = Object.values<Data>(s.queues.default).filter(j => (j.owner_user_id ?? "owner") === uid)
+      const jobs = options ? await options.jobs((saved.store?.rows ?? []).map((row: Data) => row.task_id).filter(Boolean))
+        : Object.values<Data>(s.queues.default).filter(j => (j.owner_user_id ?? "owner") === uid)
       const { attachments, ...rest } = data
       const body = vault.redact(rest, true)
       if (attachments !== undefined) body.attachments = attachments
@@ -1315,10 +1324,12 @@ export class Fleet {
         const command = control(endpoint, "POST", body)!
         return { body, meta, command, prepared: await prepare(command) }
       }))
-      const cleanup = await writeUploads(plan, this.env.STORAGE_BUCKET ?? this.env.R2_BUCKET)
-      if (!cleanup) return intakeReply({ status: 503, code: "storage_unavailable" }, lang)
+      const bucket = this.env.STORAGE_BUCKET ?? this.env.R2_BUCKET, uploads = options?.uploads ? intakeUploads(plan) : []
+      const cleanup = options?.uploads ? undefined : await writeUploads(plan, bucket)
+      if (cleanup === null || (uploads.length && !bucket)) return intakeReply({ status: 503, code: "storage_unavailable" }, lang)
       try {
         this.state.atomic(() => {
+          if (commands.length) this.state.hold?.("default")
           for (const { body, meta, command, prepared } of commands) {
             new Trust(s, uid, Date.now() / 1000, "api", v => scrub(vault.redact(v, true))).gate(command, prepared)
             const res = this.dispatch(s, endpoint, "POST", body, true, "", "", {}, () => true, lang, uid, "")
@@ -1331,9 +1342,11 @@ export class Fleet {
           this.write(JSON.stringify(s))
         })
       } catch (error) {
-        await cleanup()
+        await cleanup?.()
         throw error
       }
+      if (uploads.length) await options?.uploads?.(uploads)
+      if (plan.batch && (plan.status ?? 200) < 400) await options?.accepted?.(plan.batch)
       return intakeReply(plan, lang)
     }
     // Hold the DO input gate across WebCrypto and R2 awaits. Propagate failures

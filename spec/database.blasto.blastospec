@@ -84,12 +84,22 @@
       "module": "cloudflare/blasto/storage.blasto",
       "operations": ["storeBackend", "storeFault", "storeRetry", "storeAdmit",
         "storeParts",
-        "storeHome", "storeUpsert", "storeFits", "storeNames", "storeSound", "cutoverGate", "storeKept", "storeOnce", "storeBatch", "storeValues", "cutoverFrom", "storeWiden", "storeOutside", "storeServes", "storeRoute", "cutoverMark", "outboxTake", "outboxAgain", "outboxWait", "outboxLease"
+        "storeHome", "storeUpsert", "storeFits", "storeNames", "storeSound", "cutoverGate", "storeKept", "storeOnce", "storeBatch", "storeValues", "cutoverFrom", "storeWiden", "storeOutside", "checkpointLookup", "checkpointEligible", "storeServes", "storeRoute", "cutoverMark", "outboxTake", "outboxAgain", "outboxWait", "outboxLease"
       ]
     },
     "tests": ["cloudflare/test/direct_store.test.mjs", "cloudflare/test/direct_concurrency.test.mjs",
       "cloudflare/test/migrate_direct.test.mjs", "cloudflare/test/unit_direct.test.mjs", "cloudflare/test/fleet_direct.test.mjs", "cloudflare/test/cutover.test.mjs"
     ],
+    "telemetry": {
+      "module": "cloudflare/src/db/telemetry.ts",
+      "rule": "telemetryDatabaseWindow in cloudflare/blasto/intake.blasto defines the per-user upload limit and Retry-After. The counter is keyed by the user digest and the ten-second window. Core checks the counter before consuming the request body, including the first request to a new isolate. A guarded increment and the redacted batch in core_telemetry commit with the intake changes. A race for the final slot is retried and reads the saturated counter. Large batch payloads are split in core_object_chunks.",
+      "tests": ["cloudflare/test/telemetry_direct.test.mjs"]
+    },
+    "intake_attachments": {
+      "module": "cloudflare/src/db/intake_uploads.ts",
+      "rule": "A binary upload and its outbox row commit with the authenticated intake record. Each chunk insert groups rows within the selected database's parameter limit. After commit the outbox checks the saved bytes, writes the same private object key on every retry and removes its staged database parts only after the object store acknowledges the write. The outbox payload holds attachment metadata and the object key.",
+      "tests": ["cloudflare/test/direct_service.test.mjs"]
+    },
     "unit": {
       "module": "cloudflare/src/db/unit.ts",
       "status": "Built and tested on both databases. The fleet logic runs on it through cloudflare/src/fleet_state.ts, and its first methods are tested there. cloudflare/src/db/request.ts runs one whole request: it opens the store, loads the sections, runs the work on its own Fleet, commits, and closes the store. Routes do not use it yet: they still run in the Durable Object.",
@@ -122,6 +132,8 @@
         "A credentials key that holds a secret is stored whole beside its SHA-256, because remote desktop state is encrypted with its key name.",
         "File server secrets were plain text in the fleet document and are encrypted on the way.",
         "A value over 500,000 characters is stored as parts in core_object_chunks, with a pointer in its place. A part never ends in the middle of a character.",
+        "The local object repository uses the same core_objects and core_object_chunks format as the forward move. It replaces an object's metadata and parts atomically, and verifies the stored size and digest on reads.",
+        "File routes run storage I/O once per request after authorization. Replays recheck the caller and storage configuration before returning a saved result.",
         "A locally stored object keeps its size in bytes and the SHA-256 of its bytes. An uploaded file was stored with one character for each byte. A checkpoint that a record points to was stored as text, and so was anything with a character no byte can hold: those are measured as UTF-8.",
         "A credential that Core cleared to null is left behind and reported."
       ],

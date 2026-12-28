@@ -42,6 +42,7 @@ export interface FleetState {
   holdNode?(id: string): void
   /** Confirm the token, worker and any live job still authorize a model reservation. */
   holdModelWorker?(worker: WorkerModelScope): void
+  useIntake?(owner: string): void
   /**
    * Only for a state that holds part of the document: wrap it so that a field that was not loaded
    * is refused, not read as empty. Such a state is already in its current shape, so the fleet
@@ -133,6 +134,7 @@ export function unitState(unit: Unit): FleetState {
     guardAuthFlow: (kind, id) => unit.guardAuthFlow(kind, id),
     holdNode(id) { unit.holdNode(id) },
     holdModelWorker(worker) { unit.holdModelWorker(worker) },
+    useIntake: owner => unit.useIntake(owner),
     partial: doc => unit.guarded(doc),
   }
 }

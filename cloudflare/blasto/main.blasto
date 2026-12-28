@@ -1,5 +1,5 @@
 import { aiCaller, aiRoute, aiFailure, aiOpportunity, aiTurn } from "./ai_route.blasto";
-import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryEdge } from "./intake.blasto";
+import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryDatabaseWindow, telemetryEdge } from "./intake.blasto";
 import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, partialText, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, storeGitHubCacheChange, storeAuthRuntime, dashboardTiming, dashboardPage, dashboardCursor, dashboardPageTail, dashboardNext, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
+import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, checkpointLookup, checkpointEligible, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, storeGitHubCacheChange, storeAuthRuntime, dashboardTiming, dashboardPage, dashboardCursor, dashboardPageTail, dashboardNext, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileAttempt, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, githubBrowser, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -637,6 +637,24 @@ test(objectKey("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 test(plainScope("a") === true);
 test(plainScope("") === false);
 test(plainScope("a.b-c_1") === true);
+test(checkpointLookup("{\"\":\"o1\",\"/scope\":\"s3:p:t\"}") === "[\"p\",\"t\"]");
+test(checkpointLookup("{\"\":\"o1\",\"/scope\":\"s7:p:t:old\"}") === "[\"p\",\"t:old\"]");
+test(checkpointLookup("{\"\":\"o1\",\"/scope\":\"s1:p\"}") === "null");
+test(checkpointLookup("{\"\":\"o1\",\"/scope\":\"s2::t\"}") === "null");
+test(checkpointLookup("{\"\":\"o1\",\"/scope\":\"s2:p:\"}") === "null");
+test(checkpointLookup("{\"\":\"o1\",\"/scope\":\"i12\"}") === "null");
+test(checkpointEligible("{\"\":\"o8\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"i11\",\"/now\":\"i10\"}") === true);
+test(checkpointEligible("{\"\":\"o10\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"i11\",\"/now\":\"i10\",\"/role\":\"s6:worker\",\"/requested_lease\":\"s4:held\"}") === true);
+test(checkpointEligible("{\"\":\"o9\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"i11\",\"/now\":\"i10\",\"/role\":\"s12:model_server\"}") === false);
+test(checkpointEligible("{\"\":\"o9\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"i11\",\"/now\":\"i10\",\"/role\":\"s11:file_server\"}") === false);
+test(checkpointEligible("{\"\":\"o8\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"t\",\"/lease\":\"s4:held\",\"/expires\":\"i11\",\"/now\":\"i10\"}") === false);
+test(checkpointEligible("{\"\":\"o8\",\"/scope\":\"s7:p:other\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"i11\",\"/now\":\"i10\"}") === false);
+test(checkpointEligible("{\"\":\"o8\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:waiting\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"i11\",\"/now\":\"i10\"}") === false);
+test(checkpointEligible("{\"\":\"o8\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"i10\",\"/now\":\"i10\"}") === false);
+test(checkpointEligible("{\"\":\"o8\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"z\",\"/now\":\"i10\"}") === false);
+test(checkpointEligible("{\"\":\"o9\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"i11\",\"/now\":\"i10\",\"/requested_lease\":\"s5:other\"}") === false);
+test(checkpointEligible("{\"\":\"o9\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"i11\",\"/now\":\"i10\",\"/requested_lease\":\"i1\"}") === false);
+test(checkpointEligible("{\"\":\"o9\",\"/scope\":\"s3:p:t\",\"/project\":\"s1:p\",\"/task\":\"s1:t\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/lease\":\"s4:held\",\"/expires\":\"i11\",\"/now\":\"i10\",\"/requested_lease\":\"z\"}") === false);
 test(storageConfig("{\"\":\"o5\",\"/config\":\"o2\",\"/config/database\":\"s14:durable_object\",\"/config/objects\":\"s5:local\",\"/databases\":\"a3\",\"/databases/0\":\"s14:durable_object\",\"/databases/1\":\"s2:d1\",\"/databases/2\":\"s10:hyperdrive\",\"/stores\":\"a6\",\"/stores/0\":\"s5:local\",\"/stores/1\":\"s2:r2\",\"/stores/2\":\"s2:s3\",\"/stores/3\":\"s10:azure_blob\",\"/stores/4\":\"s3:gcs\",\"/stores/5\":\"s4:node\"}") === "");
 test(storageConfig("{\"\":\"o5\",\"/config\":\"o3\",\"/config/database\":\"s14:durable_object\",\"/config/objects\":\"s5:local\",\"/config/a\":\"s1:b\",\"/databases\":\"a3\",\"/databases/0\":\"s14:durable_object\",\"/databases/1\":\"s2:d1\",\"/databases/2\":\"s10:hyperdrive\",\"/stores\":\"a6\",\"/stores/0\":\"s5:local\",\"/stores/1\":\"s2:r2\",\"/stores/2\":\"s2:s3\",\"/stores/3\":\"s10:azure_blob\",\"/stores/4\":\"s3:gcs\",\"/stores/5\":\"s4:node\"}") === "invalid storage configuration");
 test(storageConfig("{\"\":\"o5\",\"/config\":\"o3\",\"/config/database\":\"s14:durable_object\",\"/config/objects\":\"s2:s3\",\"/config/region\":\"s4:us-1\",\"/databases\":\"a3\",\"/databases/0\":\"s14:durable_object\",\"/databases/1\":\"s2:d1\",\"/databases/2\":\"s10:hyperdrive\",\"/stores\":\"a6\",\"/stores/0\":\"s5:local\",\"/stores/1\":\"s2:r2\",\"/stores/2\":\"s2:s3\",\"/stores/3\":\"s10:azure_blob\",\"/stores/4\":\"s3:gcs\",\"/stores/5\":\"s4:node\"}") === "invalid S3 configuration");
@@ -1039,9 +1057,17 @@ test(outboxWait("{\"\":\"o0\"}") === "go");
 test(outboxLease("email") === "60");
 test(outboxLease("oauth") === "60");
 test(outboxLease("logout") === "60");
+test(outboxLease("intake-upload") === "60");
 test(outboxLease("") === "");
 test(outboxLease("Email") === "");
 test(outboxLease("telemetry") === "");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/state/checkpoints\",\"/waits\":\"f\"}") === "storage-io");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s42:/api/state/checkpoints/default:task/latest\",\"/waits\":\"f\"}") === "storage-io");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/storage/config\",\"/waits\":\"f\"}") === "storage-read");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:PUT\",\"/path\":\"s19:/api/storage/config\",\"/waits\":\"f\"}") === "storage-io");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/storage/test\",\"/waits\":\"f\"}") === "storage-io");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/v1/intake/features\",\"/waits\":\"f\"}") === "intake");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/v1/intake/telemetry\",\"/waits\":\"f\"}") === "telemetry");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/tasks/submit\",\"/waits\":\"f\"}") === "submit");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"f\"}") === "job");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"t\"}") === "job-wait");
@@ -1060,6 +1086,10 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s23:/api/nodes
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/nodes/model-route\",\"/waits\":\"f\"}") === "model-pool");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s24:/api/nodes/model-release\",\"/waits\":\"f\"}") === "model-pool");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s22:/api/nodes/model-route\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/files\",\"/waits\":\"f\"}") === "storage-io");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/intake/telemetry\",\"/waits\":\"f\"}") === "telemetry");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:PUT\",\"/path\":\"s15:/api/files/name\",\"/waits\":\"f\"}") === "storage-io");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s5:PATCH\",\"/path\":\"s15:/api/files/name\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s25:/api/nodes/n1/heartbeat/x\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/nodes//heartbeat\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/container\",\"/waits\":\"f\"}") === "later");
@@ -2845,6 +2875,11 @@ test(telemetryAdmission("{\"\":\"o3\",\"/now\":\"i52001\",\"/user\":\"o2\",\"/us
 test(telemetryAdmission("{\"\":\"o3\",\"/now\":\"i52000\",\"/user\":\"o2\",\"/user/start\":\"i52000\",\"/user/count\":\"i0\",\"/total\":\"o2\",\"/total/start\":\"i43000\",\"/total/count\":\"i40\"}") === "{\"allowed\":false,\"retry_after\":1,\"user\":{\"start\":52000,\"count\":0},\"total\":{\"start\":43000,\"count\":40}}");
 test(telemetryAdmission("{\"\":\"o3\",\"/now\":\"i60000\",\"/user\":\"o2\",\"/user/start\":\"i50000\",\"/user/count\":\"i20\",\"/total\":\"o2\",\"/total/start\":\"i50000\",\"/total/count\":\"i40\"}") === "{\"allowed\":true,\"retry_after\":0,\"user\":{\"start\":60000,\"count\":1},\"total\":{\"start\":60000,\"count\":1}}");
 test(telemetryAdmission("{\"\":\"o3\",\"/now\":\"i100\",\"/user\":\"o2\",\"/user/start\":\"i50000\",\"/user/count\":\"i20\",\"/total\":\"o2\",\"/total/start\":\"i50000\",\"/total/count\":\"i40\"}") === "{\"allowed\":true,\"retry_after\":0,\"user\":{\"start\":100,\"count\":1},\"total\":{\"start\":100,\"count\":1}}");
+test(telemetryDatabaseWindow("{}") === "null");
+test(telemetryDatabaseWindow("{\"\":\"o1\",\"/now\":\"i-1\"}") === "null");
+test(telemetryDatabaseWindow("{\"\":\"o1\",\"/now\":\"i50000\"}") === "{\"start\":50000,\"limit\":20,\"retry_after\":10}");
+test(telemetryDatabaseWindow("{\"\":\"o1\",\"/now\":\"i59001\"}") === "{\"start\":50000,\"limit\":20,\"retry_after\":1}");
+test(telemetryDatabaseWindow("{\"\":\"o1\",\"/now\":\"i60000\"}") === "{\"start\":60000,\"limit\":20,\"retry_after\":10}");
 test(telemetryEdge("{\"\":\"o3\",\"/now\":\"i1000\",\"/until\":\"i0\",\"/open\":\"i3\"}") === 0);
 test(telemetryEdge("{\"\":\"o3\",\"/now\":\"i1000\",\"/until\":\"i0\",\"/open\":\"i4\"}") === 1);
 test(telemetryEdge("{\"\":\"o3\",\"/now\":\"i1000\",\"/until\":\"i1000\",\"/open\":\"i0\"}") === 0);
@@ -2886,6 +2921,7 @@ function main(op: string, value: string): void {
     else if (op === "tombstoneLive") { console.log(tombstoneLive(value)); }
     else if (op === "lateCompletion") { console.log(lateCompletion(value)); }
     else if (op === "telemetryAdmission") { console.log(telemetryAdmission(value)); }
+    else if (op === "telemetryDatabaseWindow") { console.log(telemetryDatabaseWindow(value)); }
     else if (op === "telemetryEdge") { console.log(telemetryEdge(value)); }
     else if (op === "switcherBuild") { console.log(switcherBuild(value)); }
     else if (op === "switcherOrigin") { console.log(switcherOrigin(value)); }
@@ -2955,6 +2991,8 @@ function main(op: string, value: string): void {
     if (op === "storageConfig") { console.log(storageConfig(value)); }
     if (op === "objectKey") { console.log(objectKey(value)); }
     if (op === "plainScope") { console.log(plainScope(value)); }
+    if (op === "checkpointLookup") { console.log(checkpointLookup(value)); }
+    if (op === "checkpointEligible") { console.log(checkpointEligible(value)); }
     if (op === "replicaCount") { console.log(replicaCount(value)); }
     if (op === "storeBackend") { console.log(storeBackend(value)); }
     if (op === "storeFault") { console.log(storeFault(value)); }

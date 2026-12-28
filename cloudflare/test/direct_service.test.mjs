@@ -21,8 +21,8 @@ const cookies = response => response.headers.getSetCookie().map(cookie => cookie
 const coreCookie = response => cookies(response).find(cookie => cookie.startsWith("blasto_core="))
 
 function authRequests(send) {
-  return async (path, { method = "GET", body, form, headers = {}, status } = {}) => {
-    const response = await send(path, { method, redirect: "manual", headers: { Origin: origin,
+  return async (path, { method = "GET", body, form, headers = {}, status, signal } = {}) => {
+    const response = await send(path, { method, signal, redirect: "manual", headers: { Origin: origin,
       ...(body && { "Content-Type": "application/json" }), ...(form && { "Content-Type": "application/x-www-form-urlencoded" }), ...headers },
     body: body ? JSON.stringify(body) : form && new URLSearchParams(form).toString() })
     if (status !== undefined) assert.equal(response.status, status, method + " " + path.split("?")[0])
@@ -52,14 +52,26 @@ const renamed = `
   }
   export class ForemanState extends Base { constructor(ctx, env) { super(ctx, named(env)) } }
   export default {
-    fetch: (request, env, ctx) => worker.fetch(request, named(env), ctx),
+    async fetch(request, env, ctx) {
+      if (!request.headers.has("X-Fixture-Telemetry-Stream")) return worker.fetch(request, named(env), ctx)
+      let read = false
+      const body = new ReadableStream({ pull(controller) {
+        read = true
+        controller.enqueue(new TextEncoder().encode("{}"))
+        controller.close()
+      } }, { highWaterMark: 0 })
+      const response = await worker.fetch(new Request(request.url, { method: request.method, headers: request.headers, body }), named(env), ctx)
+      const headers = new Headers(response.headers)
+      headers.set("X-Fixture-Body-Read", String(read))
+      return new Response(response.body, { status: response.status, headers })
+    },
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings, outbound } = {}) {
+async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings, outbound, telemetryStream = false } = {}) {
   const mysql = backend === "mysql"
   const shared = name => ({
-    name, modules: [...(mysql ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
+    name, modules: [...(mysql || telemetryStream ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
     ...(name === "object" ? { routes: ["core.test/*"] } : {}),
     compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
     d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
@@ -117,6 +129,7 @@ async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings,
   }
   const object = await sender("object"), database = await sender("database"), unknown = await sender("unknown")
   const late = await sender("late"), stale = await sender("stale")
+  const raw = async (name, path, init) => (await mf.getWorker(name)).fetch("https://core.test" + path, init)
   const call = (method, step, body, send = object) =>
     send("/api/migration/" + step, { method, body: method === "POST" ? body ?? {} : undefined, headers: { "X-Blasto-Migration-Secret": secret } })
   const run = async (...args) => {
@@ -126,8 +139,87 @@ async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings,
   const tick = async (name = "database") => (await mf.getWorker(name)).scheduled({ cron: "* * * * *" })
   const mark = async () => (await sql("SELECT v FROM core_meta WHERE k='moved'")).map(row => JSON.parse(row.v))
   const browser = (path, init) => mf.dispatchFetch("https://core.test" + path, init)
-  return { object, database, unknown, late, stale, call, run, sql, tick, mark, browser, request }
+  const getObject = async key => (await mf.getR2Bucket("STORAGE_BUCKET", "object")).get(key)
+  return { object, database, unknown, late, stale, call, run, sql, tick, mark, browser, request, raw, getObject }
 }
+
+for (const [backend, skip] of backends) test("files and telemetry remain private after moving to " + backend, { skip }, async t => {
+  const { raw, sql, run, object, database, late, getObject } = await pair(t, backend, { ttl: "120", telemetryStream: true })
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const telemetryOwners = ["file-peer", "owner"]
+  await sql("DELETE FROM core_telemetry WHERE owner_user_id IN (?,?)", telemetryOwners)
+  const telemetry = "/api/intake/telemetry"
+  const error = { message: "Failed for private@example.test", exception_class: "FixtureError", status_code: 500 }
+  const upload = { method: "POST", body: { events: [error] } }
+  assert.equal((await object(telemetry, upload)).body.item.occurrences, 1)
+  const headers = { Authorization: "Bearer admin-token" }
+  const bytes = new Uint8Array([0, 42, 127, 128, 255]), path = "/api/files/folder/example.bin"
+  assert.equal((await raw("object", path, { method: "PUT", headers, body: bytes })).status, 200)
+  const moved = await run("--skip-backup")
+  assert.equal(moved.code, 0, moved.lines.join("\n"))
+  const send = (url, method = "GET", body, extra = {}) => raw("database", url, { method, body, headers: { ...headers, ...extra } })
+  const config = (await database("/api/storage/config")).body.config
+  assert.equal(config.database, backend === "mysql" ? "hyperdrive" : "d1")
+  if (backend === "mysql") assert.equal(config.dialect, "mysql")
+  assert.equal((await database("/api/storage/test", { method: "POST", body: {} })).status, 200)
+  assert.equal((await database("/api/storage/config", { method: "PUT", body: { ...config, prefix: "fixture" } })).status, 200)
+  assert.equal((await database("/api/storage/config", { method: "PUT", body: { ...config, database: "durable_object" } })).status, 409)
+  assert.equal((await database("/api/storage/config", { method: "PUT", body: config })).status, 200)
+  const fixtureImage = Buffer.alloc(5 * 1024 * 1024, 241)
+  Buffer.from("89504e470d0a1a0a", "hex").copy(fixtureImage)
+  const feature = await database("/v1/intake/features", { method: "POST", body: { description: "Preserve a fixture attachment",
+    attachments: [{ name: "screen.png", content_type: "image/png", base64: fixtureImage.toString("base64") }] } })
+  assert.equal(feature.status, 200, JSON.stringify(feature.body))
+  const attachment = feature.body.item.attachments[0]
+  assert.match(attachment.key, /^intake\//)
+  let image
+  for (let attempt = 0; !image && attempt < 200; attempt++) {
+    image = await getObject(attachment.key)
+    if (!image) await sleep(50)
+  }
+  assert.equal(image?.httpMetadata.contentType, "image/png")
+  assert.equal(image.size, fixtureImage.length)
+  assert.equal(createHash("sha256").update(new Uint8Array(await image.arrayBuffer())).digest("hex"),
+    createHash("sha256").update(fixtureImage).digest("hex"))
+  assert.equal((await late("/api/intake/feature-requests")).body.items[0].id, feature.body.item.id)
+  assert.deepEqual(await (await send("/api/files")).json(), { keys: ["folder/example.bin"] })
+  assert.deepEqual(new Uint8Array(await (await send(path)).arrayBuffer()), bytes)
+  assert.equal((await send(path, "GET", undefined, { "X-Blasto-User-Id": "file-peer" })).status, 404)
+  assert.equal((await send(path, "PUT", new Uint8Array([3, 4]))).status, 200)
+  assert.deepEqual(new Uint8Array(await (await send(path)).arrayBuffer()), new Uint8Array([3, 4]))
+  assert.equal((await send(path, "DELETE")).status, 200)
+  assert.equal((await send(path)).status, 404)
+  const token = (await database("/api/nodes/tokens", { method: "POST", body: {} })).body.token
+  assert.equal((await database("/api/nodes/register", { method: "POST", token, body: { node_id: "checkpoint-node", providers: ["codex"] } })).status, 200)
+  assert.equal((await database("/api/tasks/submit", { method: "POST", body: { id: "checkpoint-fixture", prompt: "Save progress" } })).status, 200)
+  const claimed = await database("/api/nodes/checkpoint-node/claim", { method: "POST", token, body: {} })
+  assert.equal(claimed.body.task.task_id, "checkpoint-fixture")
+  const scope_id = "default:checkpoint-fixture", checkpoint = "/api/state/checkpoints"
+  const data = { scope_id, lease_id: claimed.body.lease_id, diff: "Progress survives a retry." }
+  assert.equal((await database(checkpoint, { method: "POST", token, body: { ...data, lease_id: "incorrect" } })).status, 401)
+  const saved = await database(checkpoint, { method: "POST", token, body: data })
+  assert.equal(saved.status, 200, JSON.stringify(saved.body))
+  const latest = checkpoint + "/" + scope_id + "/latest"
+  assert.deepEqual((await database(latest, { token })).body.diff, data.diff)
+  assert.equal((await database(latest, { headers: { "X-Blasto-User-Id": "file-peer" } })).status, 404)
+  const [first, second] = await Promise.all([database(telemetry, upload), late(telemetry, upload)])
+  assert.deepEqual([first.status, second.status], [200, 200])
+  assert.deepEqual([first.body.item.occurrences, second.body.item.occurrences].sort(), [2, 3])
+  const peer = await database(telemetry, { ...upload, headers: { "X-Blasto-User-Id": "file-peer" } })
+  assert.equal(peer.body.item.occurrences, 1)
+  const batches = await sql("SELECT owner_user_id,payload FROM core_telemetry WHERE owner_user_id IN (?,?) ORDER BY owner_user_id,id", telemetryOwners)
+  assert.deepEqual(batches.map(row => row.owner_user_id), [...telemetryOwners, "owner"])
+  assert.ok(batches.every(row => !row.payload.includes("private@example.test")))
+
+  const fullUser = "telemetry-fixture-" + crypto.randomUUID()
+  const bucket = "telemetry:" + createHash("sha256").update(fullUser).digest("hex")
+  const start = Math.floor(Date.now() / 10_000) * 10_000
+  await sql("INSERT INTO core_rate_limits (bucket,window_start,count) VALUES (?,?,20),(?,?,20)", [bucket, start, bucket, start + 10_000])
+  const denied = await raw("stale", telemetry, { method: "POST", body: "{}", headers: { ...headers,
+    "Content-Type": "application/json", "X-Blasto-User-Id": fullUser, "X-Fixture-Telemetry-Stream": "1" } })
+  assert.equal(denied.status, 429)
+  assert.equal(denied.headers.get("X-Fixture-Body-Read"), "false")
+})
 
 for (const [backend, skip] of backends) test("GitHub repository responses reuse and invalidate the direct cache, on " + backend, { skip }, async t => {
   let listed = 0, created = 0
@@ -1616,32 +1708,39 @@ for (const [backend, skip] of backends) test("only one database Worker redeems t
     },
   })
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
-  const move = await run("--skip-backup")
-  assert.equal(move.code, 0, move.lines.join("\n"))
+  await t.test("the empty fleet can be copied and verified", async () => {
+    const move = await run("--skip-backup")
+    assert.equal(move.code, 0, move.lines.join("\n"))
+  })
   const first = authRequests(await request("database")), second = authRequests(await request("late"))
-  const setup = (send, username) => send("/auth/setup", { method: "POST", body: {
-    username, password: randomUUID(), invite_code: "FIRST", setup_token: "admin-token", "cf-turnstile-response": username,
-  } })
+  const setup = (send, username, ip) => send("/auth/setup", { method: "POST", signal: AbortSignal.timeout(30_000),
+    headers: { "CF-Connecting-IP": ip }, body: {
+      username, password: randomUUID(), invite_code: "FIRST", setup_token: "admin-token", "cf-turnstile-response": username,
+    } })
 
   // Exercise an admitted setup before its owner exists, independently of mock HTTP delivery order.
-  const admitted = JSON.stringify("fixture-owner-attempt")
-  await sql("INSERT INTO core_auth_flows (kind,id,expires_at,data) VALUES ('owner-setup','owner',?,?)",
-    [Date.now() + 120_000, admitted])
-  try {
-    assert.equal((await setup(second, "held-owner")).response.status, 409)
-    assert.equal(redemptions, 0)
-    assert.deepEqual(await sql("SELECT id FROM core_owner"), [])
-  } finally {
-    await sql("DELETE FROM core_auth_flows WHERE kind='owner-setup' AND id='owner' AND data=?", [admitted])
-  }
+  await t.test("a held claim blocks a second redemption before an owner exists", async () => {
+    const admitted = JSON.stringify("fixture-owner-attempt")
+    await sql("INSERT INTO core_auth_flows (kind,id,expires_at,data) VALUES ('owner-setup','owner',?,?)",
+      [Date.now() + 120_000, admitted])
+    try {
+      assert.equal((await setup(second, "held-owner", "192.0.2.1")).response.status, 409)
+      assert.equal(redemptions, 0)
+      assert.deepEqual(await sql("SELECT id FROM core_owner"), [])
+    } finally {
+      await sql("DELETE FROM core_auth_flows WHERE kind='owner-setup' AND id='owner' AND data=?", [admitted])
+    }
+  })
 
-  const contenders = [[first, "first-owner"], [second, "second-owner"]]
-  const results = await Promise.all(contenders.map(async ([send, username]) => ({ username, ...await setup(send, username) })))
-  assert.deepEqual(results.map(({ response }) => response.status).sort(), [200, 409])
-  const winner = results.find(({ response }) => response.status === 200)
-  assert.ok(coreCookie(winner.response))
-  assert.deepEqual([redemptions, [...turnstile].sort()], [1, ["first-owner", "held-owner", "second-owner"]])
-  const [owner] = await sql("SELECT data FROM core_owner WHERE id=1")
-  assert.equal(JSON.parse(owner.data).username, winner.username)
-  assert.deepEqual(await sql("SELECT id FROM core_auth_flows WHERE kind='owner-setup'"), [])
+  await t.test("two Workers install one owner and spend one invite", async () => {
+    const contenders = [[first, "first-owner", "192.0.2.2"], [second, "second-owner", "192.0.2.3"]]
+    const results = await Promise.all(contenders.map(async ([send, username, ip]) => ({ username, ...await setup(send, username, ip) })))
+    assert.deepEqual(results.map(({ response }) => response.status).sort(), [200, 409])
+    const winner = results.find(({ response }) => response.status === 200)
+    assert.ok(coreCookie(winner.response))
+    assert.deepEqual([redemptions, [...turnstile].sort()], [1, ["first-owner", "held-owner", "second-owner"]])
+    const [owner] = await sql("SELECT data FROM core_owner WHERE id=1")
+    assert.equal(JSON.parse(owner.data).username, winner.username)
+    assert.deepEqual(await sql("SELECT id FROM core_auth_flows WHERE kind='owner-setup'"), [])
+  })
 })
