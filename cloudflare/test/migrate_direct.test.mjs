@@ -211,6 +211,24 @@ test("a stored object is described by its bytes", async t => {
   assert.equal(object.sha256, createHash("sha256").update(Buffer.from([0xff, 0, 0x80, 0x41])).digest("hex"))
 })
 
+test("what was only in memory moves too", async t => {
+  const { ok } = await start(t, "d1"), input = source()
+  // The text an agent is writing, by node and lease, and the last report of each sync worker.
+  input.live = {
+    at: 1700002000000, synced: { "w-a": { worker_id: "w-a", last_heartbeat: 1700001999.5, telemetry: { cpu: 1 } } },
+    partials: { n1: { l1: "Half a sen", old: "from a lease that ended" }, n2: { l1: "another node" } },
+  }
+  const { rows } = await ok("legacyRows", { source: input })
+  assert.deepEqual(pick(rows, "core_job_live"),
+    [{ project_id: "default", task_id: "t1", lease_id: "l1", partial: "Half a sen", updated_at: 1700002000000 }])
+  const [worker] = pick(rows, "core_node_live")
+  assert.deepEqual([worker.node_id, worker.last_heartbeat, data(worker).telemetry], ["sync:w-a", 1700001999500, { cpu: 1 }])
+  // Without it nothing is added.
+  delete input.live
+  const plain = (await ok("legacyRows", { source: input })).rows
+  assert.deepEqual([pick(plain, "core_job_live"), pick(plain, "core_node_live")], [[], []])
+})
+
 test("a stored checkpoint is described as the text it is", async t => {
   const { ok } = await start(t, "d1"), input = source()
   const described = async () => {

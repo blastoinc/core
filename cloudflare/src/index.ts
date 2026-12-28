@@ -46,6 +46,8 @@ export interface Env extends MailEnv, SignupEnv, TurnstileEnv {
   BLASTO_ANDROID_PACKAGES?: string
   BLASTO_ANDROID_SHA256?: string
   CORE_API_TOKEN?: string
+  /** Opens /api/migration/ for the move to the database. At least 32 characters. Deleted with the Durable Object. */
+  CORE_MIGRATION_SECRET?: string
   FOREMAN_API_TOKEN?: string
   ORIGIN_API_URL?: string
   GITHUB_CLIENT_ID?: string

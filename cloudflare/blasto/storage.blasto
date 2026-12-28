@@ -1,7 +1,7 @@
 // Where data may be stored. src/storage.ts talks to the object stores.
 import {
     parsed, text, yes, given, isText, isRecord, isNull, isWhole, whole, amount, isNumber, units, listHas, alnum, madeOf,
-    lowerNumeric, isAlnum, numeric, trimmed, onlyFields, nonEmpty
+    lowerNumeric, isAlnum, numeric, trimmed, onlyFields, nonEmpty, isFlag
 } from "./facts.blasto";
 
 export function ephemeral(): string { return "git_checkout sdk_cache build_cache browser_runtime scratch_tmp"; }
@@ -162,6 +162,31 @@ export function storeAdmit(value: string): string {
     return "";
 }
 
+/// What the Durable Object does with a call while Core's data moves to the database. `/kind` is
+/// "request", or "alarm" or "wait" for work the Durable Object starts itself. `/configured` is the
+/// length of the migration secret and `/match` whether the caller presented it. Answers "pass",
+/// "frozen" (503), "off" (404), "denied" (403), "thaw" (409: the step needs a frozen Core), or the
+/// step to run: "status", "freeze", "unfreeze", "plan", "copy", "verify" or "export". Without a
+/// secret of 32 characters or more the migration routes do not exist. Missing facts are refused.
+export function cutoverGate(value: string): string {
+    const m = parsed(value);
+    if (!isFlag(m, "/frozen") || !isText(m, "/kind")) { return "frozen"; }
+    const frozen = yes(m, "/frozen");
+    const path = text(m, "/path");
+    if (text(m, "/kind") !== "request" || (path !== "/api/migration" && !path.startsWith("/api/migration/"))) {
+        return frozen ? "frozen" : "pass";
+    }
+    if (whole(m, "/configured", 0) < 32) { return "off"; }
+    if (!isFlag(m, "/match") || !yes(m, "/match")) { return "denied"; }
+    const step = path === "/api/migration" ? "" : path.slice(15, path.chars());
+    const method = text(m, "/method");
+    if (method === "GET") { return step === "status" ? "status" : "off"; }
+    if (method !== "POST") { return "off"; }
+    if (step === "freeze" || step === "unfreeze" || step === "plan") { return step; }
+    if (step === "copy" || step === "verify" || step === "export") { return frozen ? step : "thaw"; }
+    return "off";
+}
+
 /// Whether the insert-or-update helpers may write a table. They name one unique key, but MySQL
 /// reacts to a clash on any unique key. A table with a second one is written with INSERT and
 /// UPDATE instead, so both databases report the clash the same way. Answers "" or "two".
@@ -279,6 +304,7 @@ export function credHome(key: string): string {
     if (key.startsWith("user_checkpoint:")) { return "checkpoint user_checkpoint:"; }
     if (key === "system_context" || key.startsWith("system_context:") || key.startsWith("system_context_global:") ||
         key.startsWith("memory_import_preview:")) { return "context"; }
+    if (key === "cutover") { return "meta cutover"; }
     return key === "waitlist" ? "meta legacy:waitlist" : "";
 }
 

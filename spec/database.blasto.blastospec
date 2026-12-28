@@ -84,11 +84,11 @@
       "module": "cloudflare/blasto/storage.blasto",
       "operations": ["storeBackend", "storeFault", "storeRetry", "storeAdmit",
         "storeParts",
-        "storeHome", "storeUpsert", "storeFits", "storeNames", "storeSound"
+        "storeHome", "storeUpsert", "storeFits", "storeNames", "storeSound", "cutoverGate"
       ]
     },
     "tests": ["cloudflare/test/direct_store.test.mjs", "cloudflare/test/direct_concurrency.test.mjs",
-      "cloudflare/test/migrate_direct.test.mjs", "cloudflare/test/unit_direct.test.mjs"
+      "cloudflare/test/migrate_direct.test.mjs", "cloudflare/test/unit_direct.test.mjs", "cloudflare/test/cutover.test.mjs"
     ],
     "unit": {
       "module": "cloudflare/src/db/unit.ts",
@@ -123,6 +123,30 @@
       "writing": "Rows are written in a stable order, at most 40 to a write. Each row replaces the one with its key, so a stopped move continues from any earlier row.",
       "checking": "Every row is read back and compared, and every table is counted. Encrypted file server secrets are compared by key only."
     },
-    "cutover": "Two releases. The first freezes the Durable Object, copies its data to the selected database, checks the counts and serves from the database while the frozen Durable Object stays as the way back. A later release deletes the Durable Object class."
+    "cutover": {
+      "summary": "Two releases. The first freezes the Durable Object, copies its data to the selected database, checks it and serves from the database while the frozen Durable Object stays as the way back. A later release deletes the Durable Object class.",
+      "status": "The freeze, the backup, the copy and the check are built and tested on both databases. Serving from the database, the copy back and the deletion of the class are not built yet.",
+      "module": "cloudflare/src/cutover.ts",
+      "script": "scripts/migrate-to-mysql.mjs",
+      "secret": "CORE_MIGRATION_SECRET, a Worker secret of 32 characters or more, sent as X-Blasto-Migration-Secret. Without it the routes answer 404. With a wrong one they answer 403. It is deleted with the Durable Object.",
+      "routes": {
+        "GET /api/migration/status": "Whether Core is frozen and since when, the requests and alarms still at work, the selected database and whether an object store is bound for the backup.",
+        "POST /api/migration/freeze": "Freeze Core and write down what heartbeats left in memory.",
+        "POST /api/migration/unfreeze": "Serve from the Durable Object again and start its alarm.",
+        "POST /api/migration/plan": "The rows the move would write, by table. Nothing is written, and Core need not be frozen.",
+        "POST /api/migration/export": "Frozen only. Write the encrypted backup to the object store.",
+        "POST /api/migration/copy": "Frozen only. Write up to 400 rows starting at `from`, and answer where to continue.",
+        "POST /api/migration/verify": "Frozen only. Compare up to 400 rows starting at `from`. The last step also counts every table and opens the file server secrets that were encrypted on the way."
+      },
+      "rules": [
+        "The cutoverGate rule decides every call. A frozen Core answers 503 with {\"error\":\"frozen\"} and Retry-After: 30 to everything but the migration routes, and its alarm does nothing.",
+        "The freeze is saved under the credentials key cutover, which moves to core_meta with the rest. A step that needs a frozen Core answers 409 otherwise.",
+        "A running alarm counts as work in flight, and the script waits for it and for open requests before it copies.",
+        "The text agents were writing moves to core_job_live. The last report of each sync worker moves to core_node_live under sync: and its ID.",
+        "The backup is one or more files of JSON lines, one line for each row of fleet, credentials, workers, jobs, events and pending and for each storage key. Each file is encrypted with AES-256-GCM under a key derived from the migration secret with HKDF-SHA-256, and starts with its 12-byte nonce. manifest.json holds the salt, the files with the SHA-256 of their plain text, and the rows and SHA-256 of every table.",
+        "The script refuses a --target that is not the database the Worker runs with. It keeps its place in a state file, so a stopped move continues with --resume.",
+        "A row that differs or is missing fails the check, and Core stays frozen. Rows in the database that the move did not write are reported and do not fail it."
+      ]
+    }
   }
 }

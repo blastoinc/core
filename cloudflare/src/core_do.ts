@@ -43,6 +43,7 @@ import { StackUpdates, stackPath } from "./stack_updates"
 import { Updater } from "./update"
 import { ensureReview, type ReviewJob } from "./review"
 import { JobWaits, revised } from "./job_waits"
+import { Cutover } from "./cutover"
 
 interface Job extends ReviewJob {
   task_id: string
@@ -108,10 +109,17 @@ export class ForemanState extends DurableObject<Env> {
     return (project, id) => mark(project, id) ?? this.syncedMark((project === "default" ? "" : project + "/") + id)
   })
   private encoder = new TextEncoder()
+  // The move to the database. It goes with this Durable Object.
+  private cutover: Cutover
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     this.fleet = new Fleet(this.sql, env, ctx)
+    this.cutover = new Cutover(ctx, env, this.fleet, {
+      initialize: () => this.initialize(), synced: () => Object.fromEntries(this.synced),
+      table: name => this.sql.exec("SELECT * FROM " + name + " ORDER BY 1").toArray(),
+      wake: () => this.scheduleAlarm(Date.now()),
+    })
     this.fleet.onJobs = () => this.waits.check()
     ctx.blockConcurrencyWhile?.(() => this.fleet.loadConnections())
     this.hub = new Hub(this.fleet, env)
@@ -409,6 +417,18 @@ export class ForemanState extends DurableObject<Env> {
   }
 
   async alarm() {
+    // A frozen Core changes nothing. The thaw starts the alarm again.
+    if (this.cutover.held("alarm")) return
+    // The move waits for an alarm that is already at work.
+    this.cutover.inFlight++
+    try {
+      await this.tick()
+    } finally {
+      this.cutover.inFlight--
+    }
+  }
+
+  private async tick() {
     try {
       this.initialize()
       // Recover jobs first. A slow or failing component update must not delay them.
@@ -437,12 +457,22 @@ export class ForemanState extends DurableObject<Env> {
 
   async fetch(request: Request) {
     const url = new URL(request.url)
-    const job = request.method === "GET" && url.pathname.match(/^\/api\/jobs\/([\w.-]+)$/)
-    if (!job) return this.respond(request)
-    return this.waits.answer(url.searchParams, job[1], async () => {
-      const reader = { user: "" }
-      return revised(await this.respond(request, reader), reader.user)
-    })
+    const moving = await this.cutover.answer(request)
+    if (moving) return moving
+    this.cutover.inFlight++
+    try {
+      const job = request.method === "GET" && url.pathname.match(/^\/api\/jobs\/([\w.-]+)$/)
+      if (!job) return await this.respond(request)
+      return await this.waits.answer(url.searchParams, job[1], async () => {
+        // A request that waited for its job answers after the freeze began.
+        const held = this.cutover.held("wait")
+        if (held) return { response: held, user: "" }
+        const reader = { user: "" }
+        return revised(await this.respond(request, reader), reader.user)
+      })
+    } finally {
+      this.cutover.inFlight--
+    }
   }
 
   private async respond(request: Request, reader?: { user: string }) {

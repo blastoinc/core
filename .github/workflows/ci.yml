@@ -141,6 +141,10 @@ jobs:
       - name: Run request-scoped state on D1 and MySQL
         working-directory: cloudflare
         run: node --test test/unit_direct.test.mjs
+      # The real Worker moves its Durable Object's data into each database. It writes rows with fixed keys, so it also runs alone.
+      - name: Run the move out of the Durable Object on D1 and MySQL
+        working-directory: cloudflare
+        run: node --test test/cutover.test.mjs
 
   self-hosting:
     runs-on: ubuntu-latest

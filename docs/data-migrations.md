@@ -64,8 +64,31 @@ The Core Worker is moving from its Durable Object to its own tables on D1 or on 
 
 **The move, in two releases.**
 
-1. Freeze the Durable Object, copy its data to the selected database, compare the counts and serve from the database. The frozen Durable Object stays as the way back.
+1. Freeze the Durable Object, copy its data to the selected database, check it and serve from the database. The frozen Durable Object stays as the way back.
 2. In a later release, after the retention period and a new backup, delete the Durable Object class. Cloudflare removes its data for good at that point, so this step is never in the release that copies the data.
+
+**Running the first step.** The copy and the check are ready. Serving from the database is not, so for now run this only to rehearse the move, and thaw Core afterwards.
+
+1. Apply the migrations of the selected database and deploy the Worker with `BLASTO_DATABASE` set.
+2. Set the Worker secret `CORE_MIGRATION_SECRET` to a random value of 32 characters or more. Without it the migration routes do not exist.
+3. Bind an object store as `STORAGE_BUCKET` for the backup.
+4. See what would move. Nothing is written and Core keeps running:
+
+   ```sh
+   CORE_MIGRATION_SECRET=... node scripts/migrate-to-mysql.mjs --url https://core.example --target mysql --dry-run
+   ```
+
+5. Run the move. Use `--target d1` for D1:
+
+   ```sh
+   CORE_MIGRATION_SECRET=... node scripts/migrate-to-mysql.mjs --url https://core.example --target mysql
+   ```
+
+   The script freezes Core, waits for open requests and a running alarm, writes the backup, copies the rows and reads every row back. While Core is frozen, every other request gets `503` with `Retry-After: 30`.
+6. If it stops, run it again with `--resume`. To check again without copying, use `--verify`.
+7. To go back, run it with `--unfreeze`. Core serves from the Durable Object again. `--reverse`, which copies the database back into the Durable Object, comes with the release that serves from the database.
+
+**The backup.** The files are under `cutover/<Durable Object ID>/<freeze time>/` in the object store. `manifest.json` lists them, with the rows and SHA-256 of every table. Each file holds lines of JSON and is encrypted with AES-256-GCM. Its first 12 bytes are the nonce. The key is derived from the migration secret with HKDF-SHA-256, the salt in the manifest and the label `blasto-core-cutover-backup`. Keep the secret for as long as you keep the backup.
 
 ## Core to Vibe coding data
 

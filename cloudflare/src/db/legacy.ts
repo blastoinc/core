@@ -22,6 +22,11 @@ export type Legacy = {
   pending?: { id: string, worker: string, kind: string, data: string }[]
   /** Direct storage keys: the license, the machine hash and local object parts. */
   kv?: Record<string, any>
+  /**
+   * What the Durable Object held only in memory when it froze, at the time `at` in milliseconds:
+   * the text agents were writing, by node and lease, and the last report of each sync worker.
+   */
+  live?: { at: number, partials?: Record<string, Record<string, string>>, synced?: Record<string, any> }
 }
 
 /**
@@ -56,6 +61,7 @@ export const KEYS: Record<string, string[]> = {
   core_checkpoint_heads: ["owner_user_id", "scope_id"], core_objects: ["object_key"],
   core_intake: ["owner_user_id", "kind", "id"], core_licenses: ["tenant_id"], core_usage: ["tenant_id"],
   core_components: ["id"], core_recoveries: ["id"], core_context: ["key_hash"], core_object_chunks: ["object_hash", "part"],
+  core_node_live: ["node_id"], core_job_live: ["project_id", "task_id"],
 }
 
 /** A value too large for one row is stored as parts in core_object_chunks, with this pointer in its place. */
@@ -410,6 +416,17 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
   for (const event of source.events ?? []) add("core_sync_events", { id: event.id, job_id: event.job, data: event.data })
   // Written in their old order, which the new counter keeps.
   for (const item of source.pending ?? []) add("core_worker_commands", { id: item.id, worker_id: item.worker, kind: item.kind, data: item.data })
+
+  // What was only in memory. A sync worker is not a node, so its report is filed under "sync:" and its ID.
+  section = "live"
+  for (const [id, report] of entries(source.live?.synced))
+    add("core_node_live", { node_id: "sync:" + id, last_heartbeat: ms(report?.last_heartbeat) ?? 0, data: J(report) })
+  for (const [project_id, queue] of entries(source.live?.partials && doc.queues))
+    for (const [task_id, job] of entries(queue)) {
+      const partial = job?.status === "running" && job.lease_id && source.live!.partials![job.node_id]?.[job.lease_id]
+      if (typeof partial === "string" && partial)
+        add("core_job_live", { project_id, task_id, lease_id: String(job.lease_id), partial, updated_at: source.live!.at })
+    }
 
   // Direct storage: the license and the parts of locally stored objects.
   const kv = source.kv ?? {}, objects = new Map<string, [number, string][]>()

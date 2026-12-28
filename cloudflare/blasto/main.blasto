@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound } from "./storage.blasto";
+import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeBackend, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -768,6 +768,45 @@ test(storeHome("table credentials") === "copy");
 test(storeHome("table safety_data") === "retired");
 test(storeHome("table surprise") === "");
 test(storeHome("other nodes") === "");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/state\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "pass");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/heartbeat\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "pass");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/state\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "frozen");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/heartbeat\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "frozen");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s3:GET\",\"/path\":\"s1:/\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "frozen");
+test(cutoverGate("{\"\":\"o2\",\"/kind\":\"s5:alarm\",\"/frozen\":\"f\"}") === "pass");
+test(cutoverGate("{\"\":\"o2\",\"/kind\":\"s5:alarm\",\"/frozen\":\"t\"}") === "frozen");
+test(cutoverGate("{\"\":\"o2\",\"/kind\":\"s4:wait\",\"/frozen\":\"t\"}") === "frozen");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s5:alarm\",\"/frozen\":\"t\",\"/path\":\"s21:/api/migration/status\",\"/method\":\"s3:GET\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "frozen");
+test(cutoverGate("{\"\":\"o1\",\"/kind\":\"s7:request\"}") === "frozen");
+test(cutoverGate("{\"\":\"o1\",\"/frozen\":\"f\"}") === "frozen");
+test(cutoverGate("{\"\":\"o0\"}") === "frozen");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s3:GET\",\"/path\":\"s21:/api/migration/status\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "status");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s3:GET\",\"/path\":\"s21:/api/migration/status\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "status");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s3:GET\",\"/path\":\"s21:/api/migration/status\",\"/configured\":\"i0\",\"/match\":\"t\"}") === "off");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s3:GET\",\"/path\":\"s21:/api/migration/status\",\"/configured\":\"i31\",\"/match\":\"t\"}") === "off");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s3:GET\",\"/path\":\"s21:/api/migration/status\",\"/configured\":\"i0\",\"/match\":\"t\"}") === "off");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s3:GET\",\"/path\":\"s21:/api/migration/status\",\"/configured\":\"i40\",\"/match\":\"f\"}") === "denied");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/migration/freeze\",\"/configured\":\"i40\",\"/match\":\"f\"}") === "denied");
+test(cutoverGate("{\"\":\"o5\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s3:GET\",\"/path\":\"s21:/api/migration/status\",\"/configured\":\"i40\"}") === "denied");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/migration/freeze\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "freeze");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/migration/freeze\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "freeze");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s4:POST\",\"/path\":\"s23:/api/migration/unfreeze\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "unfreeze");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/migration/plan\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "plan");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/migration/copy\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "thaw");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/migration/verify\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "thaw");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/migration/export\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "thaw");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/migration/copy\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "copy");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/migration/verify\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "verify");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/migration/export\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "export");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/migration/copy\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "off");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/migration/status\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "off");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s6:DELETE\",\"/path\":\"s21:/api/migration/freeze\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "off");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s4:POST\",\"/path\":\"s14:/api/migration\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "off");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s4:POST\",\"/path\":\"s15:/api/migration/\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "off");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/migration/copy/x\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "off");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/migrations/copy\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "frozen");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s4:POST\",\"/path\":\"s15:/api/migrationx\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "pass");
+test(storeHome("cred cutover") === "meta cutover");
 test(storeAdmit("{\"\":\"o3\",\"/dialect\":\"s2:d1\",\"/statements\":\"i1\",\"/params\":\"i0\"}") === "");
 test(storeAdmit("{\"\":\"o3\",\"/dialect\":\"s2:d1\",\"/statements\":\"i100\",\"/params\":\"i100\"}") === "");
 test(storeAdmit("{\"\":\"o3\",\"/dialect\":\"s2:d1\",\"/statements\":\"i101\",\"/params\":\"i1\"}") === "statements");
@@ -2253,6 +2292,7 @@ function main(op: string, value: string): void {
     if (op === "storeFits") { console.log(storeFits(value)); }
     if (op === "storeNames") { console.log(storeNames(value)); }
     if (op === "storeSound") { console.log(storeSound(value)); }
+    if (op === "cutoverGate") { console.log(cutoverGate(value)); }
     if (op === "turnstileMode") { console.log(turnstileMode(value)); }
     if (op === "turnstilePath") { console.log(turnstilePath(value)); }
     if (op === "turnstileVerdict") { console.log(turnstileVerdict(value)); }

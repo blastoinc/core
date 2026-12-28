@@ -545,6 +545,24 @@ export class Fleet {
     this.liveJobs.clear()
     this.flushPending = false
   }
+
+  /**
+   * For the move to the database: save what heartbeats left in memory, and answer everything the
+   * move needs from here. Call it inside a storage transaction. It goes with the Durable Object.
+   */
+  settle() {
+    const { before, s } = this.read()
+    this.restore(s)
+    const after = JSON.stringify(s)
+    if (after !== before) this.write(after)
+    this.flushedOk()
+    const credentials = Object.fromEntries(this.sql.exec("SELECT id, data FROM credentials").toArray()
+      .map(row => [String(row.id), JSON.parse(String(row.data))]))
+    return {
+      doc: s, credentials, partials: Object.fromEntries(this.partials),
+      seal: (value: unknown) => this.encrypt(value), open: (saved: any) => this.decrypt(saved),
+    }
+  }
   get(id: string) {
     if (!this.ready) return null
     return JSON.parse(
