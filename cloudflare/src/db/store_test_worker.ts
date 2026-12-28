@@ -15,6 +15,8 @@ import { Fleet } from "../fleet"
 import { unitState } from "../fleet_state"
 import type { Env } from "../index"
 import { fleetCalls, withFleet } from "./request"
+import { admitTelemetry, processedTelemetry } from "./telemetry"
+import { intakePlan, intakeReply, telemetryBusy } from "../intake-bridge"
 import { updateReviews } from "../review"
 import { hash } from "../auth"
 import { localObjects } from "./objects"
@@ -73,6 +75,24 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
     else throw new TypeError("invalid test operation")
     return { ok: true }
   },
+  async telemetry(store, { owner, now, body, saved = {}, rollback = false }) {
+    return retrying(async () => {
+      const permit = await admitTelemetry(store, owner, now)
+      if (!permit.allowed) {
+        const busy = telemetryBusy(permit.retryAfter, "en")
+        return { ...await plain(busy), retryAfter: busy.headers.get("Retry-After") }
+      }
+      const plan = await intakePlan(new URL("https://core.example/api/intake/telemetry"), "POST", body, owner,
+        "owner", false, true, "en", saved, { rows: [], tasks: [], triage: [], hits: [] }, [])
+      const write = plan.batch && plan.status < 400 ? await processedTelemetry(store, permit, plan.batch) : []
+      const unit = await Unit.open(store, [], tools())
+      unit.beside([...permit.statements, ...write])
+      if (rollback) unit.beside([{ sql: "UPDATE core_rate_limits SET count=count+1 WHERE bucket=?", params: ["missing"], requireChanges: 1 }])
+      await unit.commit()
+      return plain(intakeReply(plan, "en"))
+    })
+  },
+
   // Methods of the fleet logic called one after another on the request's store, each its own piece of work.
   // Calls in one inner list are started together. A call that fails is answered with its message.
   async calls(store, { groups }, env) {

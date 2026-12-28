@@ -1,5 +1,5 @@
 import { aiCaller, aiRoute, aiFailure, aiOpportunity, aiTurn } from "./ai_route.blasto";
-import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryEdge } from "./intake.blasto";
+import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryDatabaseWindow, telemetryEdge } from "./intake.blasto";
 import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, partialText, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
@@ -2433,6 +2433,11 @@ test(telemetryAdmission("{\"\":\"o3\",\"/now\":\"i52001\",\"/user\":\"o2\",\"/us
 test(telemetryAdmission("{\"\":\"o3\",\"/now\":\"i52000\",\"/user\":\"o2\",\"/user/start\":\"i52000\",\"/user/count\":\"i0\",\"/total\":\"o2\",\"/total/start\":\"i43000\",\"/total/count\":\"i40\"}") === "{\"allowed\":false,\"retry_after\":1,\"user\":{\"start\":52000,\"count\":0},\"total\":{\"start\":43000,\"count\":40}}");
 test(telemetryAdmission("{\"\":\"o3\",\"/now\":\"i60000\",\"/user\":\"o2\",\"/user/start\":\"i50000\",\"/user/count\":\"i20\",\"/total\":\"o2\",\"/total/start\":\"i50000\",\"/total/count\":\"i40\"}") === "{\"allowed\":true,\"retry_after\":0,\"user\":{\"start\":60000,\"count\":1},\"total\":{\"start\":60000,\"count\":1}}");
 test(telemetryAdmission("{\"\":\"o3\",\"/now\":\"i100\",\"/user\":\"o2\",\"/user/start\":\"i50000\",\"/user/count\":\"i20\",\"/total\":\"o2\",\"/total/start\":\"i50000\",\"/total/count\":\"i40\"}") === "{\"allowed\":true,\"retry_after\":0,\"user\":{\"start\":100,\"count\":1},\"total\":{\"start\":100,\"count\":1}}");
+test(telemetryDatabaseWindow("{}") === "null");
+test(telemetryDatabaseWindow("{\"\":\"o1\",\"/now\":\"i-1\"}") === "null");
+test(telemetryDatabaseWindow("{\"\":\"o1\",\"/now\":\"i50000\"}") === "{\"start\":50000,\"limit\":20,\"retry_after\":10}");
+test(telemetryDatabaseWindow("{\"\":\"o1\",\"/now\":\"i59001\"}") === "{\"start\":50000,\"limit\":20,\"retry_after\":1}");
+test(telemetryDatabaseWindow("{\"\":\"o1\",\"/now\":\"i60000\"}") === "{\"start\":60000,\"limit\":20,\"retry_after\":10}");
 test(telemetryEdge("{\"\":\"o3\",\"/now\":\"i1000\",\"/until\":\"i0\",\"/open\":\"i3\"}") === 0);
 test(telemetryEdge("{\"\":\"o3\",\"/now\":\"i1000\",\"/until\":\"i0\",\"/open\":\"i4\"}") === 1);
 test(telemetryEdge("{\"\":\"o3\",\"/now\":\"i1000\",\"/until\":\"i1000\",\"/open\":\"i0\"}") === 0);
@@ -2474,6 +2479,7 @@ function main(op: string, value: string): void {
     else if (op === "tombstoneLive") { console.log(tombstoneLive(value)); }
     else if (op === "lateCompletion") { console.log(lateCompletion(value)); }
     else if (op === "telemetryAdmission") { console.log(telemetryAdmission(value)); }
+    else if (op === "telemetryDatabaseWindow") { console.log(telemetryDatabaseWindow(value)); }
     else if (op === "telemetryEdge") { console.log(telemetryEdge(value)); }
     else if (op === "switcherBuild") { console.log(switcherBuild(value)); }
     else if (op === "switcherOrigin") { console.log(switcherOrigin(value)); }

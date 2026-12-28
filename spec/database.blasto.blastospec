@@ -90,6 +90,11 @@
     "tests": ["cloudflare/test/direct_store.test.mjs", "cloudflare/test/direct_concurrency.test.mjs",
       "cloudflare/test/migrate_direct.test.mjs", "cloudflare/test/unit_direct.test.mjs", "cloudflare/test/fleet_direct.test.mjs", "cloudflare/test/cutover.test.mjs"
     ],
+    "telemetry": {
+      "module": "cloudflare/src/db/telemetry.ts",
+      "rule": "telemetryDatabaseWindow in cloudflare/blasto/intake.blasto defines the per-user upload limit and Retry-After. The counter is keyed by the user digest and the ten-second window. A guarded increment and the redacted batch in core_telemetry commit with the intake changes. A race for the final slot is retried and reads the saturated counter. Large batch payloads are split in core_object_chunks.",
+      "tests": ["cloudflare/test/telemetry_direct.test.mjs"]
+    },
     "unit": {
       "module": "cloudflare/src/db/unit.ts",
       "status": "Built and tested on both databases. The fleet logic runs on it through cloudflare/src/fleet_state.ts, and its first methods are tested there. cloudflare/src/db/request.ts runs one whole request: it opens the store, loads the sections, runs the work on its own Fleet, commits, and closes the store. Routes do not use it yet: they still run in the Durable Object.",

@@ -12,6 +12,7 @@ import { Reject } from "./trust"
 
 type Data = Record<string, any>
 type Field = { key: string; text: string; kind: string }
+export type IntakeBatch = { events: Data[]; seen: number[] }
 const pii = new RegExp(policy.pii, "gi")
 const sensitive = new RegExp(policy.sensitive, "i")
 const clean = (s: string) => scrub(s).replace(pii, "[REDACTED]")
@@ -113,7 +114,8 @@ export async function intakePlan(url: URL, method: string, body: Data, current: 
   const plan = run("applyIntake", { ...common, current, now: Date.now(), nonce: crypto.randomUUID(),
     cfg: fields(decoded.settings), events, seen: decoded.seen, store, copy, jobs: jobs.map(j => ({
       id: j.task_id, status: j.status, merge: j.merge_status ?? "", pr: !!j.pr })) })
-  return { ...plan, uploads }
+  const batch: IntakeBatch = { events, seen: decoded.seen }
+  return { ...plan, uploads, batch }
 }
 
 type Window = { start: number; count: number }
