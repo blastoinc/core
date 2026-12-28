@@ -1,6 +1,8 @@
 import { ask } from "../blasto-policy"
 import { ownsSyncWorker, type Heartbeat } from "../core_service"
-import { Conflict, marks, revise, type Statement, type Store } from "./store"
+import { userKey } from "../tenants"
+import { CHUNKS, limits, sha256, splitStoredText } from "./legacy"
+import { Conflict, marks, revise, StorageUnavailable, type Statement, type Store } from "./store"
 
 export interface SyncScope {
   worker: string
@@ -8,13 +10,19 @@ export interface SyncScope {
   owner: string
 }
 
-interface WorkerRow {
+interface StoredText {
+  data: string | null
+  pointer?: string | null
+  revision?: number
+}
+
+interface WorkerRow extends StoredText {
   seen: string
   data: string
   revision: number
 }
 
-interface JobRow {
+interface JobRow extends StoredText {
   id: string
   worker_id: string
   project_id: string
@@ -23,7 +31,7 @@ interface JobRow {
   revision: number
 }
 
-interface CommandRow {
+interface CommandRow extends StoredText {
   id: string
   kind: string
   data: string
@@ -53,11 +61,59 @@ export interface SyncWorkerWrite {
 
 export const syncJobId = (project: string, task: string) => project === "default" ? task : project + "/" + task
 
+export function syncWorkerScope(project: string, worker: string, owner: string): SyncScope {
+  const local = syncJobId(project, worker)
+  return { project, owner, worker: owner === "owner" ? local : userKey("user_sync", owner) + "/" + local }
+}
+
 function groups<T>(items: readonly T[], limit: number): T[][] {
   if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError("invalid sync batch size")
   const result: T[][] = []
   for (let index = 0; index < items.length; index += limit) result.push(items.slice(index, index + limit))
   return result
+}
+
+type TextTable = "core_sync_workers" | "core_sync_jobs" | "core_sync_events" | "core_worker_commands"
+type TextPart = [hash: string, part: number, data: string]
+type TextSource = { table: Exclude<TextTable, "core_sync_events">, id: string, row: StoredText }
+const pointer = (value: string) => /^chunks:([0-9a-f]{64}):([1-9][0-9]*)$/.exec(value)
+
+async function loadText(store: Store, sources: TextSource[]) {
+  const split = sources.filter(({ row }) => row.data?.startsWith(CHUNKS))
+  const batch = Math.floor(Number(ask("storeBatch", store.dialect)) / 2)
+  for (const group of groups(split, batch)) {
+    const pointers = group.map(({ row }) => pointer(row.data!))
+    if (pointers.some(value => !value)) throw new StorageUnavailable("invalid sync payload pointer")
+    const rows = await store.atomic([
+      ...pointers.map(value => ({ sql: "SELECT part, data FROM core_object_chunks WHERE object_hash=? ORDER BY part", params: [value![1]] })),
+      ...group.map(({ table, id, row }) => ({
+        sql: "SELECT data" + (row.revision === undefined ? "" : ", revision") + " FROM " + table + " WHERE id=?", params: [id],
+      })),
+    ])
+    for (const [index, { row }] of group.entries()) {
+      const saved = rows[group.length + index].rows[0], parts = rows[index].rows
+      if (!saved || saved.data !== row.data || String(saved.revision) !== String(row.revision)) throw new Conflict("revision")
+      if (parts.length !== Number(pointers[index]![2]) || parts.some((part, at) => Number(part.part) !== at))
+        throw new StorageUnavailable("incomplete sync payload")
+      row.pointer = row.data
+      row.data = parts.map(part => part.data).join("")
+    }
+  }
+}
+
+async function storageText(table: TextTable, id: string | undefined, data: string, chunks: TextPart[]) {
+  if (data.length <= limits().part) return data
+  const hash = await sha256("row:" + table + ":data:" + (id ?? crypto.randomUUID()))
+  const parts = splitStoredText(data)
+  parts.forEach((value, index) => chunks.push([hash, index, value]))
+  return CHUNKS + hash + ":" + parts.length
+}
+
+function removeParts(records: readonly StoredText[], values: number): Statement[] {
+  const hashes = new Set(records.flatMap(({ pointer: value }) => value ? [pointer(value)?.[1]] : []).filter((hash): hash is string => !!hash))
+  return groups([...hashes], values).map(ids => ({
+    sql: "DELETE FROM core_object_chunks WHERE object_hash IN (" + marks(ids.length) + ")", params: ids,
+  }))
 }
 
 const pending = (worker: string): Statement => ({
@@ -77,9 +133,9 @@ export async function loadSyncWorker(store: Store, scope: SyncScope, tasks: read
     { sql: "SELECT id, worker_id, project_id, owner_user_id, data, revision FROM core_sync_jobs " +
       "WHERE worker_id=? AND project_id=? AND owner_user_id=?", params: [worker, project, owner] },
     pending(worker),
-    ...groups([...reported], values).map((ids): Statement => ({
-      sql: "SELECT id, worker_id, project_id, owner_user_id, revision FROM core_sync_jobs WHERE id IN (" + marks(ids.length) + ")",
-      params: ids,
+    ...groups([...reported], values - 2).map((ids): Statement => ({
+      sql: "SELECT id, worker_id, project_id, owner_user_id, revision, CASE WHEN owner_user_id=? AND data LIKE ? THEN data END AS pointer " +
+        "FROM core_sync_jobs WHERE id IN (" + marks(ids.length) + ")", params: [owner, CHUNKS + "%", ...ids],
     })),
   ]
   const results: Awaited<ReturnType<Store["atomic"]>> = []
@@ -88,7 +144,13 @@ export async function loadSyncWorker(store: Store, scope: SyncScope, tasks: read
   const jobs = new Map<string, JobRow>()
   for (const row of identified.flatMap(result => result.rows)) jobs.set(String(row.id), { ...row, data: null } as JobRow)
   for (const row of own.rows) jobs.set(String(row.id), row as JobRow)
-  return { scope, worker: saved.rows[0] as WorkerRow | undefined, jobs, reported, commands: commands.rows as CommandRow[] }
+  const storedWorker = saved.rows[0] as WorkerRow | undefined, storedCommands = commands.rows as CommandRow[]
+  await loadText(store, [
+    ...(storedWorker ? [{ table: "core_sync_workers" as const, id: worker, row: storedWorker }] : []),
+    ...own.rows.map(row => ({ table: "core_sync_jobs" as const, id: String(row.id), row: row as JobRow })),
+    ...storedCommands.map(row => ({ table: "core_worker_commands" as const, id: row.id, row })),
+  ])
+  return { scope, worker: storedWorker, jobs, reported, commands: storedCommands }
 }
 
 const slots = { answer: "answers", append: "appends", control: "commands", task: "tasks" } as const
@@ -104,7 +166,9 @@ function commandReply(rows: readonly CommandRow[]) {
 /** Keep each command type in delivery order and expose the storage ID used for acknowledgement. */
 export async function readSyncCommands(store: Store, worker: string) {
   const { sql, params } = pending(worker)
-  return commandReply(await store.query(sql, params) as CommandRow[])
+  const rows = await store.query(sql, params) as CommandRow[]
+  await loadText(store, rows.map(row => ({ table: "core_worker_commands", id: row.id, row })))
+  return commandReply(rows)
 }
 
 function inserts(table: string, columns: string[], rows: (string | number)[][], values: number): Statement[] {
@@ -119,25 +183,27 @@ function commandRows(commands: readonly Command[]): CommandRow[] {
   return commands.map(command => ({ id: crypto.randomUUID(), kind: command.kind, data: JSON.stringify(command.data) }))
 }
 
-function commandInserts(worker: string, commands: readonly CommandRow[], values: number) {
+async function commandInserts(worker: string, commands: readonly CommandRow[], values: number, chunks: TextPart[]) {
   return inserts("core_worker_commands", ["id", "worker_id", "kind", "data"],
-    commands.map(command => [command.id, worker, command.kind, command.data]), values)
+    await Promise.all(commands.map(async ({ id, kind, data }) =>
+      [id, worker, kind, await storageText("core_worker_commands", id, data, chunks)])), values)
 }
 
 /** Queue commands for an existing sync worker without racing the snapshot that reads them. */
-export function syncCommandWrites(store: Store, state: Pick<SyncWorkerState, "scope" | "worker">, commands: readonly Command[]): Statement[] {
+export async function syncCommandWrites(store: Store, state: Pick<SyncWorkerState, "scope" | "worker">, commands: readonly Command[]): Promise<Statement[]> {
   if (!commands.length) return []
   if (!state.worker) throw new Conflict("revision")
-  const { worker } = state.scope
+  const { worker } = state.scope, values = Number(ask("storeValues", store.dialect)), chunks: TextPart[] = []
+  const queued = await commandInserts(worker, commandRows(commands), values, chunks)
   return [revise("core_sync_workers", {}, { id: worker }, Number(state.worker.revision)),
-    ...commandInserts(worker, commandRows(commands), Number(ask("storeValues", store.dialect)))]
+    ...inserts("core_object_chunks", ["object_hash", "part", "data"], chunks, values), ...queued]
 }
 
 /** Build the complete atomic write, suitable for Unit.beside when the heartbeat changes fleet state too. */
-export function syncHeartbeatWrites(store: Store, state: SyncWorkerState, write: SyncWorkerWrite) {
+export async function syncHeartbeatWrites(store: Store, state: SyncWorkerState, write: SyncWorkerWrite) {
   const { project, owner, worker } = state.scope
   const values = Number(ask("storeValues", store.dialect))
-  const data = JSON.stringify(write.summary)
+  const data = JSON.stringify(write.summary), chunks: TextPart[] = []
   const incoming = new Map(write.jobs.map(job => [syncJobId(project, job.task_id), { ...job, owner_user_id: owner }]))
   const removed = [...state.jobs.values()].filter(row => row.worker_id === worker && row.project_id === project &&
     row.owner_user_id === owner && !incoming.has(row.id))
@@ -145,10 +211,11 @@ export function syncHeartbeatWrites(store: Store, state: SyncWorkerState, write:
   for (const [id, job] of incoming) {
     if (!state.reported.has(id)) throw new RangeError("sync job was not read")
     const original = state.jobs.get(id), saved = JSON.stringify(job)
-    if (!original) added.push([id, project, worker, owner, saved])
+    if (!original) added.push([id, project, worker, owner, await storageText("core_sync_jobs", id, saved, chunks)])
     else {
       if (original.owner_user_id !== owner || original.project_id !== project) throw new Conflict("duplicate")
-      if (original.worker_id !== worker || original.data !== saved) changed.push({ original, data: saved })
+      if (original.worker_id !== worker || original.data !== saved)
+        changed.push({ original, data: await storageText("core_sync_jobs", id, saved, chunks) })
     }
   }
   const events = write.events.flatMap(event => {
@@ -161,17 +228,24 @@ export function syncHeartbeatWrites(store: Store, state: SyncWorkerState, write:
   if (state.worker && state.worker.data === data && !removed.length && !changed.length && !added.length &&
       !write.events.length && !ack.size && !commands.length) return { statements, remaining }
   // Every mutation advances the worker guard. An unchanged heartbeat does no writes.
+  const workerChanged = state.worker?.data !== data
+  const stored = workerChanged ? await storageText("core_sync_workers", worker, data, chunks) : state.worker?.pointer ?? data
   statements.push(state.worker
-    ? revise("core_sync_workers", { seen: write.seen, data }, { id: worker }, Number(state.worker.revision))
-    : { sql: "INSERT INTO core_sync_workers (id, seen, data) VALUES (?,?,?)", params: [worker, write.seen, data], requireChanges: 1 })
+    ? revise("core_sync_workers", { seen: write.seen, data: stored }, { id: worker }, Number(state.worker.revision))
+    : { sql: "INSERT INTO core_sync_workers (id, seen, data) VALUES (?,?,?)", params: [worker, write.seen, stored], requireChanges: 1 })
+  statements.push(...removeParts([...removed, ...changed.map(row => row.original), ...state.commands.filter(row => ack.has(row.id)),
+    ...(workerChanged && state.worker ? [state.worker] : [])], values))
   for (const rows of groups(removed, Math.floor((values - 3) / 2))) {
     statements.push({ sql: "DELETE FROM core_sync_jobs WHERE worker_id=? AND project_id=? AND owner_user_id=? AND (" +
       rows.map(() => "(id=? AND revision=?)").join(" OR ") + ")",
       params: [worker, project, owner, ...rows.flatMap(row => [row.id, Number(row.revision)])], requireChanges: rows.length })
   }
-  for (const rows of groups(removed, values)) statements.push({
-    sql: "DELETE FROM core_sync_events WHERE job_id IN (" + marks(rows.length) + ")", params: rows.map(row => row.id),
-  })
+  for (const rows of groups(removed, values - 1)) {
+    const clause = "job_id IN (" + marks(rows.length) + ")", params = rows.map(row => row.id)
+    statements.push({ sql: "DELETE FROM core_object_chunks WHERE object_hash IN (SELECT substr(data,8,64) FROM core_sync_events " +
+      "WHERE data LIKE ? AND " + clause + ")", params: [CHUNKS + "%", ...params] },
+    { sql: "DELETE FROM core_sync_events WHERE " + clause, params })
+  }
   for (const rows of groups(changed, Math.floor((values - 3) / 5))) {
     statements.push({ sql: "UPDATE core_sync_jobs SET worker_id=?, data=CASE id " + rows.map(() => "WHEN ? THEN ?").join(" ") +
       " ELSE data END, revision=revision+1 WHERE project_id=? AND owner_user_id=? AND (" +
@@ -180,7 +254,9 @@ export function syncHeartbeatWrites(store: Store, state: SyncWorkerState, write:
         ...rows.flatMap(({ original }) => [original.id, original.worker_id, Number(original.revision)])], requireChanges: rows.length })
   }
   statements.push(...inserts("core_sync_jobs", ["id", "project_id", "worker_id", "owner_user_id", "data"], added, values))
-  for (const rows of groups(events, Math.floor((values - 3) / 2))) statements.push({
+  const encodedEvents = await Promise.all(events.map(async ([id, value]) =>
+    [id, await storageText("core_sync_events", undefined, value, chunks)]))
+  for (const rows of groups(encodedEvents, Math.floor((values - 3) / 2))) statements.push({
     // A job can change workers after the read. Treat an event for a job that moved as a conflict.
     sql: "INSERT INTO core_sync_events (job_id, data) SELECT incoming.job_id, incoming.payload FROM (" +
       rows.map((_, index) => index ? "SELECT ?,?," + index : "SELECT ? AS job_id, ? AS payload, 0 AS ordinal").join(" UNION ALL ") +
@@ -189,14 +265,21 @@ export function syncHeartbeatWrites(store: Store, state: SyncWorkerState, write:
     params: [...rows.flat(), worker, project, owner], requireChanges: rows.length,
   })
   // The derived aggregate keeps the retention delete portable to MySQL, which rejects reading its target directly.
-  if (events.length) statements.push({
-    sql: "DELETE FROM core_sync_events WHERE id <= (SELECT latest FROM " +
-      "(SELECT max(id) AS latest FROM core_sync_events) AS high_water) - ?",
-    params: [write.eventLimit],
-  })
+  if (events.length) {
+    const tail = await store.query("SELECT id, data AS pointer FROM core_sync_events WHERE data LIKE ? " +
+      "AND id <= (SELECT max(id) FROM core_sync_events) + ? - ?", [CHUNKS + "%", events.length, write.eventLimit])
+    // Use the same observed IDs for split values and their rows, even when another worker appends events.
+    statements.push(...removeParts(tail.map(row => ({ data: null, pointer: String(row.pointer) })), values))
+    for (const rows of groups(tail, values)) statements.push({
+      sql: "DELETE FROM core_sync_events WHERE id IN (" + marks(rows.length) + ")", params: rows.map(row => Number(row.id)),
+    })
+    statements.push({ sql: "DELETE FROM core_sync_events WHERE data NOT LIKE ? AND id <= (SELECT latest FROM " +
+      "(SELECT max(id) AS latest FROM core_sync_events) AS high_water) - ?", params: [CHUNKS + "%", write.eventLimit] })
+  }
   for (const ids of groups([...ack], values - 1)) statements.push({
     sql: "DELETE FROM core_worker_commands WHERE worker_id=? AND id IN (" + marks(ids.length) + ")", params: [worker, ...ids],
   })
-  statements.push(...commandInserts(worker, commands, values))
+  statements.push(...await commandInserts(worker, commands, values, chunks),
+    ...inserts("core_object_chunks", ["object_hash", "part", "data"], chunks, values))
   return { statements, remaining }
 }

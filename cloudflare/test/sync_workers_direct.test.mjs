@@ -59,4 +59,19 @@ for (const [backend, skip] of backends) test("sync snapshots and commands, on " 
   await sync(batch, { jobs: many.map(({ task_id }) => job(task_id, "completed")), ack: queued.pending.commands.map(({ id }) => id) })
   assert.deepEqual((await sync(batch, { jobs: [job("bulk-0", "completed")] })).pending.commands, [])
   assert.deepEqual((await query("SELECT id FROM core_sync_jobs WHERE worker_id=?", [batch.worker])).map(row => row.id), [project + "/bulk-0"])
+
+  const split = { ...first, worker: project + "/split" }, task = "split-data", large = "😀".repeat(260000)
+  const splitJob = { ...job(task), note: large }, splitSummary = { ...summary, providers: { local: large } }
+  const chunks = await sync(split, { jobs: [splitJob], summary: splitSummary, events: [{ task_id: task, detail: large }],
+    commands: [{ kind: "append", data: { task_id: task, text: large } }] })
+  assert.equal(chunks.pending.appends[0].text.length, large.length)
+  const pointers = await query("SELECT data FROM core_sync_workers WHERE id=? UNION ALL " +
+    "SELECT data FROM core_sync_jobs WHERE id=? UNION ALL SELECT data FROM core_sync_events WHERE job_id=? UNION ALL " +
+    "SELECT data FROM core_worker_commands WHERE worker_id=?", [split.worker, project + "/" + task, project + "/" + task, split.worker])
+  assert.equal(pointers.length, 4)
+  for (const { data } of pointers) assert.match(data, /^chunks:[0-9a-f]{64}:2$/)
+  assert.equal((await sync(split, { jobs: [splitJob], summary: splitSummary })).writes, 0)
+  assert.deepEqual((await sync(split, { ack: chunks.pending.appends.map(item => item.id) })).pending.appends, [])
+  for (const { data } of pointers)
+    assert.deepEqual(await query("SELECT part FROM core_object_chunks WHERE object_hash=?", [data.split(":")[1]]), [])
 })

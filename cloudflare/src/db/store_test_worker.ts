@@ -98,8 +98,8 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
 
   async syncHeartbeat(store, { scope, write, beforeCommands }) {
     const before = await loadSyncWorker(store, scope, write.jobs.map((job: { task_id: string }) => job.task_id))
-    if (beforeCommands) await store.atomic(syncCommandWrites(store, before, beforeCommands))
-    const { statements, remaining } = syncHeartbeatWrites(store, before, write)
+    if (beforeCommands) await store.atomic(await syncCommandWrites(store, before, beforeCommands))
+    const { statements, remaining } = await syncHeartbeatWrites(store, before, write)
     await store.atomic(statements)
     return { writes: statements.length, pending: remaining, stored: await readSyncCommands(store, scope.worker) }
   },
