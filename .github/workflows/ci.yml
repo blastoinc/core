@@ -2,6 +2,11 @@ name: CI
 
 on:
   workflow_dispatch:
+    inputs:
+      trace_mysql_oauth:
+        description: Capture query and provider checkpoints in a disposable OAuth test checkout
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -179,7 +184,17 @@ jobs:
         working-directory: cloudflare
         env:
           MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core_connectors
+          CORE_MYSQL_TRACE_ALL: ${{ inputs.trace_mysql_oauth && '1' || '0' }}
         run: |
+          if [ "$CORE_MYSQL_TRACE_ALL" = 1 ]; then
+            probe_dir=$(mktemp -d)
+            trap 'rm -rf -- "$probe_dir"' EXIT
+            git -C "$GITHUB_WORKSPACE" archive HEAD | tar -x -C "$probe_dir"
+            ln -s "$GITHUB_WORKSPACE/cloudflare/node_modules" "$probe_dir/cloudflare/node_modules"
+            cd "$probe_dir"
+            git apply --unidiff-zero cloudflare/test/fixtures/mysql_route_trace.patch
+            cd cloudflare
+          fi
           for backend in d1 mysql; do
             node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-name-pattern " on ${backend}$" test/connector_oauth_direct.test.mjs
           done
