@@ -1,6 +1,6 @@
 import { aiCaller, aiRoute, aiFailure, aiOpportunity, aiTurn } from "./ai_route.blasto";
 import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryEdge } from "./intake.blasto";
-import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, partialText, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
+import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, partialText, jobTombstone, tombstoneLive, jobArchiveTerminal, jobArchivePlan, jobDependencyStatuses, lateCompletion, lostLease, recoveryMode, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 import { assetCache, assetSeen, authorize, accessHandles, chatSetting, theme, themeCookie } from "./access.blasto";
@@ -2366,6 +2366,16 @@ test(partialText("{\"\":\"o2\",\"/type\":\"s6:object\",\"/length\":\"i5\"}") ===
 test(partialText("{\"\":\"o1\",\"/type\":\"s6:number\"}") === 0);
 test(partialText("{\"\":\"o1\",\"/length\":\"i5\"}") === 0);
 test(partialText("{\"\":\"o0\"}") === 0);
+test(jobArchiveTerminal("completed") === true);
+test(jobArchiveTerminal("stopped") === true);
+test(jobArchiveTerminal("review") === false);
+test(jobArchiveTerminal("blocked") === false);
+test(jobArchiveTerminal("running") === false);
+test(jobArchiveTerminal("") === false);
+test(jobArchivePlan("{}") === "null");
+test(jobArchivePlan("{\"\":\"o1\",\"/now\":\"i604801000\"}") === "{\"before\":1000,\"limit\":25,\"statuses\":[\"completed\",\"stopped\"]}");
+test(jobDependencyStatuses("") === "review completed");
+test(jobDependencyStatuses("other") === "");
 test(jobTombstone("{\"\":\"o2\",\"/status\":\"s7:running\",\"/now\":\"i1000\"}") === "{\"cancelled\":true,\"expires\":601000,\"keep\":500}");
 test(jobTombstone("{\"\":\"o2\",\"/status\":\"s7:waiting\",\"/now\":\"i1000\"}") === "{\"cancelled\":true,\"expires\":601000,\"keep\":500}");
 test(jobTombstone("{\"\":\"o2\",\"/status\":\"s11:needs_human\",\"/now\":\"i1000\"}") === "{\"cancelled\":true,\"expires\":601000,\"keep\":500}");
@@ -2468,6 +2478,9 @@ function main(op: string, value: string): void {
     else if (op === "leaseExpiredFlag") { console.log(leaseExpiredFlag(value)); }
     else if (op === "leaseAlarmDeadline") { console.log(leaseAlarmDeadline(value)); }
     else if (op === "jobTombstone") { console.log(jobTombstone(value)); }
+    else if (op === "jobArchiveTerminal") { console.log(jobArchiveTerminal(value)); }
+    else if (op === "jobArchivePlan") { console.log(jobArchivePlan(value)); }
+    else if (op === "jobDependencyStatuses") { console.log(jobDependencyStatuses(value)); }
     else if (op === "tombstoneLive") { console.log(tombstoneLive(value)); }
     else if (op === "lateCompletion") { console.log(lateCompletion(value)); }
     else if (op === "telemetryAdmission") { console.log(telemetryAdmission(value)); }

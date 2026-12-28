@@ -134,6 +134,7 @@ export function transition(action: string, status: string) {
 }
 const reject = (lang: Language) => (status: number) => Response.json({ ok: false, error: t("rejected", lang) }, { status })
 const json = (data: unknown) => Response.json(data, { headers: { "Cache-Control": "no-store" } })
+let dependencyStatuses: string[] | undefined
 const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10)
 function usageWindow(record: Data | undefined, now: number) {
   const day = utcDay(now)
@@ -2313,7 +2314,10 @@ export class Fleet {
           const project = j.project ?? "default"
           if (full.has(project) || j.status !== "waiting") continue
           const queue = queues[project]
-          if (j.depends_on?.some((id: string) => !["review", "completed"].includes(queue[id]?.status))) continue
+          if (j.depends_on?.length) {
+            const ready = dependencyStatuses ??= ask("jobDependencyStatuses", "").split(" ").filter(Boolean)
+            if (j.depends_on.some((id: string) => !ready.includes(queue[id]?.status ?? this.state.archivedDependency?.(project, id) ?? ""))) continue
+          }
           if (!canRun(n, j, current)) continue
           const homes = s.workspaceHomes ??= {} // workspace -> the worker that last ran it
           const routed = isRouted(j)

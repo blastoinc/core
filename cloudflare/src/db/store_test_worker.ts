@@ -17,6 +17,7 @@ import type { Env } from "../index"
 import { fleetCalls, withFleet } from "./request"
 import { updateReviews } from "../review"
 import { hash } from "../auth"
+import { archiveJobs } from "./job_archive"
 
 type Row = Record<string, SqlValue>
 // A statement as the tests write it: plain SQL, or one of the portable builders.
@@ -62,6 +63,20 @@ async function called(fleet: any, calls: [string, ...unknown[]][], swallow = fal
 }
 
 const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => Promise<unknown>> = {
+  async archive(store, { now, change }) {
+    let raced = false
+    return archiveJobs({ ...store, async atomic(statements) {
+      if (change && !raced) {
+        raced = true
+        const key = [change.project, change.task]
+        const [job] = await store.query("SELECT data FROM core_jobs WHERE project_id=? AND task_id=?", key)
+        await store.run("UPDATE core_jobs SET status=?, data=?, finished_at=NULL, revision=revision+1 WHERE project_id=? AND task_id=?",
+          [change.status, JSON.stringify({ ...JSON.parse(job.data), status: change.status }), ...key])
+      }
+      return store.atomic(statements)
+    } }, now)
+  },
+
   // Methods of the fleet logic called one after another on the request's store, each its own piece of work.
   // Calls in one inner list are started together. A call that fails is answered with its message.
   async calls(store, { groups }, env) {

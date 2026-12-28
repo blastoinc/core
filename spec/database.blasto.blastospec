@@ -90,6 +90,12 @@
     "tests": ["cloudflare/test/direct_store.test.mjs", "cloudflare/test/direct_concurrency.test.mjs",
       "cloudflare/test/migrate_direct.test.mjs", "cloudflare/test/unit_direct.test.mjs", "cloudflare/test/fleet_direct.test.mjs", "cloudflare/test/cutover.test.mjs"
     ],
+    "archives": {
+      "module": "cloudflare/src/db/job_archive.ts",
+      "rules": ["jobArchivePlan", "jobArchiveTerminal", "jobDependencyStatuses"],
+      "rule": "One archive pass moves up to 25 jobs that entered completed or stopped more than seven days ago. Entering a terminal status records finished_at, and reopening the job clears it. A previously stored direct job can age from a known updated_at. Imported jobs without a known timestamp have no archive eligibility. The move checks the source's revision and queue position, copies the record, removes the source and live text, and advances its project's change revision in one atomic write. Archived events, dependency rows and split values keep their existing keys. Claims resolve prerequisite statuses from live jobs and the archive. New submissions refuse IDs that still belong to an archive record.",
+      "tests": ["cloudflare/test/job_archive_direct.test.mjs"]
+    },
     "unit": {
       "module": "cloudflare/src/db/unit.ts",
       "status": "Built and tested on both databases. The fleet logic runs on it through cloudflare/src/fleet_state.ts, and its first methods are tested there. cloudflare/src/db/request.ts runs one whole request: it opens the store, loads the sections, runs the work on its own Fleet, commits, and closes the store. Routes do not use it yet: they still run in the Durable Object.",

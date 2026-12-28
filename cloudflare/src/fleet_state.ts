@@ -25,6 +25,8 @@ export interface FleetState {
   syncedJobs(ids: string[]): (string | null)[]
   /** Replace the stored text of one of them. */
   saveSyncedJob(id: string, data: string): void
+  /** Read the status of an archived prerequisite of a job in the request's live queue. */
+  archivedDependency?(project: string, task: string): string | undefined
   /** Save every change made inside, or none of them. */
   atomic<T>(change: () => T): T
   /** Let no other request start until this has finished. */
@@ -114,6 +116,7 @@ export function unitState(unit: Unit): FleetState {
     },
     syncedJobs: ids => unit.jobs(ids),
     saveSyncedJob(id, data) { unit.saveJob(id, data) },
+    archivedDependency: (project, task) => unit.archivedDependency(project, task),
     atomic: change => unit.atomic(change),
     // Requests do not wait for each other here. The commit decides which of two that clash is kept.
     alone: work => work(),
