@@ -5,11 +5,11 @@ import { readFileSync } from "node:fs"
 
 export function replay(root, invoke, { cases = {}, elsewhere = [] } = {}) {
   const source = readFileSync(new URL("blasto/main.blasto", root), "utf8")
-  const operations = [...source.matchAll(/if \(op === "(\w+)"\) \{\s*(?:console\.log\((\w+)\(value\)\))?/g)].map(([, op, name]) => [op, name])
+  const operations = [...source.matchAll(/if \(op === "(\w+)"\) \{\s*(?:console\.log\((\w+)\((?:value)?\)\))?/g)].map(([, op, name]) => [op, name])
   const questions = new Map()
-  for (const [, name, input, answer] of source.matchAll(/^test\((\w+)\(("(?:[^"\\]|\\.)*")\) === (.+)\);$/gm)) {
+  for (const [, name, input, answer] of source.matchAll(/^test\((\w+)\(("(?:[^"\\]|\\.)*")?\) === (.+)\);$/gm)) {
     if (!questions.has(name)) questions.set(name, [])
-    questions.get(name).push([JSON.parse(input), answer.startsWith('"') ? JSON.parse(answer) : answer])
+    questions.get(name).push([input === undefined ? "" : JSON.parse(input), answer.startsWith('"') ? JSON.parse(answer) : answer])
   }
   let count = 0
   const untested = []

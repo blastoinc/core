@@ -35,7 +35,6 @@ test("the shipped program answers every Blasto test and every operation has one"
       nodePausedFlag: [[{ fleet: false, node: true }, true], [{ fleet: false, node: false }, false]],
       keepPausedFlag: [[{ revoked: false, paused: true }, true], [{ revoked: true, paused: true }, false]],
       roleCatalog: [["", JSON.stringify({ ...api.APP_ROLES, project: api.PROJECT_ROLES })]],
-      storeParts: [["", JSON.stringify({ part: 500000, rows: 40, chars: 1000000, step: 400, file: 4000000 })]],
     },
     // Their inputs are whole requests. These suites send them through the Worker code.
     elsewhere: ["decodeIntake", "applyIntake", "switcherBuild"],
