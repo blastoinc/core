@@ -45,6 +45,7 @@ import { WORK_TYPES, defaultTiers, effective, candidates, resolveRoute, isPaid, 
 import { taskTitle } from "./titles"
 import { resolveVoice, updateVoice } from "./voice"
 import { ensureReview, updateReviews, type ReviewJob } from "./review"
+import { launchWorkerContainer } from "./container_launch"
 
 type Data = Record<string, any>
 const DEFER_S = 30 // how long a job waits for a better worker to claim it
@@ -892,12 +893,7 @@ export class Fleet {
   get containerBinding() { return this.env.CORE_CONTAINER ?? this.env.FOREMAN_CONTAINER }
 
   async launch(node: Data, url: URL, token: string) {
-    const binding = this.containerBinding!
-    await binding.get(binding.idFromName(node.node_id)).launch({
-      CORE_URL: url.origin, BLASTO_NODE_WORKER_TOKEN: token, BLASTO_NODE_ID: node.node_id,
-      BLASTO_NODE_LABELS: node.labels.join(","), CORE_PROVIDERS: node.providers.join(","),
-      BLASTO_NODE_MAX_JOBS: String(node.max_concurrency), BLASTO_NODE_REPO: node.repo || "",
-    })
+    await launchWorkerContainer(this.env, node, url.origin, token)
   }
 
   private beginLogin(url: URL, id: string) {

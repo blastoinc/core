@@ -236,10 +236,10 @@ export function storeRoute(value: string): string {
     if (method !== "POST") { return "later"; }
     if (group === "tasks") { return parts.length === 4 && name === "submit" ? "submit" : "later"; }
     if (group !== "nodes") { return "later"; }
-    if (parts.length === 4) { return name === "tokens" ? "token" : name === "register" || name === "secrets" ? name : "later"; }
+    if (parts.length === 4) { return name === "tokens" ? "token" : name === "register" || name === "secrets" || name === "container" ? name : "later"; }
     if (parts.length !== 5) { return "later"; }
     const step = parts[4] ?? "";
-    return step === "heartbeat" || step === "claim" || step === "complete" ? step : "later";
+    return step === "heartbeat" || step === "claim" || step === "complete" || step === "revoke" ? step : "later";
 }
 
 /// What happens to a row of the outbox: work that follows a change and reaches outside Core, such
@@ -272,9 +272,9 @@ export function outboxWait(value: string): string {
 }
 
 /// How long, in seconds, whoever took a row of the outbox has before another may take it. The
-/// topics Core knows are "email" and "oauth". An unknown topic has no time, so it is never taken.
+/// topics Core knows are email, OAuth and container lifecycle. An unknown topic has no time.
 export function outboxLease(topic: string): string {
-    return topic === "email" || topic === "oauth" ? "60" : "";
+    return topic === "email" || topic === "oauth" || topic === "container-launch" || topic === "container-stop" ? "60" : "";
 }
 
 /// Whether a finished check of the move lets the database be marked as holding Core's data. Every

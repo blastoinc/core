@@ -87,6 +87,11 @@
         "storeHome", "storeUpsert", "storeFits", "storeNames", "storeSound", "cutoverGate", "storeKept", "storeOnce", "storeBatch", "storeValues", "cutoverFrom", "storeWiden", "storeOutside", "storeServes", "storeRoute", "cutoverMark", "outboxTake", "outboxAgain", "outboxWait", "outboxLease"
       ]
     },
+    "container_lifecycle": {
+      "launch": "With a container binding, register the node, hash its join token, save its starting row and encrypted launch settings, and enqueue launch in one atomic write. The outbox holds only the node ID. After commit, launch the ContainerWorker named by the node ID and save the outcome against the starting revision. The settings are deleted on success.",
+      "stop": "Revocation commits before the outbox stops a managed container. Revocation discards its saved launch settings. A launch that finishes after revocation stops that container. An unavailable binding or a failed start leaves outbox work retryable.",
+      "runtime": "ContainerWorker keeps the existing binding names and stable object IDs. It starts and stops the Cloudflare container and holds no fleet data. With no binding the registration retains its setup_required response."
+    },
     "tests": ["cloudflare/test/direct_store.test.mjs", "cloudflare/test/direct_concurrency.test.mjs",
       "cloudflare/test/migrate_direct.test.mjs", "cloudflare/test/unit_direct.test.mjs", "cloudflare/test/fleet_direct.test.mjs", "cloudflare/test/cutover.test.mjs"
     ],

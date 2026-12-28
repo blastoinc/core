@@ -8,6 +8,7 @@ import { notifier } from "../email"
 import type { Fleet } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
+import { stageContainer, stageContainerStop } from "./containers"
 import { drain, queued, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
@@ -141,6 +142,15 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         ...(kind === "secrets" ? { hub: only<Hub>({ github: (user: string) => new Hub(fleet, env).github(user) }, later, "hub") } : {}),
         // One renewal waits for a user at a time.
         renewOAuth: (origin: string, user: string) => kind === "secrets" ? undefined : afterwards({ topic: "oauth", payload: { origin, user } }, "oauth:" + user),
+        launchContainer: async (node: Record<string, unknown>, owner: string, origin: string, token: string) => {
+          const id = String(node.node_id)
+          unit.beside(await stageContainer(store, env, id, owner, origin, token))
+          afterwards({ topic: "container-launch", payload: { node: id } }, "container-launch:" + id)
+        },
+        stopContainer: async (node: string) => {
+          unit.beside(await stageContainerStop(store, node))
+          afterwards({ topic: "container-stop", payload: { node } }, "container-stop:" + node)
+        },
       }, later, "host")
       const answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }))
       // The handler turned the refusal into an answer. What it changed before that is not kept.

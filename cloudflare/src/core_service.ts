@@ -119,6 +119,8 @@ export interface Host {
   notify?: Notify
   /** In place of renewing a user's OAuth tokens at once: a host that does it after its change is saved. */
   renewOAuth?: (origin: string, user: string) => Promise<void> | void
+  launchContainer?: (node: Record<string, unknown>, owner: string, origin: string, token: string) => Promise<void>
+  stopContainer?: (node: string) => Promise<void>
 }
 
 /** Core's request handling: sign-in, permissions and every route. It keeps nothing between requests. */
@@ -579,8 +581,11 @@ export class CoreService {
           policy.audit("workspace.exec", status, command ?? {}, null, { stdout, stderr }, "high_risk"))
         return output
       }
-      if (owner && res?.ok && post && /^\/api\/nodes\/[\w.-]+\/revoke$/.test(path))
-        notify(owner, "notification", "Worker access revoked for " + path.split("/")[3] + ". Check active jobs.", "worker_health")
+      if (res?.ok && post && /^\/api\/nodes\/[\w.-]+\/revoke$/.test(path)) {
+        const id = path.split("/")[3]
+        if (owner) notify(owner, "notification", "Worker access revoked for " + id + ". Check active jobs.", "worker_health")
+        if (this.host.stopContainer && this.host.fleet.current().nodes[id]?.kind === "container") await this.host.stopContainer(id)
+      }
       if (res?.ok && post && /^\/api\/nodes\/[\w.-]+\/claim$/.test(path)) {
         const { task } = await res.clone().json<{ task: Job | null }>()
         if (task) {
@@ -607,7 +612,8 @@ export class CoreService {
       if (res?.ok && post && path === "/api/nodes/workers-ai") return await this.host.fleet.workersAI(body, lang, body.owner_user_id)
       if (res?.ok && post && path === "/api/nodes/container" && this.host.fleet.containerBinding) {
         const { node } = await res.clone().json<{ node: Record<string, unknown> }>()
-        await this.host.fleet.launch(node, url, body.value)
+        if (this.host.launchContainer) await this.host.launchContainer(node, current, url.origin, body.value)
+        else await this.host.fleet.launch(node, url, body.value)
       }
       if (res?.ok && !get)
         this.host.broadcast(path.startsWith("/api/jobs/") || path === "/api/tasks/submit" || path === "/api/review" ? pid : undefined)

@@ -17,6 +17,7 @@ const machine = "ab".repeat(32)
 // Miniflare keeps one Hyperdrive proxy for each binding name, whichever Worker has it, and closes only the last
 // one made. So on MySQL each Worker here gets a name of its own, and this entry hands it to Core as HYPERDRIVE.
 const renamed = `
+  import { DurableObject } from "cloudflare:workers"
   import worker, { ForemanState as Base } from "./index.js"
   export * from "./index.js"
   const known = new WeakMap()
@@ -25,16 +26,26 @@ const renamed = `
     return known.get(env)
   }
   export class ForemanState extends Base { constructor(ctx, env) { super(ctx, named(env)) } }
+  export class ContainerTest extends DurableObject {
+    async call(action, values) {
+      const answer = await this.env.CONTAINER_TEST.fetch("https://test.invalid/" + action, { method: "POST",
+        body: JSON.stringify({ id: this.ctx.id.toString(), values }) })
+      if (!answer.ok) throw Error("Container fixture failed")
+    }
+    launch(env) { return this.call("launch", env) }
+    stop() { return this.call("stop") }
+  }
   export default {
     fetch: (request, env, ctx) => worker.fetch(request, named(env), ctx),
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
+async function pair(t, backend, { ttl = "1", admin, mail, container } = {}) {
   const mysql = backend === "mysql"
   const shared = name => ({
-    name, modules: [...(mysql ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
+    name, modules: [...(mysql || container ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
     compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
+    ...(container ? { serviceBindings: { CONTAINER_TEST: container } } : {}),
     d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
     outboundService: async request => {
       // The mail provider keeps what it was asked to send.
@@ -50,9 +61,11 @@ async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
     CORE_MIGRATION_SECRET: secret, LEASE_TTL: ttl, ...(mail ? { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
       CLOUDFLARE_EMAIL_API_TOKEN: "mail-token", EMAIL_FROM: "core@example.test" } : {}) }
   const mf = new Miniflare({ workers: [
-    { ...shared("object"), bindings, durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } },
+    { ...shared("object"), bindings, durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true },
+      ...(container ? { ContainerTest: { className: "ContainerTest", useSQLite: true } } : {}) } },
     { ...shared("database"), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
-      durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
+      durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true },
+        ...(container ? { CORE_CONTAINER: { className: "ContainerTest", scriptName: "object", useSQLite: true } } : {}) } },
     // Two more deployments like it, which get their first request late and so look at the database late.
     ...["late", "stale"].map(name => ({ ...shared(name), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
       durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } })),
@@ -93,6 +106,56 @@ async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
   const mark = async () => (await sql("SELECT v FROM core_meta WHERE k='moved'")).map(row => JSON.parse(row.v))
   return { object, database, unknown, late, stale, call, run, sql, tick, mark }
 }
+
+for (const [backend, skip] of backends) test("container lifecycle dispatches after commit on " + backend, { skip }, async t => {
+  let first = true, sql
+  const calls = []
+  const container = async request => {
+    const operation = new URL(request.url).pathname, { id, values } = await request.json()
+    const name = "local-container", launched = operation === "/launch"
+    const [node] = await sql("SELECT revoked FROM core_nodes WHERE id=?", [name])
+    const [state] = await sql("SELECT status FROM core_containers WHERE node_id=?", [name])
+    assert.equal(Number(node.revoked), launched ? 0 : 1)
+    assert.ok(launched ? ["starting", "failed"].includes(state.status) : state.status === "stopping")
+    if (launched) {
+      assert.equal(values.BLASTO_NODE_ID, name)
+      const token = values.BLASTO_NODE_WORKER_TOKEN
+      const rows = await sql("SELECT value FROM core_secrets WHERE kind='container_launch'")
+      const outbox = await sql("SELECT payload FROM core_outbox WHERE topic='container-launch'")
+      assert.equal(rows.length, 1)
+      assert.ok(!JSON.stringify(rows).includes(token))
+      assert.deepEqual(outbox.map(row => JSON.parse(row.payload)), [{ node: name }])
+      assert.ok(!JSON.stringify(await sql("SELECT data FROM core_node_tokens WHERE node_id=?", [name])).includes(token))
+    }
+    calls.push({ operation, id })
+    if (launched && first) { first = false; return new Response(null, { status: 503 }) }
+    return new Response(null, { status: 204 })
+  }
+  const pair_ = await pair(t, backend, { container })
+  sql = pair_.sql
+  for (const table of [...TABLES, "core_outbox", "core_containers"]) await sql("DELETE FROM " + table)
+  assert.equal((await pair_.run("--skip-backup")).code, 0)
+  const route = "/api/nodes/container", body = { name: "local-container", providers: ["openrouter"], labels: ["fixture"] }
+  const send = (path, input = {}) => pair_.database(path, { method: "POST", body: input })
+  assert.equal((await send(route, body)).body.status, "starting")
+  const state = async () => (await sql("SELECT status FROM core_containers WHERE node_id=?", [body.name]))[0]?.status
+  const waitFor = async expected => {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (await state() === expected) return
+      await sleep(30)
+    }
+    assert.equal(await state(), expected)
+  }
+  await waitFor("failed")
+  await sql("UPDATE core_outbox SET lease_until=0 WHERE topic='container-launch'")
+  await pair_.tick()
+  await waitFor("running")
+  assert.deepEqual(await sql("SELECT value FROM core_secrets WHERE kind='container_launch'"), [])
+  assert.equal((await send("/api/nodes/local-container/revoke")).status, 200)
+  await waitFor("stopped")
+  assert.deepEqual(calls.map(row => row.operation), ["/launch", "/launch", "/stop"])
+  assert.equal(new Set(calls.map(row => row.id)).size, 1)
+})
 
 for (const [backend, skip] of backends) test("the Worker answers from the database once the move is checked, on " + backend, { skip }, async t => {
   const { object, database, unknown, late, stale, call, run, sql, tick, mark } = await pair(t, backend)
@@ -191,7 +254,7 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
   await t.test("a route that has not moved is refused and changes nothing", async () => {
     const before = await sql("SELECT task_id, status, revision FROM core_jobs ORDER BY task_id")
     for (const [path, request] of [["/api/state", {}], ["/api/jobs/d-1?wait=5", {}], ["/api/jobs/d-1?after=x", {}], ["/", {}],
-      ["/api/nodes/container", { method: "POST", body: {} }], ["/api/nodes/d-new/revoke", { method: "POST", body: {} }], ["/api/control", { method: "POST", body: { action: "pause" } }],
+      ["/api/control", { method: "POST", body: { action: "pause" } }],
       ["/auth/login", { method: "POST", body: {} }], ["/api/jobs/d-1", { method: "DELETE" }]])
       assert.deepEqual(await database(path, request), { status: 503, retry: "5", body: unavailable }, path)
     assert.deepEqual(await sql("SELECT task_id, status, revision FROM core_jobs ORDER BY task_id"), before)
