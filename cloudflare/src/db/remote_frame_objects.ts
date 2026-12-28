@@ -78,7 +78,7 @@ export function remoteFrameObjects(bucket: R2Bucket, run: ReturnType<typeof requ
           if (found.size !== object.bytes) throw Error()
           const bytes = new Uint8Array(await found.arrayBuffer())
           if (await sha256(bytes) !== object.sha) throw Error()
-          return new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+          return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes)
         } catch {
           throw new StorageUnavailable("remote frame object unreadable")
         }
