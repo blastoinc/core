@@ -16,6 +16,7 @@ DETAILS = {
     "zendesk": ["subdomain", "email"],
     "quickbooks": ["realm_id"],
     "bitbucket": ["username"],
+    "kafka": ["username"],
     "railway": ["token_type"],
     "sendgrid": ["region"],
     "woocommerce": ["site", "consumer_key"],
@@ -172,6 +173,10 @@ def plan(e):
     def refusal(missing="", advice=""):
         return dict(missing=missing, advice=advice)
 
+    if provider in DATABASES:
+        # The address holds the user name and the password, so nothing goes into a header.
+        out.update(headers={}, exchange="database")
+        return refusal("connection_url") if absent("connection_url") else out
     # A line break or another character that no key has cannot enter a header.
     if e.get("broken"):
         return refusal(advice="hub_fail_key")
@@ -470,6 +475,167 @@ def handshake(ok, status, version, session=None):
 def stream(answer, message):
     """Which message of an event stream is the reply. See connectorStream."""
     return "answer" if answer else "message" if message else ""
+
+
+# The first words and the usual port of each address.
+DATABASES = dict(postgres=("postgres postgresql", 5432), mysql=("mysql", 3306), mongodb=("mongodb mongodb+srv", 27017),
+                 redis=("redis rediss", 6379), kafka=("kafka kafka+ssl", 9092), rabbitmq=("amqp amqps", 5672),
+                 memcached=("memcache memcache+tls", 11211))
+
+
+def database_plan(e):
+    """How to connect to a database, or why not. See databasePlan."""
+    provider, scheme, encrypt, local = e["provider"], e["scheme"], e["encrypt"].lower(), e["local"]
+    # RabbitMQ has no connection without a sign-in. An address without one means its first user, guest.
+    login = e["login"] or provider == "rabbitmq"
+    schemes, port = DATABASES.get(provider, ("", 0))
+
+    def advice(key):
+        return dict(advice=key, secure="", port=0, lookup=False)
+
+    if not e["valid"] or scheme not in schemes.split():
+        return advice("hub_database_address")
+    if e["way"] not in ("", "DEFAULT", "SCRAM-SHA-1", "SCRAM-SHA-256"):
+        return advice("hub_database_sign_in")
+    off, on = encrypt in ("disable", "disabled", "false", "0"), encrypt in ("true", "1")
+    if provider in ("postgres", "mysql"):
+        secure = "none" if off else "start"
+    elif provider == "mongodb":
+        secure = "direct" if on or scheme == "mongodb+srv" and not off else "none"
+    else:
+        # A Kafka address has no word for encryption in most tools, so a password turns it on.
+        named = scheme in ("rediss", "kafka+ssl", "amqps", "memcache+tls")
+        secure = "direct" if named or provider == "kafka" and login and not local else "none"
+    if secure == "none" and login and not local:
+        return advice("hub_database_encrypt")
+    return dict(advice="", secure=secure, port=5671 if scheme == "amqps" else port, lookup=scheme == "mongodb+srv")
+
+
+def database_sign_in(e):
+    """Which sign-in to use with a database, or a word for database_outcome. See databaseSignIn."""
+    provider, wanted, tried, offered = e["provider"], e["wanted"], e["tried"], e["offered"].split(" ")
+
+    def first(*ways):
+        return next((x for x in ways if x in offered), "")
+
+    way, advice = "", "sign_in"
+    if provider == "postgres":
+        way = first("SCRAM-SHA-256", "md5", "password")
+    elif provider == "mysql":
+        way = first("password", "caching_sha2_password", "mysql_native_password")
+        # This server asks for the password itself when it does not remember it.
+        if way == "password" and not e["encrypted"]:
+            way, advice = "", "encrypt"
+    elif provider == "mongodb":
+        if wanted in ("", "DEFAULT"):
+            way = first("SCRAM-SHA-256") or "SCRAM-SHA-1"
+        elif wanted in ("SCRAM-SHA-1", "SCRAM-SHA-256"):
+            way = wanted
+    elif provider == "kafka":
+        # Kafka names its ways only after a wrong guess, so there is one more try.
+        if not tried:
+            way = "SCRAM-SHA-512"
+        elif tried == "SCRAM-SHA-512":
+            way = first("SCRAM-SHA-256", "PLAIN")
+    elif provider == "rabbitmq":
+        way = first("PLAIN")
+    elif provider == "memcached":
+        # The text sign-in is a "set". A server without a sign-in would store the password, so ask for its version first.
+        if wanted != "ascii":
+            way = "PLAIN"
+        elif not tried:
+            way = "version"
+        else:
+            way, advice = "set" if first("CLIENT_ERROR") else "", "key"
+    return dict(way=way, advice="" if way else advice)
+
+
+DATABASE_STEPS = {
+    "postgres encrypt S": "hello", "postgres hello R 0": "session", "postgres hello R 3": "sign in",
+    "postgres hello R 5": "sign in", "postgres hello R 10": "sign in", "postgres password R 0": "session",
+    "postgres first R 11": "answer", "postgres answer R 12": "check", "postgres check R 0": "session",
+    "postgres session Z": "query", "postgres query Z": "done", "mysql sign in 0": "ping", "mysql sign in 254": "switch",
+    "mysql sign in 1 3": "more", "mysql sign in 1 4": "password", "mysql password 0": "ping", "mysql ping 0": "done",
+    "mongodb first ok": "answer", "mongodb answer ok": "check", "mongodb check done": "ping",
+    "mongodb check more": "finish", "mongodb finish ok": "ping", "mongodb ping ok": "done", "mongodb list ok": "done",
+    "redis select +": "ping", "redis ping +": "done", "kafka versions ok": "topics", "kafka topics ok": "done",
+    "kafka plain 0": "done", "kafka first 0": "answer", "kafka answer 0": "check", "kafka check done": "done",
+    "rabbitmq start": "hello", "rabbitmq hello 10 10": "sign in", "rabbitmq sign in 10 30": "open",
+    "rabbitmq open 10 41": "close", "rabbitmq close 10 51": "done", "memcached plain 129 0": "done",
+    "memcached set STORED": "version", "memcached version VERSION": "done",
+}
+
+
+def database_step(e):
+    """What to do after a reply in the conversation with a database. See databaseStep."""
+    provider, step, reply, login, encrypt = e["provider"], e["step"], e["reply"], e["login"], e["encrypt"]
+    word, _, rest = reply.partition(" ")
+    at, then = provider + " " + step, "select" if e["named"] else "ping"
+    # The server refuses and says why.
+    if (provider, word) in (("postgres", "E"), ("mysql", "255"), ("mongodb", "no")):
+        return "refused " + rest
+    if provider == "redis" and reply.startswith("-"):
+        return "refused " + reply[1:]
+    if provider == "rabbitmq" and reply.startswith("10 50 "):
+        return "refused " + reply[6:]
+    # A sign of life, or a note that needs no answer.
+    if provider == "rabbitmq" and word == "8" or provider == "postgres" and step not in ("start", "encrypt") and word not in ("R", "Z"):
+        return "more"
+    # Nothing may arrive before encryption starts, or it could be someone else speaking.
+    if encrypt and e["early"] and at in ("postgres encrypt", "mysql start"):
+        return ""
+    choices = {
+        "postgres start": "encrypt" if encrypt else "hello",
+        "mysql start": "sign in" if not encrypt else "encrypt" if reply == "able" else "refused unencrypted",
+        "mongodb start": "hello",
+        "redis start": "auth" if login else then,
+        "kafka start": "handshake" if login else "versions",
+        "kafka handshake": "sign in" if reply != "0" else "plain" if e["way"] == "PLAIN" else "first",
+        "memcached start": "sign in" if login else "version",
+    }
+    if at in choices:
+        return choices[at]
+    if (at, reply) == ("mongodb hello", "ok"):
+        return "sign in" if login else "list"
+    if (at, reply) == ("redis auth", "+"):
+        return then
+    found = DATABASE_STEPS.get(at + (" " + reply if reply else ""))
+    if found:
+        return found
+    if at == "postgres encrypt":
+        return "refused unencrypted"
+    if at in ("mysql sign in", "mysql password"):
+        return "refused sign_in"
+    # A server that wants a sign-in hangs up or answers with an error here.
+    if at in ("kafka topics", "memcached set", "memcached version"):
+        return "refused key"
+    if at in ("kafka plain", "kafka first", "kafka answer"):
+        return "refused " + reply
+    return "refused " + rest if at == "memcached plain" and word == "129" else ""
+
+
+REFUSED = {
+    "hub_database_key": "postgres 28P01, postgres 28000, mysql 1045, mysql 1698, mongodb 13, mongodb 18, mongodb 8000, redis WRONGPASS, "
+                        "redis NOAUTH, redis ERR invalid password, kafka 58, rabbitmq 403, memcached 8, memcached 32",
+    "hub_database_name": "postgres 3D000, mysql 1049, redis ERR DB index, redis ERR invalid DB, rabbitmq 530",
+    "hub_fail_permission": "postgres 42501, mysql 1044, redis NOPERM",
+    "hub_fail_busy": "postgres 53300, mysql 1040",
+}
+
+
+def database_outcome(answer):
+    """What a refusal means, such as "postgres 28P01". See databaseOutcome."""
+    provider, _, code = answer.partition(" ")
+    if code in ("unreachable", "sign_in", "certificate", "encrypt", "unencrypted", "private", "key"):
+        return "hub_database_" + code
+    if provider == "redis" and not code.startswith("ERR "):
+        answer = "redis " + code.split(" ")[0]
+    return next((key for key, known in REFUSED.items() if answer in known.split(", ")), "hub_database_refused")
+
+
+def client_field(provider):
+    """What a sign-in service calls the client ID. See clientField."""
+    return "client_key" if provider == "tiktok" else "client_id"
 
 
 def grant(status, token):

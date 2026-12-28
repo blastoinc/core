@@ -88,8 +88,7 @@ export default {
         const u = new URL(oauth.authorize.replace("{tenant}", tenant))
         u.search = new URLSearchParams({
           response_type: "code",
-          // TikTok calls the client ID a client key.
-          [("client" in oauth && oauth.client) || "client_id"]: client_id,
+          [invoke("clientField", provider)]: client_id,
           state,
           redirect_uri: base + provider,
           code_challenge,

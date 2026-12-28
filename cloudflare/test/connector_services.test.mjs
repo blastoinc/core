@@ -38,7 +38,8 @@ test("every service sends the test request it documents", async t => {
 })
 
 test("every service in the catalog can be tested", () => {
-  const local = ["custom", "apple", "imap_smtp"]
+  // Databases have no web request. See databases.test.mjs.
+  const local = ["custom", "apple", "imap_smtp", "postgres", "mysql", "mongodb", "redis", "kafka", "rabbitmq", "memcached"]
   assert.deepEqual(catalog.filter(x => !x.operations?.profile).map(x => x.provider).sort(), local.sort())
 })
 
@@ -872,6 +873,7 @@ test("a policy failure is never reported as a refused connection", async t => {
     ["connectorExpiry", due.check], ["connectorGrant", due.check], ["connectorStream", cloud.check],
     ["connectorCredentials", () => key.api("accounts/" + key.id, { account_label: "Renamed" }, "PATCH")],
     ["connectorSettings", () => key.api("accounts", { provider: "aws", token: secret, region: "us-east-1" })],
+    ["clientField", () => pending.api("oauth/google/start", {})],
     ["callbackCompany", () => pending.api("oauth/google/callback", { state, code: "code" })]]) {
     const restore = faultBlastoOps([op])
     try {
