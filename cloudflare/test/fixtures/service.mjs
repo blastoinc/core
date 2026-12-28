@@ -43,38 +43,32 @@ export function providerGate(t) {
 
 // Miniflare keeps one Hyperdrive proxy for each binding name, whichever Worker has it, and closes only the last
 // one made. So on MySQL each Worker here gets a name of its own, and this entry hands it to Core as HYPERDRIVE.
-const renamed = `
+const workerEntry = mysql => `
   import worker, { ForemanState as Base } from "./index.js"
   export * from "./index.js"
+  ${mysql ? `
   const known = new WeakMap()
   const named = env => {
     if (!known.has(env)) known.set(env, { ...env, HYPERDRIVE: env[Object.keys(env).find(key => key.startsWith("HYPERDRIVE_"))] })
     return known.get(env)
   }
   export class ForemanState extends Base { constructor(ctx, env) { super(ctx, named(env)) } }
-  export default {
-    fetch: (request, env, ctx) => worker.fetch(request, named(env), ctx),
-    scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
-  }`
-
-const tracedEntry = `
-  import worker from "./index.js"
-  export * from "./index.js"
+  ` : "const named = env => env"}
   export default {
     async fetch(request, env, ctx) {
       const trace = request.headers.get("X-Core-Fixture-Trace")
       if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " worker")
-      const response = await worker.fetch(request, env, ctx)
+      const response = await worker.fetch(request, named(env), ctx)
       if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " worker-" + response.status)
       return response
     },
-    scheduled: (event, env, ctx) => worker.scheduled(event, env, ctx),
+    scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
 export function directWorker(name, backend, trace = false) {
   const mysql = backend === "mysql"
   return {
-    name, modules: [...(mysql || trace ? [{ type: "ESModule", path: "entry.js", contents: mysql ? renamed : tracedEntry }] : []),
+    name, modules: [...(mysql || trace ? [{ type: "ESModule", path: "entry.js", contents: workerEntry(mysql) }] : []),
       ...modules(bundle())],
     compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
     d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
@@ -107,14 +101,16 @@ async function withinFixtureDeadline(work, milliseconds, message) {
 }
 
 // Keep each integration request on its own loopback socket until the response body has arrived.
-function loopback(endpoint, { method, body, headers, signal } = {}) {
+function loopback(endpoint, { method, body, headers, signal }, trace) {
   return new Promise((resolve, reject) => {
     const request = httpRequest(endpoint, { method, agent: false, signal,
       headers: { ...(body != null && { "Content-Length": Buffer.byteLength(body) }), ...headers } }, response => {
+      trace?.push("client-" + response.statusCode)
       const chunks = []
       response.on("data", chunk => chunks.push(chunk))
       response.once("error", reject)
       response.once("end", () => {
+        trace?.push("client-body")
         const headers = new Headers()
         for (let i = 0; i < response.rawHeaders.length; i += 2) headers.append(response.rawHeaders[i], response.rawHeaders[i + 1])
         resolve(new Response(chunks.length ? Buffer.concat(chunks) : null, { status: response.statusCode, headers }))
@@ -126,7 +122,7 @@ function loopback(endpoint, { method, body, headers, signal } = {}) {
 }
 
 export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings, outbound, httpDispatch = false } = {}) {
-  const trace = backend === "d1" && httpDispatch && process.env.CI === "true"
+  const trace = httpDispatch && process.env.CI === "true"
   const traces = new Map()
   let traceId = 0
   const watch = (stream, output) => createInterface({ input: stream }).on("line", line => {
@@ -187,7 +183,7 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
     if (httpDispatch && ["object", "database", "late"].includes(name)) {
       const endpoint = await mf.ready
       return (path, init = {}) => loopback(new URL("/" + name + path, endpoint),
-        { ...init, signal: init.signal ?? AbortSignal.timeout(30_000) })
+        { ...init, signal: init.signal ?? AbortSignal.timeout(30_000) }, traces.get(Number(init.headers?.["X-Core-Fixture-Trace"])))
     }
     const worker = await mf.getWorker(name)
     return (path, init) => worker.fetch(origin + path, init)
