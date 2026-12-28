@@ -28,7 +28,7 @@ import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute, mailStep } from "./mail.blasto";
-import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorProviderWrite, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, connectionCallback, callbackCompany, connectionProjects, connectionLabel, connectionName, clientField, databasePlan, databaseSignIn, databaseStep, databaseOutcome } from "./connectors.blasto";
+import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorProviderDispatch, connectorProviderWrite, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, connectionCallback, callbackCompany, connectionProjects, connectionLabel, connectionName, clientField, databasePlan, databaseSignIn, databaseStep, databaseOutcome } from "./connectors.blasto";
 import { idpRoute, idpManages, indexedIntrospectionUser, indexedIntrospectionService, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
 import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
@@ -2322,6 +2322,16 @@ test(connectorRenewed("{\"\":\"o2\",\"/saved\":\"t\",\"/same\":\"t\"}") === "rep
 test(connectorRenewed("{\"\":\"o2\",\"/saved\":\"t\",\"/same\":\"f\"}") === "keep");
 test(connectorRenewed("{\"\":\"o2\",\"/saved\":\"f\",\"/same\":\"t\"}") === "keep");
 test(connectorRenewed("{\"\":\"o0\"}") === "keep");
+test(connectorProviderDispatch("{\"\":\"o4\",\"/kind\":\"s8:accounts\",\"/present\":\"t\",\"/same_version\":\"t\",\"/shared\":\"f\"}") === true);
+test(connectorProviderDispatch("{\"\":\"o4\",\"/kind\":\"s6:custom\",\"/present\":\"f\",\"/same_version\":\"t\",\"/shared\":\"f\"}") === false);
+test(connectorProviderDispatch("{\"\":\"o4\",\"/kind\":\"s6:custom\",\"/present\":\"t\",\"/same_version\":\"f\",\"/shared\":\"f\"}") === false);
+test(connectorProviderDispatch("{\"\":\"o4\",\"/kind\":\"s5:other\",\"/present\":\"t\",\"/same_version\":\"t\",\"/shared\":\"f\"}") === false);
+test(connectorProviderDispatch("{\"\":\"o3\",\"/kind\":\"s6:custom\",\"/present\":\"t\",\"/same_version\":\"t\"}") === false);
+test(connectorProviderDispatch("{\"\":\"o7\",\"/kind\":\"s5:saved\",\"/present\":\"t\",\"/same_version\":\"t\",\"/shared\":\"t\",\"/recipient_allowed\":\"t\",\"/grant_live\":\"t\",\"/grant_unchanged\":\"t\"}") === true);
+test(connectorProviderDispatch("{\"\":\"o7\",\"/kind\":\"s5:saved\",\"/present\":\"t\",\"/same_version\":\"t\",\"/shared\":\"t\",\"/recipient_allowed\":\"f\",\"/grant_live\":\"t\",\"/grant_unchanged\":\"t\"}") === false);
+test(connectorProviderDispatch("{\"\":\"o7\",\"/kind\":\"s6:custom\",\"/present\":\"t\",\"/same_version\":\"t\",\"/shared\":\"t\",\"/recipient_allowed\":\"t\",\"/grant_live\":\"f\",\"/grant_unchanged\":\"t\"}") === false);
+test(connectorProviderDispatch("{\"\":\"o7\",\"/kind\":\"s8:accounts\",\"/present\":\"t\",\"/same_version\":\"t\",\"/shared\":\"t\",\"/recipient_allowed\":\"t\",\"/grant_live\":\"t\",\"/grant_unchanged\":\"f\"}") === false);
+test(connectorProviderDispatch("{\"\":\"o6\",\"/kind\":\"s8:accounts\",\"/present\":\"t\",\"/same_version\":\"t\",\"/shared\":\"t\",\"/recipient_allowed\":\"t\",\"/grant_live\":\"t\"}") === false);
 test(connectorProviderWrite("{\"\":\"o4\",\"/kind\":\"s8:accounts\",\"/present\":\"t\",\"/same_generation\":\"t\",\"/replacement\":\"t\"}") === "replace");
 test(connectorProviderWrite("{\"\":\"o4\",\"/kind\":\"s6:custom\",\"/present\":\"t\",\"/same_generation\":\"t\",\"/replacement\":\"t\"}") === "replace");
 test(connectorProviderWrite("{\"\":\"o4\",\"/kind\":\"s8:accounts\",\"/present\":\"t\",\"/same_generation\":\"t\",\"/replacement\":\"f\"}") === "remove");
@@ -3216,6 +3226,7 @@ function main(op: string, value: string): void {
     if (op === "connectorPlan") { console.log(connectorPlan(value)); }
     if (op === "connectorOutcome") { console.log(connectorOutcome(value)); }
     if (op === "connectorRenewed") { console.log(connectorRenewed(value)); }
+    if (op === "connectorProviderDispatch") { console.log(connectorProviderDispatch(value)); }
     if (op === "connectorProviderWrite") { console.log(connectorProviderWrite(value)); }
     if (op === "connectorRefresh") { console.log(connectorRefresh(value)); }
     if (op === "connectorExpiry") { console.log(connectorExpiry(value)); }

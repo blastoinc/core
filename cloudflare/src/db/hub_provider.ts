@@ -1,5 +1,5 @@
 import { hash } from "../auth"
-import { ask, decide } from "../blasto-policy"
+import { allows, ask, decide } from "../blasto-policy"
 import { Hub, type HubProviderCheck, type HubProviderTarget, type HubProviderWrites } from "../connectors"
 import type { Env } from "../index"
 import { githubRepoOwnerInvalidation } from "./github_cache"
@@ -40,8 +40,8 @@ export async function withHubProvider<T>(env: Env, target: HubProviderTarget, wo
       pulse = pulse.then(extend).catch(() => { lost = true })
     }, ttl / 3)
     try {
-      const current = await withFleet(env, [], fleet => new Hub(fleet, env, target.user).providerVersion(target, check), "hub:provider-read")
-      if (current !== target.version) throw new RequestEffectChanged()
+      const admission = await withFleet(env, [], fleet => new Hub(fleet, env, target.user).providerDispatchFacts(target, check), "hub:provider-read")
+      if (!allows("connectorProviderDispatch", admission)) throw new RequestEffectChanged()
       pulse = pulse.then(extend).catch(() => { lost = true })
       await pulse
       if (lost) throw new Conflict("revision")

@@ -935,6 +935,15 @@ export function connectorRenewed(value: string): string {
     return yes(m, "/saved") && yes(m, "/same") ? "replace" : "keep";
 }
 
+/// Send provider work only for the account version checked by the request and, for a share, its live unchanged grant.
+export function connectorProviderDispatch(value: string): boolean {
+    const m = parsed(value);
+    const kind = text(m, "/kind");
+    if (!["accounts", "custom", "saved"].includes(kind) || !yes(m, "/present") || !yes(m, "/same_version") ||
+        !isFlag(m, "/shared")) { return false; }
+    return !yes(m, "/shared") || (yes(m, "/recipient_allowed") && yes(m, "/grant_live") && yes(m, "/grant_unchanged"));
+}
+
 /// Update only a writable account whose current credential generation is still the one used by the provider.
 export function connectorProviderWrite(value: string): string {
     const m = parsed(value);
