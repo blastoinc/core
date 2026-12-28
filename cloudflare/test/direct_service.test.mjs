@@ -35,6 +35,7 @@ async function pair(t, backend, { ttl = "1", admin, mail, github, extraBindings,
   const mysql = backend === "mysql"
   const shared = name => ({
     name, modules: [...(mysql ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
+    ...(name === "object" ? { routes: ["core.test/*"] } : {}),
     compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
     d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
     outboundService: async request => {
@@ -93,7 +94,8 @@ async function pair(t, backend, { ttl = "1", admin, mail, github, extraBindings,
   }
   const tick = async (name = "database") => (await mf.getWorker(name)).scheduled({ cron: "* * * * *" })
   const mark = async () => (await sql("SELECT v FROM core_meta WHERE k='moved'")).map(row => JSON.parse(row.v))
-  return { object, database, unknown, late, stale, call, run, sql, tick, mark }
+  const browser = (path, init) => mf.dispatchFetch("https://core.test" + path, init)
+  return { object, database, unknown, late, stale, call, run, sql, tick, mark, browser }
 }
 
 for (const [backend, skip] of backends) test("GitHub repository responses reuse and invalidate the direct cache, on " + backend, { skip }, async t => {
@@ -466,7 +468,7 @@ for (const [backend, skip] of backends) test("app model calls commit their usage
   const modelReply = content => Response.json({ choices: [{ message: { content: JSON.stringify(content) } }],
     usage: { prompt_tokens: 40, completion_tokens: 9, total_tokens: 49, prompt_tokens_details: { cached_tokens: 30 } } })
   let fallback = true, retireSession
-  const { object, database, late, run, sql } = await pair(t, backend, {
+  const { object, database, late, run, sql, browser } = await pair(t, backend, {
     extraBindings: { OPENAI_API_KEY: "fixture-openai", ANTHROPIC_API_KEY: "fixture-anthropic", BLASTO_INVITE_CODES: "TEST" },
     outbound: async request => {
       const url = new URL(request.url)
@@ -491,13 +493,14 @@ for (const [backend, skip] of backends) test("app model calls commit their usage
   }
   async function usage(user) {
     const [row] = await sql("SELECT data FROM core_trust WHERE user_id=?", [user])
-    return row ? JSON.parse(row.data).counts?.["user/daily"].counts ?? {} : {}
+    return row ? JSON.parse(row.data).counts?.["user/daily"]?.counts ?? {} : {}
   }
   const audit = async user => (await sql("SELECT data FROM core_audit WHERE user_id=? AND kind='trust' ORDER BY id", [user]))
     .map(row => JSON.parse(row.data)).filter(row => row.action === "model.infer")
 
-  await expect(object, "/auth/setup", request({ username: "owner", password: randomUUID(), invite_code: "TEST", setup_token: "admin-token" },
-    { headers: { Origin: "https://core.test" } }))
+  const setup = await browser("/auth/setup", { method: "POST", headers: { Origin: "https://core.test", "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "owner", password: randomUUID(), invite_code: "TEST", setup_token: "admin-token" }) })
+  assert.equal(setup.status, 200)
   await expect(object, "/api/trust/caps", { method: "PUT", body: { scope: "user", daily: { tool_calls: 3 } } })
   const password = randomUUID(), clientId = "center-model-test"
   await expect(object, "/api/users", request({ id: user, username: user, password, apps: { command_center: { role: "operator" } } }))
