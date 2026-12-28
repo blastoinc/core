@@ -115,6 +115,9 @@ const decode = (value: string) => Uint8Array.from(atob(value), c => c.charCodeAt
 const base64 = (value: ArrayBufferLike) => btoa(String.fromCharCode(...new Uint8Array(value)))
 const url64 = (value: ArrayBufferLike) => base64(value).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "")
 
+/** The local format keeps one part per key and preserves empty objects. */
+export const localObjectParts = (body: string) => body.match(/[\s\S]{1,30000}/gu) ?? [""]
+
 async function googleToken(account: { client_email: string, private_key: string }) {
   const now = Math.floor(Date.now() / 1000)
   const aud = "https://oauth2.googleapis.com/token"
@@ -322,7 +325,7 @@ export class Storage {
       for (const part of old.keys()) await this.local.delete(part)
       if (method === "PUT") {
         let index = 0
-        for (const part of body!.match(/[\s\S]{1,30000}/gu) ?? [""])
+        for (const part of localObjectParts(body!))
           await this.local.put(name + String(index++).padStart(6, "0"), part)
       }
     }

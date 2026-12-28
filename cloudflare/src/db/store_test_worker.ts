@@ -17,6 +17,7 @@ import type { Env } from "../index"
 import { fleetCalls, withFleet } from "./request"
 import { updateReviews } from "../review"
 import { hash } from "../auth"
+import { localObjects } from "./objects"
 
 type Row = Record<string, SqlValue>
 // A statement as the tests write it: plain SQL, or one of the portable builders.
@@ -62,6 +63,16 @@ async function called(fleet: any, calls: [string, ...unknown[]][], swallow = fal
 }
 
 const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => Promise<unknown>> = {
+  async localObject(store, { method, key, text }) {
+    const objects = localObjects(store)
+    if (method === "LIST") return objects.list(key)
+    if (method === "GET") return (await objects.read(key)) ?? null
+    if (method === "HEAD") return objects.exists(key)
+    if (method === "DELETE") await objects.remove(key)
+    else if (method === "PUT") await objects.write(key, text)
+    else throw new TypeError("invalid test operation")
+    return { ok: true }
+  },
   // Methods of the fleet logic called one after another on the request's store, each its own piece of work.
   // Calls in one inner list are started together. A call that fails is answered with its message.
   async calls(store, { groups }, env) {
