@@ -1,4 +1,5 @@
 import { isBlastoRuntimeError } from "./blasto-runtime"
+import { callService, ServiceError } from "./services"
 import type { Env } from "./index"
 import { hash } from "./auth"
 import { allows, ask, decide, holds, verdict } from "./blasto-policy"
@@ -68,41 +69,36 @@ async function manifest(signed: string, publicKey: string, tenant: string, now: 
   return { result, limit }
 }
 
-async function post(env: Env, url: string, action: string, body: object): Promise<Result | null> {
-  let response: Response | undefined
-  try {
-    const path = action === "checkin" ? "/api/v1/licenses/checkin" : "/api/licenses/" + action
-    const init: RequestInit = { method: "POST", redirect: "manual",
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(5000) }
-    response = await (env.ADMIN ? env.ADMIN.fetch(url + path, init) : fetch(url + path, init))
-  } catch {
-    response = undefined
-  }
-  if (holds("licenseUnavailable", String(response?.status ?? 0))) return null
-  if (!response) throw Error("missing response")
-  if (!response.ok) {
-    try {
-      const body = await response.json<Result>() ?? { valid: false }
-      if (ask("licenseClaim", String(body.code ?? ""))) return { ok: false, code: body.code }
-      if (response.status === 402 && action === "checkin") return { ok: false, signed: body.signed }
-    } catch (error) {
-      if (isBlastoRuntimeError(error)) throw error
-      if (response.status === 402 && action === "checkin") return { valid: false }
-      const reason = error instanceof SyntaxError ? "malformed_json" : "read_error"
-      if (holds("licenseUnavailable", reason)) return null
+/** Ask Blasto Admin about a license. null means that Admin gave no usable answer, so a saved approval can still count. */
+async function checkin(env: Env, url: string, key: string, tenant: string, machine: string): Promise<Result | null> {
+  const reply = await callService("checkin", { url, tenant, machine, bound: !!env.ADMIN }, { LICENSE_KEY: key, ADMIN: env.ADMIN })
+    .catch(error => {
+      if (error instanceof ServiceError) return { status: 0, json: false, denied: false, code: "", signed: "" }
       throw error
-    }
-    return { valid: false }
-  }
+    }) as { status: number, json: boolean, denied: boolean, code: string, signed: string }
+  const { status, code, signed } = reply
+  if (holds("licenseUnavailable", String(status))) return null
+  if (ask("licenseClaim", code)) return { ok: false, code }
+  const good = status >= 200 && status < 300
+  if (good && !reply.json) throw Error("malformed answer")
+  return good ? { ok: !reply.denied, signed } : status === 402 ? { ok: false, signed } : { valid: false }
+}
+
+// The request holds the invite code and the answer holds the license key. A Blasto program never receives either,
+// so this one call stays here.
+async function redeemCode(env: Env, url: string, code: string): Promise<Result | null> {
+  const init: RequestInit = { method: "POST", redirect: "manual", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code }), signal: AbortSignal.timeout(5000) }
+  const path = url + "/api/licenses/redeem"
+  const response = await (env.ADMIN ? env.ADMIN.fetch(path, init) : fetch(path, init)).catch(() => undefined)
+  if (!response || holds("licenseUnavailable", String(response.status))) return null
   try {
     const body = await response.json<Result>() ?? { valid: false }
     if (ask("licenseClaim", String(body.code ?? ""))) return { ok: false, code: body.code }
-    return body
+    return response.ok ? body : { valid: false }
   } catch (error) {
     if (isBlastoRuntimeError(error)) throw error
-    const reason = error instanceof SyntaxError ? "malformed_json" : "read_error"
-    if (holds("licenseUnavailable", reason)) return null
-    throw error
+    return holds("licenseUnavailable", error instanceof SyntaxError ? "malformed_json" : "read_error") ? null : { valid: false }
   }
 }
 
@@ -184,10 +180,7 @@ export class Licensing {
   private async redeem(url: string, code: unknown) {
     const refused = decide("licenseInput", { kind: "redeem", url, given: filled(code) })
     if (refused) return state("online", refused)
-    const data = await post(this.env, url, "redeem", { code: (code as string).trim() }).catch((error): Result => {
-      if (isBlastoRuntimeError(error)) throw error
-      return { valid: false }
-    })
+    const data = await redeemCode(this.env, url, (code as string).trim())
     if (!data) return state("online", "unavailable")
     const key = data.license_key || data.key
     if (data.ok === false || data.valid === false || !key) return state("online", "invalid_code")
@@ -214,10 +207,8 @@ export class Licensing {
         now, checked, hours, candidate: !!candidate, signed: !!saved?.signed, periodic
       })
       const machine = await this.storage.get<string>("machine-hash")
-      const checkin: Record<string, string> = { license_key: key }
-      if (tenant) checkin.tenant_id = tenant
-      if (typeof machine === "string" && holds("machineHash", machine)) checkin.machine_hash = machine
-      const data = cache.recent ? null : await post(this.env, url, "checkin", checkin)
+      const data = cache.recent ? null : await checkin(this.env, url, key, tenant,
+        typeof machine === "string" && holds("machineHash", machine) ? machine : "")
       const current = Date.now()
       if (data?.code && ask("licenseClaim", data.code)) {
         if (!candidate && saved?.checked !== undefined)

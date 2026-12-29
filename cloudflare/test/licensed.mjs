@@ -73,7 +73,7 @@ if (process.argv[1] === import.meta.filename) {
   const { default: assert } = await import("node:assert/strict")
   const { buildSync } = await import("esbuild")
   const { alias } = await import("./fixtures/sql.mjs")
-  globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
+  await import("./fixtures/program.mjs")
   const bundle = buildSync({ entryPoints: ["src/licensing.ts"], alias, bundle: true, format: "esm", write: false })
   const { Licensing } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"))
 
@@ -146,7 +146,7 @@ if (process.argv[1] === import.meta.filename) {
     const licensing = new Licensing({ ...licenseEnv, ADMIN }, storage)
     const status = async () => (await licensing.handle("GET", "/api/license/status", {})).json()
     assert.equal((await status()).valid, true)
-    ADMIN.fetch = async () => ({ status: 200, ok: true, json: async () => { throw new TypeError("interrupted") } })
+    ADMIN.fetch = async () => new Response(new ReadableStream({ pull(reply) { reply.error(new TypeError("interrupted")) } }))
     assert.equal((await status()).mode, "grace")
     ADMIN.fetch = async () => new Response("{")
     assert.equal((await status()).code, "LICENSE_SUSPENDED")
@@ -182,6 +182,24 @@ if (process.argv[1] === import.meta.filename) {
     const unavailable = await licensing.gate()
     assert.equal(unavailable.status, 503)
     assert.equal((await unavailable.json()).code, "LICENSE_UNAVAILABLE")
+  })
+
+  test("a check-in without a private link names the tenant and computer, and a redeemed key is checked too", async t => {
+    const machine = "a".repeat(64), calls = []
+    t.mock.method(globalThis, "fetch", async (url, init) => {
+      calls.push({ url: String(url), body: JSON.parse(init.body) })
+      return Response.json(String(url).endsWith("/redeem") ? { license_key: "redeemed" } : { signed: signed({ tenant_id: "team" }) })
+    })
+    const storage = licenseStorage()
+    await storage.put("machine-hash", machine)
+    const licensing = new Licensing({ ...licenseEnv, LICENSE_TENANT_ID: "team" }, storage)
+    assert.equal(await licensing.gate(), undefined)
+    assert.deepEqual(calls, [{ url: "https://license.test/api/v1/licenses/checkin",
+      body: { license_key: key, tenant_id: "team", machine_hash: machine } }])
+    const redeemed = await (await licensing.handle("POST", "/api/license/redeem", { code: " INVITE " })).json()
+    assert.equal(redeemed.valid, true)
+    assert.deepEqual(calls.slice(1).map(call => call.body), [{ code: "INVITE" },
+      { license_key: "redeemed", tenant_id: "team", machine_hash: machine }])
   })
 
   test("machine-claim denial clears the cached grant", async t => {

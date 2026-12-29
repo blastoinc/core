@@ -410,6 +410,40 @@ async function host_rest(request, env) {
   }
 }
 
+// Read one value with JSON.parse. The Rust side has checked the pointer.
+async function host_json({ action, json, pointer, reasons }) {
+  const [invalid, missing, large] = reasons
+  let value
+  try {
+    value = JSON.parse(json)
+  } catch {
+    return action === 'validate' ? '=false' : '!' + invalid
+  }
+  if (action === 'validate') return '=true'
+  for (const part of pointer.split('/').slice(1)) {
+    const key = part.replaceAll('~1', '/').replaceAll('~0', '~')
+    const holds = Array.isArray(value)
+      ? /^(?:0|[1-9][0-9]*)$/.test(key)
+      : typeof value === 'object' && value !== null
+    if (!holds || !Object.hasOwn(value, key)) return '!' + missing
+    value = value[key]
+  }
+  if (typeof value === 'string') {
+    return value.includes('\0') ? '!the value is not plain text' : '=' + value
+  }
+  // JavaScript has already rounded a number this large.
+  let rounded = false
+  try {
+    const text = JSON.stringify(value, (_, item) => {
+      rounded ||= typeof item === 'number' && Math.abs(item) > Number.MAX_SAFE_INTEGER
+      return item
+    })
+    return rounded ? '!' + large : '=' + text
+  } catch {
+    return '!' + invalid
+  }
+}
+
 // Send one checked request with Workers fetch. A reply starts with "=" for
 // text or "!" for a reason. Reasons never repeat an address or a secret.
 async function host_http(request, env, run) {
@@ -679,40 +713,6 @@ function blastoHttpStream({ stream, maxBytes, timeoutMs }, run, body, control) {
   }
 }
 
-// Read one value with JSON.parse. The Rust side has checked the pointer.
-async function host_json({ action, json, pointer, reasons }) {
-  const [invalid, missing, large] = reasons
-  let value
-  try {
-    value = JSON.parse(json)
-  } catch {
-    return action === 'validate' ? '=false' : '!' + invalid
-  }
-  if (action === 'validate') return '=true'
-  for (const part of pointer.split('/').slice(1)) {
-    const key = part.replaceAll('~1', '/').replaceAll('~0', '~')
-    const holds = Array.isArray(value)
-      ? /^(?:0|[1-9][0-9]*)$/.test(key)
-      : typeof value === 'object' && value !== null
-    if (!holds || !Object.hasOwn(value, key)) return '!' + missing
-    value = value[key]
-  }
-  if (typeof value === 'string') {
-    return value.includes('\0') ? '!the value is not plain text' : '=' + value
-  }
-  // JavaScript has already rounded a number this large.
-  let rounded = false
-  try {
-    const text = JSON.stringify(value, (_, item) => {
-      rounded ||= typeof item === 'number' && Math.abs(item) > Number.MAX_SAFE_INTEGER
-      return item
-    })
-    return rounded ? '!' + large : '=' + text
-  } catch {
-    return '!' + invalid
-  }
-}
-
 // Send one message through a mail server. The program already checked and wrote
 // the message. Reasons never repeat an address, a password or a server's text.
 async function host_smtp(request, env) {
@@ -895,7 +895,7 @@ async function blastoConnect() {
 export function useConnect(connect) {
   blastoOwn = connect
 }
-const hosts = { rest: host_rest, http: host_http, json: host_json, smtp: host_smtp }
+const hosts = { rest: host_rest, json: host_json, http: host_http, smtp: host_smtp }
 const maxCalls = 20
 const maxVisitCalls = 1000 // For one visitor who stays for a while.
 const maxParts = 10000 // Parts of open replies, which are not new calls.
