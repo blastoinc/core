@@ -7,6 +7,7 @@ import { Hub } from "../connectors"
 import { deliver, resolve } from "../email"
 import type { Fleet } from "../fleet"
 import type { Env } from "../index"
+import { uploadIntakeAttachment } from "./intake_uploads"
 import { logoutRequests, sendLogoutRequests } from "../idp"
 import { withHubProvider } from "./hub_provider"
 import { RequestEffectChanged } from "./request_effects"
@@ -17,6 +18,7 @@ export type Effect =
   | { topic: "email", payload: { to: string, kind: Parameters<typeof deliver>[3], message: string } }
   | { topic: "oauth", payload: { origin: string, user: string } }
   | { topic: "logout", payload: { origin: string, sessions: Pick<Session, "sid" | "user_id">[] } }
+  | { topic: "intake-upload", payload: { key: string, contentType: string } }
 
 /** Seal new payloads before they reach SQL. Keep reading rows queued before payload encryption. */
 export function outboxFor(env: Env, store: Store) {
@@ -42,6 +44,7 @@ export function outboxFor(env: Env, store: Store) {
 
 // Each answers whether the work is done. One that is not done, or throws, is tried again when its lease runs out.
 const work: { [T in Effect["topic"]]: (env: Env, payload: Extract<Effect, { topic: T }>["payload"]) => Promise<boolean> } = {
+  "intake-upload": (env, { key, contentType }) => uploadIntakeAttachment(env, key, contentType),
   // The provider is read from the saved state. The message is sent after that read, outside it.
   async email(env, { to, kind, message }) {
     const config = await withFleet(env, [], fleet => resolve(env, fleet), "outbox:email")
