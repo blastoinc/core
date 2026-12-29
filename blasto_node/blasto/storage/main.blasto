@@ -2,7 +2,7 @@ import { readBase64, readText, writeBase64, writeText } from "blasto:fs";
 import { getBytes as download, requestBytes, requestFull as call } from "blasto:http";
 import { get } from "blasto:json";
 import { execute, query } from "blasto:mysql";
-import { delete as removeObject, getBytes, put, requestFull } from "blasto:s3";
+import { delete as removeObject, getBytes, link, put, requestFull } from "blasto:s3";
 
 // Keeps Blasto Node's files in S3, R2 or Google Cloud Storage and its records in MySQL. ../../storage.py checks the settings first.
 // The keys stay in environment variables. The compiled calls read them, and this program never does.
@@ -49,6 +49,12 @@ function signed(op: string, file: File): string {
     return done(removeObject(file.place, file.key, { timeoutMs: 60000, allowHttp: true }));
 }
 
+// Sign an address for a file that is too large to pass through this program. The file at path receives it, never the output.
+function signedLink(op: string, file: File): string {
+    if (op === "link-put") { return done(writeText(file.path, link("PUT", file.place, file.key, { seconds: 60, allowHttp: true }))); }
+    return done(writeText(file.path, link("GET", file.place, file.key, { seconds: 60, allowHttp: true })));
+}
+
 // Google Cloud Storage with an access token.
 function google(op: string, file: File): string {
     const url = address(file.place, file.key);
@@ -71,8 +77,12 @@ function sql(op: string, statement: string, path: string): string {
 
 export function known(service: string, op: string): boolean {
     if (service === "mysql") { return ["query", "execute"].includes(op); }
+    if (service === "s3" && ["link-put", "link-get"].includes(op)) { return true; }
     return ["s3", "gcs"].includes(service) && ["put", "get", "head", "delete"].includes(op);
 }
+test(known("s3", "link-put") === true);
+test(known("s3", "link-get") === true);
+test(known("gcs", "link-get") === false);
 test(known("s3", "put") === true);
 test(known("gcs", "delete") === true);
 test(known("s3", "list") === false);
@@ -84,6 +94,7 @@ function main(service: string, op: string, place: string, key: string, path: str
     const file: File = { place: place, key: key, path: path };
     if (!known(service, op)) { console.log("failed"); }
     else if (service === "mysql") { console.log(sql(op, place, path)); }
+    else if (op.startsWith("link-")) { console.log(signedLink(op, file)); }
     else if (service === "s3") { console.log(signed(op, file)); }
     else { console.log(google(op, file)); }
 }

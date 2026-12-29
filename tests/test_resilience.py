@@ -5,6 +5,7 @@ import re
 import sqlite3
 import tempfile
 import time
+import traceback
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -360,6 +361,8 @@ class ResilienceTests(unittest.TestCase):
                 Path(path).write_bytes(files[key])
             elif op == "delete":
                 del files[key]
+            elif op.startswith("link-"):
+                return MagicMock(returncode=0, stdout="failed\n")
             return MagicMock(returncode=0, stdout="ok\n" if op != "head" or key in files else "missing\n")
 
         bearer = GCS | dict(endpoint="https://storage.googleapis.com")
@@ -376,7 +379,7 @@ class ResilienceTests(unittest.TestCase):
             self.assertEqual(calls[0][3]["STORAGE_TOKEN"], "abc")
             with self.assertRaisesRegex(ValueError, "object store unavailable"):
                 Storage(self.root, S3).object("none", method="HEAD")
-            # Larger files and BLASTO_NATIVE_STORAGE=0 use the Python packages.
+            # BLASTO_NATIVE_STORAGE=0 and a helper that cannot sign a link use the Python packages.
             boto = MagicMock()
             with patch.dict("sys.modules", {"boto3": boto, "botocore.config": MagicMock()}):
                 calls.clear()
@@ -385,7 +388,7 @@ class ResilienceTests(unittest.TestCase):
                 with patch.dict(os.environ, BLASTO_NATIVE_STORAGE="0"):
                     Storage(self.root, S3).object("small", b"ok")
                 found.assert_not_called()
-            self.assertEqual(calls, [])
+            self.assertEqual([call[1] for call in calls], ["link-put"])
             client = boto.client.return_value
             self.assertEqual(client.put_object.call_count, 2)
             # Python reads a file that is too large for the helper, but never repeats a failed write.
@@ -402,6 +405,37 @@ class ResilienceTests(unittest.TestCase):
                 send.assert_called_once()
                 self.assertEqual(client.put_object.call_count, 2)
                 client.delete_object.assert_not_called()
+
+    def test_large_files_use_a_signed_link(self):
+        large, sent, calls = bytes(16 * 1024 * 1024 + 1), [], []
+
+        def run(argv, **_):
+            calls.append(argv[2])
+            if argv[2].startswith("link-"):
+                Path(argv[5]).write_text("https://storage.example.com/backup/large?signature=private")
+                return MagicMock(returncode=0, stdout="ok\n")
+            return MagicMock(returncode=0, stdout="failed\n")
+
+        def send(request, timeout):
+            sent.append((request.method, request.full_url, request.data and request.data.read(), dict(request.header_items())))
+            return io.BytesIO(large)
+
+        with patch("blasto_node.storage.resolve", return_value=["blasto-storage"]), patch("subprocess.run", side_effect=run), \
+                patch.dict("sys.modules", {"boto3": None}), \
+                patch.dict(os.environ, S3_ENDPOINT=S3["endpoint"], S3_ACCESS_KEY_ID="id", S3_SECRET_ACCESS_KEY="secret"):
+            storage = Storage(self.root, S3)
+            with patch("urllib.request.urlopen", side_effect=send):
+                storage.object("large", large)
+                self.assertEqual(storage.object("large"), large)
+            self.assertEqual(calls, ["link-put", "get", "link-get"])
+            self.assertEqual([(method, body) for method, _, body, _ in sent], [("PUT", large), ("GET", None)])
+            self.assertEqual(sent[0][3]["Content-length"], str(len(large)))
+            # A failed write is never repeated, and no error shows the link.
+            with patch("urllib.request.urlopen", side_effect=OSError("https://storage.example.com/?signature=private")) as failed:
+                with self.assertRaisesRegex(ValueError, "object store unavailable") as caught:
+                    storage.object("large", large)
+                failed.assert_called_once()
+                self.assertNotIn("private", "".join(traceback.format_exception(caught.exception)))
 
     def test_native_mysql(self):
         seen = []
