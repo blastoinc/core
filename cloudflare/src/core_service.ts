@@ -16,7 +16,7 @@ import { switcher } from "./switcher"
 import { Licensing } from "./licensing"
 import { metadata, failure } from "./contract"
 import { WORKER_STORAGE_RULES } from "./storage_policy"
-import { Storage, checkKey, fileScope } from "./storage"
+import { Storage, checkKey, fileScope, type Config, type LocalObjects } from "./storage"
 import { checkpointKey, latestCheckpoint, saveCheckpoint } from "./state_sync"
 import * as sso from "./sso"
 import * as idp from "./idp"
@@ -37,14 +37,14 @@ import { AuthPause } from "./db/auth_effects"
 import type { Env } from "./index"
 import { tenantRoute, validateUserId, userKey } from "./tenants"
 import { BrowserSessions, reply } from "./browser"
-import { Fleet, transition, type GithubBrowserEffects, type GitHubPullHooks } from "./fleet"
+import { Fleet, transition, type GithubBrowserEffects, type GitHubPullHooks, type IntakeOptions } from "./fleet"
 import { taskTitle } from "./titles"
 import { API, Busy, ComponentUpdates } from "./component_updates"
 import { StackUpdates, stackPath } from "./stack_updates"
 import { Updater } from "./update"
 import { ensureReview, type ReviewJob } from "./review"
 import { Conflict, StorageUnavailable, storageFailure } from "./db/store"
-import { RequestEffectChanged, isRequestEffectPause } from "./db/request_effects"
+import { isRequestEffectPause, RequestEffectChanged, type requestEffects } from "./db/request_effects"
 import type { GitHubRepoHooks } from "./github_repos"
 import type { VcsRequestEffect } from "./vcs"
 
@@ -191,6 +191,14 @@ export interface Host {
   connectionOAuth?: ConnectionOAuthEffects
   /** A database provider request keeps its trust admission through the replay of its result. */
   admitProvider?: (reserve: () => void) => void
+  localObjects?: LocalObjects
+  selectedDatabase?: Pick<Config, "database" | "dialect">
+  objectEffect?: ReturnType<typeof requestEffects>["run"]
+  checkpointOwner?: (token: string, digest: string, scope: string, lease?: string) => Promise<string | undefined>
+  guardCheckpoint?: (token: string, digest: string, scope: string, lease: string, owner: string) => void
+  admitTelemetry?: (current: string) => Promise<number>
+  telemetryIntake?: (current: string) => IntakeOptions
+  readIntake?: () => ReturnType<typeof intakeBody>
 }
 
 /** Core's request handling: sign-in, permissions and every route. It keeps nothing between requests. */
@@ -316,7 +324,7 @@ export class CoreService {
         return context ? contextError(401, "unauthorized", t("context_unauthorized", lang)) : refuse(401)
       // Check for room before the license check-in, the body and the state, which all cost time under load.
       if (post && caller && path === "/api/intake/telemetry") {
-        const wait = this.host.telemetry.admit(current)
+        const wait = "admitTelemetry" in this.host ? await this.host.admitTelemetry!(current) : this.host.telemetry.admit(current)
         if (wait) return telemetryBusy(wait, lang)
       }
       if (!managed && (intake || !get || /^\/api\/nodes\/.*(claim|heartbeat|complete|register)$/.test(path)) &&
@@ -330,7 +338,7 @@ export class CoreService {
       const form = path === "/auth/setup" && request.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")
       const body = get || path === "/api/files" || path.startsWith("/api/files/") ? {} :
         context && invoke("contextRoute", request.method + " " + path.slice(contextPath.length + 1)) === "preview" ? await importBody(request) :
-        intake ? await intakeBody(request) :
+        intake ? await ("readIntake" in this.host ? this.host.readIntake!() : intakeBody(request)) :
         form ? Object.fromEntries(new URLSearchParams(await request.text())) : JSON.parse((await request.text()) || "{}")
       if (post) {
         const blocked = await (this.host.guard ?? guard)(path, body, this.host.env, clientIp(request), url.hostname, lang, "core")
@@ -357,7 +365,8 @@ export class CoreService {
           this.host.access.authorize(caller, request.method, intake, "default", verified)
           if (!get && (bound || source === "carplay")) throw new Reject("carplay_forbidden")
           const intakeUrl = path === url.pathname ? url : new URL(path + url.search, url)
-          const result = await this.host.fleet.intake(intakeUrl, request.method, body, current, caller.user, !!token, lang)
+          const options = "telemetryIntake" in this.host ? this.host.telemetryIntake!(current) : undefined
+          const result = await this.host.fleet.intake(intakeUrl, request.method, body, current, caller.user, !!token, lang, options)
           if (!get) {
             const database = this.host.fleet.get("storage")?.database
             if (database && database !== "durable_object") await this.host.scheduleAlarm(Date.now() + 1000)
@@ -537,40 +546,64 @@ export class CoreService {
       const prefix = pid === "default" ? "" : pid + "/"
       if (get && path === "/api/storage/policy") return Response.json({ ...metadata, policy: WORKER_STORAGE_RULES })
       if (path === "/api/storage/config" || path === "/api/storage/test") {
-        const current = this.host.fleet.get("storage") ?? {}
-        const input = get || !Object.keys(body).length ? current : body.config ?? body
+        const saved = this.host.fleet.get("storage") ?? {}
+        const selected = "selectedDatabase" in this.host ? this.host.selectedDatabase : undefined
+        const current = selected ? { ...saved, ...selected } : saved
+        const requested = get || !Object.keys(body).length ? current : body.config ?? body
+        if (selected && !allows("storeConfigSelection", {
+          selected_database: selected.database, selected_dialect: selected.dialect,
+          requested_database: typeof requested.database === "string" ? requested.database : undefined,
+          requested_dialect: typeof requested.dialect === "string" ? requested.dialect : undefined,
+          requested_present: Boolean(requested.database),
+        })) return failure(409)
+        const input = selected ? { ...requested, ...selected } : requested
         const access = this.host.fleet.fileAccess()
+        const local = "localObjects" in this.host ? this.host.localObjects : undefined
         const storage = new Storage(this.host.env, this.host.ctx.storage, input, access.nodes, access.secrets,
-          Number(this.host.env.LEASE_TTL) || 120)
+          Number(this.host.env.LEASE_TTL) || 120, local)
+        const probe = async () => {
+          if (!selected) return storage.test()
+          const fingerprint = await hash(JSON.stringify([current, storage.config, access.nodes, access.secrets]))
+          await this.host.objectEffect!("storage-probe", fingerprint, () => storage.testObjects())
+        }
         if (request.method === "PUT" && path === "/api/storage/config") {
-          await storage.test()
+          await probe()
           this.host.fleet.put("storage", storage.config)
           if (storage.config.database !== "durable_object") await this.host.scheduleAlarm(Date.now() + 1000)
-        } else if (post && path === "/api/storage/test") await storage.test()
+        } else if (post && path === "/api/storage/test") await probe()
         else if (!get || path !== "/api/storage/config") return failure(405)
         return Response.json(storage.status())
       }
       if (checkpoint) {
         const scope = latest ? latest[1] : body.scope_id
-        const resolve = () => admin ? current : get || body.lease_id ?
-          this.host.fleet.checkpointOwner(token, digest, scope, get ? undefined : body.lease_id) : undefined
-        const uid = resolve()
+        const worker = "checkpointOwner" in this.host ? this.host.checkpointOwner! : this.host.fleet.checkpointOwner.bind(this.host.fleet)
+        const resolve = async () => admin ? current : get || body.lease_id ?
+          worker(token, digest, scope, get ? undefined : body.lease_id) : undefined
+        const uid = await resolve()
         if (!uid) return failure(401)
-        const allowed = () => uid === resolve()
+        const allowed = async () => uid === await resolve()
         const key = checkpointKey(uid, scope)
         const vault = this.host.fleet.connections(admin ? "" : token, uid)
+        const local = "localObjects" in this.host ? this.host.localObjects : undefined
+        const effect = "objectEffect" in this.host ? this.host.objectEffect : undefined
         if (latest) {
           const pointer = this.host.fleet.get(key)
           if (!pointer) return failure(404)
-          const record = await latestCheckpoint(this.host.env, this.host.ctx.storage, pointer)
-          if (!allowed()) return failure(409)
+          const load = () => latestCheckpoint(this.host.env, this.host.ctx.storage, pointer, local)
+          const record = effect ? await effect("checkpoint-read", await hash(JSON.stringify([uid, key, pointer])), load) : await load()
+          if (!await allowed()) return failure(409)
           return Response.json({ ...metadata, ...vault.redact(record) })
         }
-        const storage = new Storage(this.host.env, this.host.ctx.storage, this.host.fleet.get("storage") ?? {})
+        const storage = new Storage(this.host.env, this.host.ctx.storage, this.host.fleet.get("storage") ?? {},
+          undefined, undefined, undefined, local)
         const previous = this.host.fleet.get(key)?.id
-        const pointer = await saveCheckpoint(storage, vault.redact(body, true))
+        const payload = vault.redact(body, true)
+        const save = () => saveCheckpoint(storage, payload, !!effect)
+        const pointer = effect ? await effect("checkpoint-save", await hash(JSON.stringify([uid, key, previous, storage.config, payload])), save) : await save()
         // The lease can be revoked during an object upload.
-        if (!allowed() || previous !== this.host.fleet.get(key)?.id) return failure(409)
+        if (!await allowed() || previous !== this.host.fleet.get(key)?.id) return failure(409)
+        if (!admin && "guardCheckpoint" in this.host)
+          this.host.guardCheckpoint!(token, digest, scope, body.lease_id, uid)
         this.host.fleet.put(key, pointer)
         return Response.json({ ...metadata, id: pointer.id, scope_id: scope })
       }
@@ -850,8 +883,9 @@ export class CoreService {
 
   private objectStore() {
     const access = this.host.fleet.fileAccess()
+    const local = "localObjects" in this.host ? this.host.localObjects : undefined
     return { access, storage: new Storage(this.host.env, this.host.ctx.storage, this.host.fleet.get("storage") ?? {},
-      access.nodes, access.secrets, Number(this.host.env.LEASE_TTL) || 120) }
+      access.nodes, access.secrets, Number(this.host.env.LEASE_TTL) || 120, local) }
   }
 
   private async files(request: Request, path: string, current: string, lang: Language) {
@@ -859,6 +893,29 @@ export class CoreService {
     const { access, storage } = this.objectStore()
     const key = path.slice("/api/files".length).replace(/^\//, "")
     const scope = await fileScope(current)
+    const effect = "objectEffect" in this.host ? this.host.objectEffect : undefined
+    const action = () => this.fileRequest(request, storage, key, scope, lang)
+    if (!effect) {
+      try { return await action() }
+      finally { this.host.fleet.saveFileNodes(access.nodes) }
+    }
+    const servers = Object.values(access.nodes).filter(node => node.role === "file_server")
+      .map(node => [node.node_id, node.endpoint_url, !!node.revoked, access.secrets[node.node_id]]).sort()
+    const fingerprint = await hash(JSON.stringify([current, key, request.method, storage.config, servers]))
+    const result = await effect("files", fingerprint, async () => {
+      const answer = await action()
+      return { status: answer.status, headers: [...answer.headers],
+        body: answer.body ? await answer.arrayBuffer() : null,
+        retries: Object.values(access.nodes).flatMap(node => node.retry_at ? [[String(node.node_id), Number(node.retry_at)] as const] : []),
+      }
+    })
+    for (const [id, retry] of result.retries) if (access.nodes[id])
+      access.nodes[id].retry_at = Math.max(access.nodes[id].retry_at ?? 0, retry)
+    this.host.fleet.saveFileNodes(access.nodes)
+    return new Response(result.body, { status: result.status, headers: result.headers })
+  }
+
+  private async fileRequest(request: Request, storage: Storage, key: string, scope: string, lang: Language) {
     const prefix = scope + "/"
     try {
       if (request.method === "GET" && !key) {
@@ -872,27 +929,29 @@ export class CoreService {
       if (request.method === "PUT" || request.method === "POST") {
         const bytes = new Uint8Array(await request.arrayBuffer())
         if (bytes.length > 16000000) return failure(400, t("invalid_request", lang))
-        await storage.object(scoped, "PUT", Array.from(bytes, b => String.fromCharCode(b)).join(""))
-        this.host.fleet.saveFileNodes(access.nodes)
+        let text = ""
+        for (let offset = 0; offset < bytes.length; offset += 30000)
+          text += String.fromCharCode(...bytes.subarray(offset, offset + 30000))
+        await storage.object(scoped, "PUT", text)
         return Response.json({ ok: true, key })
       }
       if (request.method === "GET") {
         if (!await storage.object(scoped, "HEAD")) return failure(404, t("invalid_request", lang))
-        const text = String(await storage.object(scoped, "GET") ?? "")
-        this.host.fleet.saveFileNodes(access.nodes)
-        return new Response(Uint8Array.from(text, c => c.charCodeAt(0)), {
+        const value = await storage.object(scoped, "GET")
+        if (value === undefined) return failure(404, t("invalid_request", lang))
+        const text = String(value), bytes = new Uint8Array(text.length)
+        for (let index = 0; index < bytes.length; index++) bytes[index] = text.charCodeAt(index)
+        return new Response(bytes, {
           headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" } })
       }
       if (request.method === "DELETE") {
         await storage.object(scoped, "DELETE")
-        this.host.fleet.saveFileNodes(access.nodes)
         return Response.json({ ok: true })
       }
       return failure(405, t("invalid_request", lang))
     } catch (e) {
-      this.host.fleet.saveFileNodes(access.nodes)
       // A policy runtime failure is a service failure, not an invalid file request.
-      if (isBlastoRuntimeError(e)) throw e
+      if (isBlastoRuntimeError(e) || e instanceof StorageUnavailable || e instanceof Conflict) throw e
       return failure(400, t("invalid_request", lang))
     }
   }

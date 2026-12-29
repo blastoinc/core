@@ -4,6 +4,7 @@
 import { drain, outboxFor, renewFirst } from "./outbox"
 import { claimGitHubRepoRefresh, failGitHubRepoRefresh, invalidateGitHubRepoCache, publishGitHubRepoRefresh,
   readGitHubRepoCache } from "./github_cache"
+import { authorizeCheckpoint } from "./checkpoints"
 import { ask, decide } from "../blasto-policy"
 import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown } from "./legacy"
 import {
@@ -21,6 +22,9 @@ import { updateReviews } from "../review"
 import { hash } from "../auth"
 import { loadSyncWorker, readSyncCommands, syncCommandWrites, syncHeartbeatWrites } from "./sync_workers"
 import { syncHeartbeat } from "./sync_service"
+import { admitTelemetry, processedTelemetry } from "./telemetry"
+import { intakePlan, intakeReply, telemetryBusy } from "../intake-bridge"
+import { localObjects } from "./objects"
 
 type Row = Record<string, SqlValue>
 // A statement as the tests write it: plain SQL, or one of the portable builders.
@@ -83,6 +87,46 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
     const published = await publishGitHubRepoRefresh(racing, lease, repos, () => now)
     return observeAfterStage ? { published, whileStaged } : published
   },
+  async checkpointAccess(store, { token, digest, scope, lease, commit, race }) {
+    const access = await authorizeCheckpoint(store, token, digest, scope, lease)
+    if (commit && access?.guard) {
+      if (race === "role") await store.run("UPDATE core_node_tokens SET data=?,revision=revision+1 WHERE id=?",
+        [JSON.stringify({ role: "file_server" }), token])
+      if (race === "revoked") await store.run("UPDATE core_nodes SET revoked=1,revision=revision+1 " +
+        "WHERE id=(SELECT node_id FROM core_node_tokens WHERE id=?)", [token])
+      await store.atomic([access.guard])
+    }
+    return access?.owner ?? null
+  },
+
+  async localObject(store, { method, key, text }) {
+    const objects = localObjects(store)
+    if (method === "LIST") return objects.list(key)
+    if (method === "GET") return (await objects.read(key)) ?? null
+    if (method === "HEAD") return objects.exists(key)
+    if (method === "DELETE") await objects.remove(key)
+    else if (method === "PUT") await objects.write(key, text)
+    else throw new TypeError("invalid test operation")
+    return { ok: true }
+  },
+  async telemetry(store, { owner, now, body, saved = {}, rollback = false }) {
+    return retrying(async () => {
+      const permit = await admitTelemetry(store, owner, now)
+      if (!permit.allowed) {
+        const busy = telemetryBusy(permit.retryAfter, "en")
+        return { ...await plain(busy), retryAfter: busy.headers.get("Retry-After") }
+      }
+      const plan = await intakePlan(new URL("https://core.example/api/intake/telemetry"), "POST", body, owner,
+        "owner", false, true, "en", saved, { rows: [], tasks: [], triage: [], hits: [] }, [])
+      const write = plan.batch && plan.status < 400 ? await processedTelemetry(store, permit, plan.batch) : []
+      const unit = await Unit.open(store, [], tools())
+      unit.beside([...permit.statements, ...write])
+      if (rollback) unit.beside([{ sql: "UPDATE core_rate_limits SET count=count+1 WHERE bucket=?", params: ["missing"], requireChanges: 1 }])
+      await unit.commit()
+      return plain(intakeReply(plan, "en"))
+    })
+  },
+
   // Methods of the fleet logic called one after another on the request's store, each its own piece of work.
   // Calls in one inner list are started together. A call that fails is answered with its message.
   async calls(store, { groups }, env) {

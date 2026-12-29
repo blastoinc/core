@@ -64,17 +64,39 @@ const workerEntry = (mysql, host) => `
       const url = new URL(request.url)
       if (url.hostname === ${JSON.stringify(host)}) request = new Request(${JSON.stringify(origin)} + url.pathname + url.search, request)
       ` : ""}
+      const fixtureUrl = new URL(request.url)
+      if (request.method === "GET" && fixtureUrl.pathname === "/__core-fixture/intake-object") {
+        const key = fixtureUrl.searchParams.get("key")
+        const object = key && await env.STORAGE_BUCKET.get(key)
+        if (!object) return new Response(null, { status: 404 })
+        const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", await object.arrayBuffer()))
+        const digest = Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("")
+        return Response.json({ contentType: object.httpMetadata?.contentType, size: object.size, digest })
+      }
+      const probe = request.headers.has("X-Fixture-Telemetry-Stream")
+      let read = false
+      if (probe) {
+        const body = new ReadableStream({ pull(controller) {
+          read = true
+          controller.enqueue(new TextEncoder().encode("{}"))
+          controller.close()
+        } }, { highWaterMark: 0 })
+        request = new Request(request.url, { method: request.method, headers: request.headers, body })
+      }
       const response = await worker.fetch(request, named(env), ctx)
       if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " worker-" + response.status)
-      return response
+      if (!probe) return response
+      const headers = new Headers(response.headers)
+      headers.set("X-Fixture-Body-Read", String(read))
+      return new Response(response.body, { status: response.status, headers })
     },
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-export function directWorker(name, backend, trace = false, host) {
+export function directWorker(name, backend, telemetryStream = false, trace = false, host) {
   const mysql = backend === "mysql"
   return {
-    name, modules: [...(mysql || trace || host ? [{ type: "ESModule", path: "entry.js", contents: workerEntry(mysql, host) }] : []),
+    name, modules: [...(mysql || telemetryStream || trace || host ? [{ type: "ESModule", path: "entry.js", contents: workerEntry(mysql, host) }] : []),
       ...modules(bundle())],
     compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
     d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
@@ -90,7 +112,9 @@ export async function fixtureSql(t, backend, mf, name) {
     return async (text, params = []) => (await connection.query(text, params))[0]
   }
   const db = await mf.getD1Database("DB", name)
-  for (const statement of schema("d1")) await db.prepare(statement).run()
+  const migrations = schema("d1")
+  for (let start = 0; start < migrations.length; start += 24)
+    await db.batch(migrations.slice(start, start + 24).map(statement => db.prepare(statement)))
   return async (text, params = []) => (await db.prepare(text).bind(...params).all()).results
 }
 
@@ -128,7 +152,7 @@ function loopback(endpoint, { method, body, headers, signal }, trace) {
   })
 }
 
-export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings, outbound, httpDispatch = false } = {}) {
+export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings, outbound, httpDispatch = false, telemetryStream = false } = {}) {
   const trace = httpDispatch && process.env.CI === "true"
   const traces = new Map()
   let traceId = 0
@@ -141,7 +165,7 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
     const host = httpDispatch && httpTargets.includes(name) ? fixtureHost(name) : undefined
     const routes = [...(name === "object" ? ["core.test/*"] : []), ...(host ? [host + "/*"] : [])]
     return {
-      ...directWorker(name, backend, trace, host),
+      ...directWorker(name, backend, telemetryStream, trace, host),
       ...(routes.length ? { routes } : {}),
       outboundService: async request => {
         if (github && new URL(request.url).origin === "https://api.github.com") return github(request)
@@ -172,7 +196,7 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
     { ...shared("unknown"), bindings: { ...bindings, BLASTO_SERVE_FROM: "d1" },
       durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
   ] })
-  t.after(() => mf.dispose())
+  t.after(() => httpDispatch ? withinFixtureDeadline(() => mf.dispose(), 15_000, "Fixture Worker shutdown timed out") : mf.dispose())
   const fixtureQuery = await fixtureSql(t, backend, mf, "object")
   const sql = httpDispatch ? (statement, params) =>
     withinFixtureDeadline(() => fixtureQuery(statement, params), 30_000, "Fixture database query timed out") : fixtureQuery
@@ -193,14 +217,15 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
           30_000, label + " timed out")
         } catch (error) {
           if (id && (error?.name === "FixtureTimeout" || init.signal?.reason?.name === "TimeoutError")) {
+            const stage = stages.join(" -> ") || "none"
+            if (backend === "d1") throw new Error(`${label} timed out (${stage})`, { cause: error })
             const store = await withinFixtureDeadline(async () => {
               await fixtureQuery("SELECT 1 AS ready")
-              if (backend !== "mysql") return "ready"
               const status = await fixtureQuery("SHOW GLOBAL STATUS WHERE Variable_name IN (" +
                 "'Threads_connected','Max_used_connections','Connection_errors_max_connections')").catch(() => [])
               return ["ready", ...status.map(row => row.Variable_name + "=" + Number(row.Value))].join(", ")
             }, 2000, "Database probe timed out").catch(failure => failure.name === "FixtureTimeout" ? "timed out" : "failed")
-            throw new Error(`${label} timed out (${stages.join(" -> ") || "none"}, database ${store})`, { cause: error })
+            throw new Error(`${label} timed out (${stage}, database ${store})`, { cause: error })
           }
           throw error
         } finally {
@@ -222,6 +247,7 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
   }
   const object = await sender("object"), database = await sender("database"), unknown = await sender("unknown")
   const late = await sender("late"), stale = await sender("stale")
+  const raw = async (name, path, init) => (await mf.getWorker(name)).fetch("https://core.test" + path, init)
   const call = (method, step, body, send = object) =>
     send("/api/migration/" + step, { method, body: method === "POST" ? body ?? {} : undefined, headers: { "X-Blasto-Migration-Secret": secret } })
   const run = async (...args) => {
@@ -231,5 +257,6 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
   const tick = async (name = "database") => (await mf.getWorker(name)).scheduled({ cron: "* * * * *" })
   const mark = async () => (await sql("SELECT v FROM core_meta WHERE k='moved'")).map(row => JSON.parse(row.v))
   const browser = (path, init) => mf.dispatchFetch("https://core.test" + path, init)
-  return { object, database, unknown, late, stale, call, run, sql, tick, mark, browser, request }
+  const getObject = async key => (await mf.getR2Bucket("STORAGE_BUCKET", "object")).get(key)
+  return { object, database, unknown, late, stale, call, run, sql, tick, mark, browser, request, raw, getObject }
 }
