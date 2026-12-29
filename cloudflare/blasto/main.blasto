@@ -6,7 +6,7 @@ import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 import { assetCache, assetSeen, authorize, accessHandles, chatSetting, theme, themeCookie } from "./access.blasto";
 import { roleCatalog, appAccess, permissions, accessChange, credentialChange, keepsOwner, appId, userId, appGrant, userRecord, nodeAccess, projectRoles } from "./rbac.blasto";
 import { mfaPolicy, mfaDecision, mfaFlags, mfaCounter, mfaAttempt } from "./mfa.blasto";
-import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseRoute, licenseInput, licenseReady, licenseCache, licenseManifest } from "./licensing.blasto";
+import { licenseAnswer, licenseClear, licenseFailure, licenseTime, licenseRoute, licenseInput, licenseReady, licenseCache, licenseManifest } from "./licensing.blasto";
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
@@ -262,16 +262,24 @@ test(withdrawOwnerApps("viewer\ntrue\n\nadmin\tadmin\ttrue\ttrue\nbots\tviewer\t
 test(withdrawOwnerApps("viewer\ntrue\nadmin\nadmin\tadmin\ttrue\ttrue") === "[\"admin\"]");
 
 // Policy decisions. test/blasto_policy.test.mjs asks the shipped program the same questions.
-test(licenseUnavailable("read_error") === true);
-test(licenseUnavailable("malformed_json") === false);
-test(licenseUnavailable("0") === true);
-test(licenseUnavailable("399") === true);
-test(licenseUnavailable("400") === false);
-test(licenseUnavailable("402") === false);
-test(licenseUnavailable("500") === true);
-test(licenseUnavailable("300") === true);
-test(licenseUnavailable("408") === true);
-test(licenseUnavailable("429") === true);
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s1:0\",\"/json\":\"t\"}") === "unavailable");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:300\",\"/json\":\"t\"}") === "unavailable");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:399\",\"/json\":\"t\"}") === "unavailable");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:408\",\"/json\":\"t\"}") === "unavailable");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:429\",\"/json\":\"t\"}") === "unavailable");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:500\",\"/json\":\"t\"}") === "unavailable");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:503\",\"/json\":\"t\"}") === "unavailable");
+test(licenseAnswer("{\"\":\"o3\",\"/status\":\"s3:200\",\"/json\":\"f\",\"/interrupted\":\"t\"}") === "unavailable");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:200\",\"/json\":\"f\"}") === "malformed");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:200\",\"/json\":\"t\"}") === "approved");
+test(licenseAnswer("{\"\":\"o3\",\"/status\":\"s3:200\",\"/json\":\"t\",\"/denied\":\"t\"}") === "denied");
+test(licenseAnswer("{\"\":\"o3\",\"/status\":\"s3:200\",\"/json\":\"t\",\"/code\":\"s23:machine_already_claimed\"}") === "claim");
+test(licenseAnswer("{\"\":\"o3\",\"/status\":\"s3:402\",\"/json\":\"t\",\"/code\":\"s17:transfer_cooldown\"}") === "claim");
+test(licenseAnswer("{\"\":\"o3\",\"/status\":\"s3:503\",\"/json\":\"t\",\"/code\":\"s17:transfer_cooldown\"}") === "unavailable");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:402\",\"/json\":\"t\"}") === "denied");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:402\",\"/json\":\"f\"}") === "denied");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:400\",\"/json\":\"t\"}") === "refused");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:403\",\"/json\":\"f\"}") === "refused");
 test(licenseTime("300000 0 1") === true);
 test(licenseTime("300001 0 1") === false);
 test(licenseTime("0 1 1") === false);
@@ -3149,7 +3157,7 @@ function main(op: string, value: string): void {
     if (op === "mfaFlags") { console.log(mfaFlags(value)); }
     if (op === "mfaCounter") { console.log(mfaCounter(value)); }
     if (op === "mfaAttempt") { console.log(mfaAttempt(value)); }
-    if (op === "licenseUnavailable") { console.log(licenseUnavailable(value)); }
+    if (op === "licenseAnswer") { console.log(licenseAnswer(value)); }
     if (op === "licenseClear") { console.log(licenseClear(value)); }
     if (op === "licenseFailure") { console.log(licenseFailure(value)); }
     if (op === "licenseRoute") { console.log(licenseRoute(value)); }

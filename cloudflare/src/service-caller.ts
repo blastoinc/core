@@ -1,16 +1,16 @@
 /** A service did not do what was asked. The message is safe to log: it never holds a key, an address or a message. */
 export class ServiceError extends Error {}
 
-type Run = (program: WebAssembly.Module, args: string[], env: Record<string, string>) => Promise<string>
+type Run = (program: WebAssembly.Module, args: string[], env: Record<string, unknown>) => Promise<string>
 type Failure = new (message: string, stderr: string, cause: unknown) => Error
 
 /**
  * Let a Blasto services program make one call to another service. Pass passwords, keys and tokens in env, where only
- * the compiled host reads them. A refusal throws ServiceError. A program that stops, or prints anything but
+ * the compiled host reads them. A private link to another Worker goes there too. A refusal throws ServiceError. A program that stops, or prints anything but
  * {"ok":...} or {"error":"reason"}, throws the Worker's own runtime error and fails closed.
  */
 export const serviceCaller = (run: Run, program: WebAssembly.Module, RuntimeError: Failure) =>
-  async (op: string, value: Record<string, string>, env: Record<string, string> = {}): Promise<unknown> => {
+  async (op: string, value: Record<string, string | boolean>, env: Record<string, unknown> = {}): Promise<unknown> => {
     let answer: { ok?: unknown, error?: unknown }
     try {
       answer = JSON.parse(await run(program, [op, JSON.stringify(value).replaceAll("\0", "")], env))
