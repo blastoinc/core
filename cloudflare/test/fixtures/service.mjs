@@ -222,14 +222,15 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, workspa
           30_000, label + " timed out")
         } catch (error) {
           if (id && (error?.name === "FixtureTimeout" || init.signal?.reason?.name === "TimeoutError")) {
+            const stage = stages.join(" -> ") || "none"
+            if (backend === "d1") throw new Error(`${label} timed out (${stage})`, { cause: error })
             const store = await withinFixtureDeadline(async () => {
               await fixtureQuery("SELECT 1 AS ready")
-              if (backend !== "mysql") return "ready"
               const status = await fixtureQuery("SHOW GLOBAL STATUS WHERE Variable_name IN (" +
                 "'Threads_connected','Max_used_connections','Connection_errors_max_connections')").catch(() => [])
               return ["ready", ...status.map(row => row.Variable_name + "=" + Number(row.Value))].join(", ")
             }, 2000, "Database probe timed out").catch(failure => failure.name === "FixtureTimeout" ? "timed out" : "failed")
-            throw new Error(`${label} timed out (${stages.join(" -> ") || "none"}, database ${store})`, { cause: error })
+            throw new Error(`${label} timed out (${stage}, database ${store})`, { cause: error })
           }
           throw error
         } finally {

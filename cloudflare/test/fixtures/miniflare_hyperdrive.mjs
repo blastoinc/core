@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { createRequire, registerHooks } from "node:module"
 import { pathToFileURL } from "node:url"
 
-// Miniflare 4.20260426.0 pipes local Hyperdrive's plain TCP sockets without error handlers.
+// The pinned Miniflare version pipes local Hyperdrive's plain TCP sockets without error handlers.
 // Propagate a reset to the other socket so the Worker sees the failure and Node can finish the test.
 if (process.env.MYSQL_TEST_URL) {
   const miniflare = pathToFileURL(createRequire(import.meta.url).resolve("miniflare")).href
@@ -21,7 +21,7 @@ if (process.env.MYSQL_TEST_URL) {
   registerHooks({ load(url, context, nextLoad) {
     if (url !== miniflare) return nextLoad(url, context)
     const { version } = JSON.parse(readFileSync(new URL("../../package.json", url), "utf8"))
-    if (version !== "4.20260426.0") return nextLoad(url, context)
+    if (version !== "4.20260730.0") return nextLoad(url, context)
     const source = readFileSync(new URL(url), "utf8"), start = source.indexOf(pipe)
     if (start === -1 || start !== source.lastIndexOf(pipe))
       throw new Error("Review the local Hyperdrive socket cleanup for this Miniflare version")
