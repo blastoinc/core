@@ -250,6 +250,7 @@ jobs:
       - name: Verify GitHub repository and pull request operations on D1 and MySQL
         working-directory: cloudflare
         env:
+          CORE_TEST_MINIFLARE_JULY: "1"
           MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core_connectors
         run: |
           for backend in d1 mysql; do
