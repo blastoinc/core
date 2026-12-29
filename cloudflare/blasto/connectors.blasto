@@ -942,24 +942,6 @@ export function connectorRenewed(value: string): string {
     return yes(m, "/saved") && yes(m, "/same") ? "replace" : "keep";
 }
 
-/// Send provider work only for the account version checked by the request and, for a share, its live unchanged grant.
-export function connectorProviderDispatch(value: string): boolean {
-    const m = parsed(value);
-    const kind = text(m, "/kind");
-    if (!["accounts", "custom", "saved"].includes(kind) || !yes(m, "/present") || !yes(m, "/same_version") ||
-        !isFlag(m, "/shared")) { return false; }
-    return !yes(m, "/shared") || (yes(m, "/recipient_allowed") && yes(m, "/grant_live") && yes(m, "/grant_unchanged"));
-}
-
-/// Update only a writable account whose current credential generation is still the one used by the provider.
-export function connectorProviderWrite(value: string): string {
-    const m = parsed(value);
-    const kind = text(m, "/kind");
-    if ((kind !== "accounts" && kind !== "custom") || !yes(m, "/present") || !yes(m, "/same_generation") ||
-        !isFlag(m, "/replacement")) { return ""; }
-    return yes(m, "/replacement") ? "replace" : "remove";
-}
-
 /// When a new grant ends: {"expires_at":...} in seconds, or null when the sign-in server does not say. The end of the
 /// grant it replaces plays no part, because keeping it would renew the new grant on every request.
 export function connectorExpiry(value: string): string {
@@ -1094,12 +1076,6 @@ export function connectorReturn(answer: string): string {
     if (!answer.startsWith("GET oauth/")) { return ""; }
     if (answer.endsWith("/callback 200")) { return "/?oauth=connected#settings"; }
     return answer.endsWith("/callback 400") ? "/?oauth=connect#settings" : "";
-}
-
-/// A consent callback still belongs to the active user and the client that made its request.
-export function connectionCallback(value: string): boolean {
-    const m = parsed(value);
-    return yes(m, "/active") && yes(m, "/same_client");
 }
 
 /// A company ID that came back from a QuickBooks sign-in. Other providers have none.

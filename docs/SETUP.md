@@ -80,7 +80,7 @@ Open **Setup Walkthrough**. Refresh to check the current backend and worker hear
 
 ### Choose a database
 
-Setup offers **Hyperdrive with MySQL** (`hyperdrive_mysql`) and **D1** (`d1`). We recommend Hyperdrive with MySQL because it is more reliable than D1. D1 is fine for many deployments. Core keeps queues, leases, settings and accounts in its built-in store and uses the database for checkpoints and fleet snapshots.
+Setup offers **Hyperdrive with MySQL** (`hyperdrive_mysql`) and **D1** (`d1`). We recommend Hyperdrive with MySQL because it is more reliable than D1. D1 is fine for many deployments. Core keeps queues, leases, settings and accounts in its built-in store and uses the database for conversation checkpoints. A self-hosted Python server also saves fleet snapshots there.
 
 If you used the stack installer, the database is already set up and you can skip these steps. To configure it by hand:
 

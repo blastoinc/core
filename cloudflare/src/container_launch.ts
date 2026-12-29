@@ -10,9 +10,3 @@ export async function launchWorkerContainer(env: Env, node: Record<string, any>,
     BLASTO_NODE_MAX_JOBS: String(node.max_concurrency), BLASTO_NODE_REPO: node.repo || "",
   })
 }
-
-export async function stopWorkerContainer(env: Env, node: string) {
-  const binding = env.CORE_CONTAINER ?? env.FOREMAN_CONTAINER
-  if (!binding) throw new Error("container binding unavailable")
-  await binding.get(binding.idFromName(node)).stop()
-}

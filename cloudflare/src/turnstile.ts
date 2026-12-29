@@ -60,11 +60,7 @@ export function widget(env: TurnstileEnv, action: string) {
 const policy = (path: string, password: boolean) =>
   verdict<{ limit: number; counted: boolean; action: string }>("turnstilePath", { path, password })
 
-export interface AttemptCounter {
-  (scope: string, ip: string, path: string, limit: number): boolean | Promise<boolean>
-}
-
-export function attemptWindow(hits: unknown, now: number, limit: number) {
+function attemptWindow(hits: unknown, now: number, limit: number) {
   const outcome = verdict<{ allowed: boolean; hits: number[]; expires: number } | null>("turnstileAttempt", { hits, now, limit })
   if (!outcome) throw new BlastoRuntimeError("invalid form rate limit state")
   return outcome
@@ -101,10 +97,9 @@ export async function verifyTurnstile(token: unknown, env: TurnstileEnv, ip: str
 }
 
 export async function guard(path: string, data: Record<string, unknown> | null, env: TurnstileEnv, ip: string,
-                            hostname: string, lang: Language, scope: string, passwordGrant = false,
-                            count: AttemptCounter = allow) {
+                            hostname: string, lang: Language, scope: string, passwordGrant = false) {
   const { limit, counted, action } = policy(path, passwordGrant)
-  if (counted && !await count(scope, ip, path, limit))
+  if (counted && !allow(scope, ip, path, limit))
     return failure(429, "RATE_LIMITED", lang, "too_many_attempts")
   if (!action) return null
   const checked = await verifyTurnstile(data?.[TOKEN], env, ip, action, hostname)

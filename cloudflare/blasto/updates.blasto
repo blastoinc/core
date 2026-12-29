@@ -76,7 +76,6 @@ export function deployDispatchOutcome(value: string): string {
     const m = parsed(value);
     if (yes(m, "/no_token")) { return "{\"state\":\"failed\",\"key\":\"deploy_connect\"}"; }
     if (!yes(m, "/prepared") || !isWhole(m, "/status")) {
-        if (yes(m, "/prepared") && yes(m, "/database")) { return "null"; }
         return "{\"state\":\"failed\",\"key\":\"deploy_error\"}";
     }
     const workflow = text(m, "/method") === "workflow";
@@ -86,15 +85,7 @@ export function deployDispatchOutcome(value: string): string {
         return "{\"state\":\"failed\",\"key\":" + quoted(key) + ",\"value\":" + quoted(status.toString()) + "}";
     }
     if (!workflow) { return "{\"key\":\"deploy_build\"}"; }
-    if (yes(m, "/database")) { return "null"; }
     return "{\"key\":\"deploy_wait\",\"after\":" + whole(m, "/after", 0).toString() + "}";
-}
-
-/// A decision after reloading the saved deployment, including changes made by a concurrent status poll.
-export function deployAcknowledgment(value: string): string {
-    const m = parsed(value);
-    if (yes(m, "/conflict") && yes(m, "/same_revision")) { return "conflict"; }
-    return yes(m, "/same_deployment") ? "latest" : "original";
 }
 
 // Updates of the whole stack. src/stack_updates.ts stores what the installer on the customer's computer reports. Keep in step

@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 54,
+  "revision": 55,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -84,17 +84,9 @@
         "MFA is optional by default. Trust and Guardrails, Vibe, and owner or admin API calls succeed without a second factor unless the saved MFA policy explicitly requires it.",
         "Where MFA policy requires it, no session is issued before the second factor passes.",
         "Secrets are redacted from responses and never logged.",
-        "Connections OAuth in database mode keeps the existing state cookie and same-origin continuation. A callback POST commits consumption of its pending state before sending the authorization code to the provider. Core checks the original user and current client configuration before it saves the grant encrypted.",
-        "Hub OAuth also commits its pending state consumption before an authenticated callback exchanges a code. GET keeps its browser redirect and POST keeps its JSON result. Core checks the original user and the current provider or custom client before saving credentials.",
-        "Hub provider requests in database mode commit Trust admission before dispatch and keep their result through local retries. A per-account lease guards OAuth refresh and revoke. After Core acquires the lease, the Blasto dispatch rule checks for the same account version and any applicable sharing grant. An account edit fences any later credential write from the previous generation.",
-        "Shared connector actions in database mode commit their request history before dispatch. Core checks the current owner, recipient and saved grant before dispatch and again before returning the provider result.",
-        "In database mode owner-authorized 1Password status, vault and item reads use the existing encrypted workspace configuration. The provider read is reused only while the current request still has the same authorization and connector configuration. Item responses contain metadata and flags for password and OTP presence.",
-        "In database mode model-server capacity is protected by the selected server revision when a reservation is created or released. Only the worker holding the reservation can release it.",
         "Broker codes require S256 and exact verified redirects. Core checks asymmetric signatures, client, instance, organization, time and nonce before sign-in.",
         "Core is the OpenID Connect provider for the stack. Apps never read Core cookies. Only confidential server apps may pass a password, through the password grant. Others use codes with S256, exact registered redirects, RS256 tokens that last five minutes and introspection.",
         "Each app request resolves the live session, the active user, the MFA policy and the app role. Ending a session or removing a role takes effect at the next refresh or introspection.",
-        "When the Worker serves from D1 or MySQL, introspection reads the current client, signing key and live identity records by their keys. Compiled Blasto checks account eligibility and selects when owner app defaults apply. Explicit app grants remain authoritative. Code redemption and refresh rotation spend a grant in the same atomic write as any replacement. Session revocation commits before the Worker sends back-channel logout.",
-        "When the Worker serves from D1 or MySQL, local connector catalogs, account settings, GitHub status, version-control bindings and AI settings use the same authenticated owner and project scope as the Durable Object. These settings requests read or save encrypted credentials without contacting the provider or renewing OAuth tokens.",
         "Turnstile is optional. With neither TURNSTILE_SITE_KEY nor TURNSTILE_SECRET_KEY, and TURNSTILE_REQUIRED unset, browser forms work without a token. Both keys enforce fail-closed verification of cf-turnstile-response, hostname and action. Partial config or TURNSTILE_REQUIRED=true with missing keys returns a server error. PKCE authorization_code and refresh_token grants stay unchanged. Password grants need a valid Turnstile token when Turnstile is enabled."
       ]
     },
@@ -275,7 +267,7 @@
     },
     {
       "id": "control-plane-release-check",
-      "rule": "Cloudflare Control Plane release checks read blastoinc/core with CORE_RELEASES_TOKEN when set, otherwise a Connections and Secrets GitHub token for project default. They never retry GitHub anonymously after 401 or 403. Missing or unauthorized tokens return a clear error that names the required access. Authorized database requests share completed lookups within their deployment and current credential scope. A refresh bypasses the cache. CORE_RELEASES_TOKEN is redacted and never logged.",
+      "rule": "Cloudflare Control Plane release checks read blastoinc/core with CORE_RELEASES_TOKEN when set, otherwise a Connections and Secrets GitHub token for project default. They never retry GitHub anonymously after 401 or 403. Missing or unauthorized tokens return a clear error that names the required access. CORE_RELEASES_TOKEN is redacted and never logged.",
       "severity": "must"
     },
     {
@@ -562,7 +554,7 @@
             "cached_tokens": { "type": "number" },
             "output_tokens": { "type": "number" }
           },
-          "notes": "Implemented. Reserve usage before each provider attempt and stop with cap_exceeded when a limit is reached. On D1 and MySQL, each reservation commits before its provider call. Core saves observed usage after the provider answers and checks the current caller and provider plan again before releasing the reply. A storage retry reuses the dispatched result within the request. Answers Blasto Pulse and Blasto Command Center in both runtimes. A service bearer acts as its user. Otherwise an app proves its confidential client secret with HTTP Basic and names a live Core session in X-Blasto-Session; Core checks the user, their role in that app and MFA as introspection does, and the app may ask only for its own task. Core selects the provider, model and destination: research uses OpenAI, then Anthropic; a turn uses OpenAI's Astra tier only. The user's own AI key applies before the installation's key. Trust caps, audit, redaction, prompt compression and the context ceiling apply. Errors are ok false, api_version, code and a localized error: 400 or 413 INVALID_REQUEST, 403 FORBIDDEN, 429 AI_BUSY, 502 AI_UNAVAILABLE, 503 AI_NOT_CONFIGURED."
+          "notes": "Implemented. Reserve usage before each provider attempt and stop with cap_exceeded when a limit is reached. Answers Blasto Pulse and Blasto Command Center in both runtimes. A service bearer acts as its user. Otherwise an app proves its confidential client secret with HTTP Basic and names a live Core session in X-Blasto-Session; Core checks the user, their role in that app and MFA as introspection does, and the app may ask only for its own task. Core selects the provider, model and destination: research uses OpenAI, then Anthropic; a turn uses OpenAI's Astra tier only. The user's own AI key applies before the installation's key. Trust caps, audit, redaction, prompt compression and the context ceiling apply. Errors are ok false, api_version, code and a localized error: 400 or 413 INVALID_REQUEST, 403 FORBIDDEN, 429 AI_BUSY, 502 AI_UNAVAILABLE, 503 AI_NOT_CONFIGURED."
         },
         {
           "method": "GET",
@@ -618,7 +610,7 @@
               "type": "array"
             }
           },
-          "notes": "Implemented. Unwrapped response (no ok/api_version/data envelope). Jobs, counts and active leases include only owned or explicitly granted jobs. Each node includes paused, true when that machine is held. The direct database Worker accepts limit (1 to 100) and cursor to page jobs and returns a next Link. With pagination, counts describe the jobs on that page."
+          "notes": "Implemented. Unwrapped response (no ok/api_version/data envelope). Jobs, counts and active leases include only owned or explicitly granted jobs. Each node includes paused, true when that machine is held."
         },
         {
           "method": "GET",
@@ -1031,7 +1023,7 @@
               "description": "Project id, as query or body field; defaults to \"default\"."
             }
           },
-          "notes": "Implemented. Server-sent events (text/event-stream). The direct database Worker polls the project and global revisions once per second and closes the stream after 55 seconds. It keeps the data: connected and data: update frames."
+          "notes": "Implemented. Server-sent events (text/event-stream), not JSON."
         },
         {
           "method": "POST",
@@ -1330,7 +1322,7 @@
               "description": "Optional case-insensitive substring filter on full_name."
             }
           },
-          "notes": "Implemented. Lists repositories visible to the selected GitHub account, from Connections or, when none matches there, from the user's Connectors. Every /api/github/ request, including GET, first renews a GitHub sign-in that expires within a minute. The direct database Worker caches results for five minutes per user and connection. When a cached result expires, Core serves it while a single refresher fetches new results under a 60-second lease. Optional q filters full_name. Each item keeps full_name, private and html_url, and adds name, owner and default_branch when GitHub returns them. Used by Blasto Vibe and Core Settings."
+          "notes": "Implemented. Lists repositories visible to the selected GitHub account, from Connections or, when none matches there, from the user's Connectors. Every /api/github/ request, including GET, first renews a GitHub sign-in that expires within a minute. Optional q filters full_name. Each item keeps full_name, private and html_url, and adds name, owner and default_branch when GitHub returns them. Used by Blasto Vibe and Core Settings."
         },
         {
           "method": "POST",
@@ -1373,7 +1365,7 @@
               "description": "Connection to use; defaults to the project's account."
             }
           },
-          "notes": "Implemented. Creates a repository with the selected GitHub account token, chosen as in GET /api/github/repos. A successful creation invalidates the direct database Worker's list for that connection. Returns HTTP 201 with repo, full_name, private and html_url. Invalid names return 400. Missing GitHub credentials return 403. GitHub validation failures return 422."
+          "notes": "Implemented. Creates a repository with the selected GitHub account token, chosen as in GET /api/github/repos. Returns HTTP 201 with repo, full_name, private and html_url. Invalid names return 400. Missing GitHub credentials return 403. GitHub validation failures return 422."
         },
         {
           "method": "GET",
@@ -2033,7 +2025,7 @@
             "messages": { "type": "array", "required": true }
           },
           "response_fields": { "choices": { "type": "array" } },
-          "notes": "Serve approved HTTP providers through Core using a live lease and the job owner's effective credential. Restrict destinations, models and permissions and reserve model.infer usage before dispatch. When Core serves from D1 or MySQL, admission checks the current node, token and job revision in the same write as the reservation. Core accounts for observed usage and rechecks the lease before returning the reply. The provider's copy of messages follows the prompt-compression rule. See spec/ai-models.blastospec."
+          "notes": "Serve approved HTTP providers through Core using a live lease and the job owner's effective credential. Restrict destinations, models and permissions and reserve model.infer usage before dispatch. The provider's copy of messages follows the prompt-compression rule. See spec/ai-models.blastospec."
         },
         {
           "method": "POST",
@@ -2071,7 +2063,7 @@
           "method": "POST",
           "path": "/api/nodes/workers-ai",
           "auth": "worker_token",
-          "notes": "Implemented. Proxy model and messages with server-side Cloudflare credentials. Both runtimes accept lease_id for concurrent claims and select credentials from the live job. Without a claim, credentials belong to the worker token issuer. When Core serves from D1 or MySQL, the same transaction checks the live node and applicable lease or idle state and reserves usage before dispatch. Core accounts for observed usage and rechecks the worker before returning the reply. The provider's copy of messages follows the prompt-compression rule."
+          "notes": "Implemented. Proxy model and messages with server-side Cloudflare credentials. Both runtimes accept lease_id for concurrent claims and select credentials from the live job. Without a claim, credentials belong to the worker token issuer. The provider's copy of messages follows the prompt-compression rule."
         },
         {
           "method": "GET",
@@ -2481,7 +2473,7 @@
           "method": "GET",
           "path": "/api/workers",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. Lists workers. The direct database Worker accepts limit (1 to 100) and cursor and returns a next Link when there are more workers."
+          "notes": "Implemented in both runtimes. Lists workers."
         },
         {
           "method": "POST",
@@ -2529,7 +2521,7 @@
           "method": "POST",
           "path": "/api/sync/heartbeat",
           "auth": "bearer_or_session",
-          "notes": "Implemented. A synced worker reports in. The direct database Worker updates the report, changed jobs and event history atomically and returns remaining commands to the reporting worker in sequence order."
+          "notes": "Implemented. A synced worker reports in."
         }
       ]
     },
@@ -2588,7 +2580,7 @@
           "notes": "Planned: not implemented as of commit 7ccd181."
         },
         {"method": "GET", "path": "/api/storage/policy", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Returns the Worker storage rules."},
-        {"method": "GET", "path": "/api/files", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Lists the caller's object keys on the active backend. The direct database Worker keeps migrated local objects in the selected database and performs file I/O after authorizing the caller."},
+        {"method": "GET", "path": "/api/files", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Lists the caller's object keys on the active backend."},
         {"method": "PUT", "path": "/api/files/{key}", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Uploads one object for the authenticated user. Nested keys are allowed. Path traversal is rejected."},
         {"method": "GET", "path": "/api/files/{key}", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Downloads one object owned by the authenticated user."},
         {"method": "DELETE", "path": "/api/files/{key}", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Deletes one object owned by the authenticated user."}

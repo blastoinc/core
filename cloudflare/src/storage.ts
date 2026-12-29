@@ -26,14 +26,6 @@ export interface Config {
   replication?: string
 }
 
-export interface LocalObjects {
-  list(prefix: string): Promise<string[]>
-  exists(key: string): Promise<boolean>
-  read(key: string): Promise<string | undefined>
-  write(key: string, text: string): Promise<void>
-  remove(key: string): Promise<void>
-}
-
 export function validateConfig(input: Partial<Config>): Config {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw Error("invalid config")
   const cfg: Config = { database: "durable_object", objects: "local", ...input }
@@ -123,9 +115,6 @@ const decode = (value: string) => Uint8Array.from(atob(value), c => c.charCodeAt
 const base64 = (value: ArrayBufferLike) => btoa(String.fromCharCode(...new Uint8Array(value)))
 const url64 = (value: ArrayBufferLike) => base64(value).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "")
 
-/** The local format keeps one part per key and preserves empty objects. */
-export const localObjectParts = (body: string) => body.match(/[\s\S]{1,30000}/gu) ?? [""]
-
 async function googleToken(account: { client_email: string, private_key: string }) {
   const now = Math.floor(Date.now() / 1000)
   const aud = "https://oauth2.googleapis.com/token"
@@ -150,8 +139,7 @@ export class Storage {
   ttl: number
 
   constructor(private env: Env, private local: DurableObjectStorage, input: Partial<Config>,
-              nodes: Record<string, any> = {}, secrets: Record<string, string> = {}, ttl = 120,
-              private databaseLocal?: LocalObjects) {
+              nodes: Record<string, any> = {}, secrets: Record<string, string> = {}, ttl = 120) {
     this.config = validateConfig(input)
     this.nodes = nodes
     this.secrets = secrets
@@ -205,7 +193,6 @@ export class Storage {
   async list(prefix = "") {
     if (prefix) checkKey(prefix.replace(/\/$/, "") || prefix)
     if (this.config.objects === "local") {
-      if (this.databaseLocal) return this.databaseLocal.list(prefix)
       const parts = await this.local.list({ prefix: "object:" })
       const keys = new Set<string>()
       for (const name of parts.keys()) {
@@ -324,12 +311,6 @@ export class Storage {
       if (method === "DELETE") await bucket.delete(key)
       else await bucket.put(key, body!)
     } else {
-      if (this.databaseLocal) {
-        if (method === "GET") return this.databaseLocal.read(key)
-        if (method === "HEAD") return this.databaseLocal.exists(key)
-        if (method === "DELETE") return this.databaseLocal.remove(key)
-        return this.databaseLocal.write(key, body!)
-      }
       // Keep each Durable Object value below the per-key limit.
       const name = "object:" + key + ":"
       if (method === "GET") {
@@ -341,7 +322,7 @@ export class Storage {
       for (const part of old.keys()) await this.local.delete(part)
       if (method === "PUT") {
         let index = 0
-        for (const part of localObjectParts(body!))
+        for (const part of body!.match(/[\s\S]{1,30000}/gu) ?? [""])
           await this.local.put(name + String(index++).padStart(6, "0"), part)
       }
     }
@@ -357,22 +338,17 @@ export class Storage {
     return (this.env.querySQL ?? querySQL)(this.env.HYPERDRIVE, this.config.dialect ?? "postgres", sql, params)
   }
 
-  async save(table: "state" | "checkpoints" | "health", id: string, value: unknown) {
+  async saveCheckpoint(id: string, value: unknown) {
     if (this.config.database === "durable_object") return
     const mysql = this.config.database === "hyperdrive" && this.config.dialect === "mysql"
     const update = mysql ? "ON DUPLICATE KEY UPDATE data=VALUES(data)" : "ON CONFLICT(id) DO UPDATE SET data=excluded.data"
-    await this.query("INSERT INTO foreman_" + table + " (id,data) VALUES (?,?) " + update, [id, JSON.stringify(value)])
+    await this.query("INSERT INTO foreman_checkpoints (id,data) VALUES (?,?) " + update, [id, JSON.stringify(value)])
   }
 
   async test() {
     const column = this.config.database === "hyperdrive" && this.config.dialect === "mysql" ? "LONGTEXT" : "TEXT"
     if (this.config.database !== "durable_object")
-      for (const table of ["state", "checkpoints", "health"])
-        await this.query("CREATE TABLE IF NOT EXISTS foreman_" + table + " (id VARCHAR(128) PRIMARY KEY, data " + column + " NOT NULL)")
-    await this.testObjects()
-  }
-
-  async testObjects() {
+      await this.query("CREATE TABLE IF NOT EXISTS foreman_checkpoints (id VARCHAR(128) PRIMARY KEY, data " + column + " NOT NULL)")
     const key = "probe-" + crypto.randomUUID()
     await this.object(key, "PUT", "ok")
     try {

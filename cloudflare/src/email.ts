@@ -251,11 +251,10 @@ export async function deliver(env: MailEnv, config: Record<string, any>, to: str
 
 export type Notify = (owner: MailState, kind: keyof typeof subjects, message: string, category?: string) => void
 export function notifier(env: MailEnv, defer: (promise: Promise<boolean>) => void,
-                         fleet?: { get(id: string): any, put(id: string, value: unknown): void },
-                         sender = (to: string, kind: keyof typeof subjects, message: string) => send(env, to, kind, message, fleet)): Notify {
+                         fleet?: { get(id: string): any, put(id: string, value: unknown): void }): Notify {
   return (owner, kind, message, category) => {
     if (owner.email && (!category || owner.preferences?.[category] !== false))
-      defer(sender(owner.email, kind, message))
+      defer(send(env, owner.email, kind, message, fleet))
   }
 }
 

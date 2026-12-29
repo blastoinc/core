@@ -1,7 +1,7 @@
 // Remote desktop sessions and passkey prompts. src/remote_desktop.ts keeps the sealed session state.
 import {
     parsed, text, yes, given, isText, isList, isNumber, isWhole, amount, whole, units, choice, item, nonEmpty, listOf,
-    methodOf, pathOf, madeOf, numeric
+    methodOf, pathOf
 } from "./facts.blasto";
 
 export function measured(m: Map<string,string>, key: string, low: float, high: float, exact: boolean): boolean {
@@ -64,44 +64,6 @@ export function remoteRoute(request: string): string {
     if (method !== "POST") { return "405"; }
     if (path === "fill-credential") { return "fill"; }
     return ["focus", "control", "input", "pending"].includes(path) ? path : "404";
-}
-
-/// How long a remote frame remains available, in milliseconds. The next frame keeps its sequence.
-export function remoteFrameLifetime(): i64 { return 60000; }
-
-/// Immutable object keys carry a positive, safely representable publication deadline.
-export function remoteFrameDeadline(key: string): i64 {
-    const prefix = "@core/remote-frames/v1/";
-    if (!key.startsWith(prefix) || key.chars() !== prefix.chars() + 53) { return 0; }
-    const suffix = key.slice(prefix.chars(), key.chars());
-    const stamp = suffix.slice(0, 16);
-    if (!numeric(stamp) || suffix.slice(16, 17) !== "/") { return 0; }
-    const parts = suffix.slice(17, 53).split("-");
-    if (parts.length !== 5) { return 0; }
-    const sizes: i64[] = [8, 4, 4, 4, 12];
-    for (let i: i64 = 0; i < 5; i++) {
-        const part = parts.at(i) ?? "";
-        if (part.chars() !== (sizes.at(i) ?? 0) || !madeOf(part, "0123456789abcdef")) { return 0; }
-    }
-    const deadline = i64(stamp);
-    return deadline > 0 && deadline <= 9007199254740991 ? deadline : 0;
-}
-
-/// A valid frame pointer returns its deadline. The host verifies the object bytes against the digest.
-export function remoteFramePointer(value: string): i64 {
-    const m = parsed(value);
-    const sha = text(m, "/sha");
-    if (whole(m, "/bytes", 0) <= 0 || sha.chars() !== 64 || !madeOf(sha, "0123456789abcdef")) { return 0; }
-    return remoteFrameDeadline(text(m, "/key"));
-}
-
-/// An inline or external frame expires by its age. An external key can expire sooner.
-export function remoteFrameFresh(value: string): boolean {
-    const m = parsed(value);
-    const at = whole(m, "/at", -1);
-    const now = whole(m, "/now", -1);
-    return at > 0 && now >= 0 && now - at < remoteFrameLifetime() &&
-        (!given(m, "/until") || now < whole(m, "/until", 0));
 }
 
 /// Credentials come from 1Password or from a saved login, and only known fields are typed.

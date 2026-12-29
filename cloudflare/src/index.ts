@@ -7,18 +7,9 @@ import type { MailEnv } from "./email"
 import { DurableObject } from "cloudflare:workers"
 import { ForemanState } from "./core_do"
 import { metadata } from "./contract"
-import { queue, scheduled } from "./background"
-import type { OutboxMessage } from "./db/outbox_queue"
-import { direct } from "./db/direct"
-import { serves } from "./db/serve"
-import { StorageUnavailable, storageFailure } from "./db/store"
 export { ForemanState }
 
 export interface Env extends MailEnv, SignupEnv, TurnstileEnv {
-  CORE_JOBS?: Queue<OutboxMessage>
-  CORE_TELEMETRY?: Queue<OutboxMessage>
-  CORE_JOBS_DLQ?: Queue<OutboxMessage>
-  CORE_TELEMETRY_DLQ?: Queue<OutboxMessage>
   BLASTO_INTAKE_DEV?: string
   BLASTO_LICENSE_KEY?: string
   LICENSE_ED25519_PUBLIC_KEY?: string
@@ -55,8 +46,6 @@ export interface Env extends MailEnv, SignupEnv, TurnstileEnv {
   BLASTO_ANDROID_PACKAGES?: string
   BLASTO_ANDROID_SHA256?: string
   CORE_API_TOKEN?: string
-  /** Opens /api/migration/ for the move to the database. At least 32 characters. Deleted with the Durable Object. */
-  CORE_MIGRATION_SECRET?: string
   FOREMAN_API_TOKEN?: string
   ORIGIN_API_URL?: string
   GITHUB_CLIENT_ID?: string
@@ -100,21 +89,14 @@ export class ContainerWorker extends DurableObject<Env> {
 const telemetry = new TelemetryEdge()
 
 const worker = {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+  async fetch(request: Request, env: Env) {
     const url = new URL(request.url)
     const route = invoke("route", request.method + " " + url.pathname)
     if (route === "capabilities" &&
         !request.headers.has("X-Blasto-User-Id"))
       return Response.json(metadata)
     const namespace = env.CORE_STATE ?? env.FOREMAN_STATE
-    // Once the database holds Core's data the Durable Object, while it still exists, answers only the steps of the move.
-    const object = namespace && ((request: Request) => namespace.get(namespace.idFromName("default")).fetch(request))
-    let down: StorageUnavailable | undefined
-    const mode = await serves(env).catch(error => {
-      if (!(error instanceof StorageUnavailable)) throw error
-      down = error
-    })
-    const state = { fetch: mode === "object" ? object : (request: Request) => direct(request, env, ctx, object, down) }
+    const state = namespace.get(namespace.idFromName("default"))
     const answer = async (request: Request) => await publicAsset(request) ?? await state.fetch(request)
     if (env.BLASTO_LOCAL_MODE !== "true" || invoke("host", url.hostname) !== "true")
       return route === "telemetry" ? telemetry.forward(request, () => state.fetch(request)) : answer(request)
@@ -144,14 +126,10 @@ const worker = {
 }
 
 export default {
-  scheduled,
-  queue,
-  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+  async fetch(request: Request, env: Env) {
     try {
-      return await worker.fetch(request, env, ctx)
+      return await worker.fetch(request, env)
     } catch (error) {
-      // The database that holds Core's data cannot answer. Nothing else answers in its place.
-      if (error instanceof StorageUnavailable) return storageFailure(error)
       // A Blasto runtime failure (trap, bad module or invalid bridge output) is a server error.
       if (!isBlastoRuntimeError(error)) throw error
       logBlastoRuntimeError(error)

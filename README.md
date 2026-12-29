@@ -701,9 +701,9 @@ Uncomment the bindings you use and substitute your resource IDs.
 
 * **D1** - From `cloudflare/`, run `npx wrangler d1 migrations apply core --remote`.
   Standalone uses `CF_ACCOUNT_ID`, `D1_DATABASE_ID` and `CF_API_TOKEN`.
-  The migrations are in `migrations/d1`. They also create the `core_` tables for
-  [direct storage](docs/data-migrations.md#core-direct-storage-on-d1-or-mysql),
-  which the Worker does not use yet.
+  The migrations are in `migrations/d1`. The Worker keeps
+  [conversation checkpoints](docs/data-migrations.md#where-core-keeps-its-data-on-cloudflare)
+  there. Everything else stays in its Durable Object.
 * **Hyperdrive with MySQL** - From `cloudflare/`, run
   `npx wrangler hyperdrive create core --connection-string="mysql://USER:PASSWORD@HOST:3306/core" --caching-disabled`
   and add the returned ID. Disabled caching lets Core read a checkpoint right
@@ -719,8 +719,8 @@ Uncomment the bindings you use and substitute your resource IDs.
 * **Existing Hyperdrive deployments** - `main` can stay on `hyperdrive/index.js`
   or return to `src/index.ts`. Both load the same Worker.
 
-Test creates missing tables. External databases hold checkpoint records and
-fleet and health snapshots. The control plane retains lease coordination,
+Test creates missing tables. External databases hold checkpoint records.
+The Python server also saves fleet and health snapshots there. The control plane retains lease coordination,
 settings and latest pointers. Keep it and previous backends available when
 changing configuration so existing checkpoints remain readable.
 

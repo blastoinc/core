@@ -130,7 +130,7 @@ test("disk and TTL boundaries", () => {
   }
 })
 
-function fleetApi() {
+function fleetApi(env = {}) {
   const rows = new Map(), parts = []
   const sql = { exec(query, id, data) {
     if (query.startsWith("INSERT OR REPLACE INTO credentials")) rows.set(id, data)
@@ -139,7 +139,7 @@ function fleetApi() {
     if (query.startsWith("SELECT data FROM fleet")) return { toArray: () => parts }
     return { toArray: () => query.startsWith("SELECT data FROM credentials") && rows.has(id) ? [{ data: rows.get(id) }] : [] }
   } }
-  const handler = new ForemanState({ storage: { ...local(), sql, transactionSync: fn => fn() } }, { CORE_API_TOKEN: "admin-token", ...licenseEnv })
+  const handler = new ForemanState({ storage: { ...local(), sql, transactionSync: fn => fn() } }, { CORE_API_TOKEN: "admin-token", ...licenseEnv, ...env })
   async function api(path, body, status = 200, method = body ? "POST" : "GET", token = "admin-token", user) {
     const res = await handler.fetch(new Request("https://example.test/api/" + path, { method,
       body: JSON.stringify(body), headers: { Authorization: "Bearer " + token, ...(user && { "X-Blasto-User-Id": user }) } }))
@@ -151,7 +151,7 @@ function fleetApi() {
     assert.deepEqual(result.capabilities, metadata.capabilities)
     return result
   }
-  return { api, state: () => JSON.parse(parts.map(p => p.data).join("")) }
+  return { api, handler, state: () => JSON.parse(parts.map(p => p.data).join("")) }
 }
 
 test("model reservations cover the worker inference timeout and release capacity", async () => {
@@ -199,6 +199,26 @@ test("Worker endpoint envelopes and authorization", async () => {
   await api("state/checkpoints/t/latest", undefined, 404)
   await api("state/checkpoints", { scope_id: "t", diff: "edit" })
   assert.equal((await api("state/checkpoints/t/latest")).diff, "edit")
+})
+
+test("a selected database receives checkpoints and no copy of the fleet", async () => {
+  const saved = [], rows = new Map()
+  const querySQL = async (_, dialect, sql, params) => {
+    saved.push(sql)
+    if (sql.startsWith("INSERT")) rows.set(...params)
+    return sql.startsWith("SELECT") ? [{ data: rows.get(params[0]) }] : []
+  }
+  const { api, handler, state } = fleetApi({ BLASTO_DATABASE: "hyperdrive_mysql", HYPERDRIVE: {}, querySQL })
+  await handler.alarm()
+  assert.equal((await api("storage/config")).config.database, "hyperdrive")
+  await api("tasks/submit", { id: "kept", prompt: "work" })
+  await handler.alarm()
+  assert.ok(JSON.stringify(state()).includes("kept"))
+  assert.equal(rows.size, 0)
+  await api("state/checkpoints", { scope_id: "t", context_summary: "saved" })
+  assert.equal((await api("state/checkpoints/t/latest")).context_summary, "saved")
+  assert.equal(rows.size, 1)
+  assert.deepEqual(new Set(saved.flatMap(sql => sql.match(/foreman_\w+/g) ?? [])), new Set(["foreman_checkpoints"]))
 })
 
 // These mirror the dispatch tests in tests/test_resilience.py.

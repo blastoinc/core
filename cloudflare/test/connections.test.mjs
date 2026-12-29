@@ -175,6 +175,30 @@ test("GitHub OAuth callback is read-only until POST and repository selection use
   assert.deepEqual(connections.map(c => c.auth_mode), ["oauth", "api_key"])
 })
 
+test("a connection edited while its provider renews the sign-in keeps the edit", async t => {
+  const renewals = []
+  let edit
+  const request = worker(t, { GITHUB_CLIENT_ID: "client", GITHUB_CLIENT_SECRET: "client-secret" }, async req => {
+    if (!req.url.endsWith("/access_token")) return Response.json([])
+    const sent = await req.json()
+    if (sent.grant_type !== "refresh_token")
+      return Response.json({ access_token: "oauth-one1", refresh_token: "first-refresh", expires_in: 30 })
+    renewals.push(sent.refresh_token)
+    await edit()
+    return Response.json({ access_token: "oauth-two2", refresh_token: "second-refresh", expires_in: 3600 })
+  })
+  const start = await request("/api/connections/oauth/github/start", { account_label: "Team" })
+  const state = new URL((await start.json()).url).searchParams.get("state")
+  const cookie = start.headers.get("set-cookie").split(";")[0]
+  await request("/api/connections/oauth/github/callback?code=fake&state=" + state, {}, { cookie, status: 302, token: "" })
+  const saved = async () => (await (await request("/api/connections")).json()).connections
+  const [{ id }] = await saved()
+  edit = () => request("/api/connections/" + id, { account_label: "Renamed" }, { method: "PATCH" })
+  for (let i = 0; i < 2; i++) await request("/api/github/pulls/merge", { repo: "demo/app", number: 1, sha: "abc" })
+  assert.deepEqual(renewals, ["first-refresh"])
+  assert.deepEqual((await saved()).map(c => [c.account_label, c.masked_preview.GITHUB_TOKEN]), [["Renamed", "****two2"]])
+})
+
 test("Owner GitHub sign-in callbacks preserve the vault and use a POST to consume state", async t => {
   const request = worker(t, {}, req => {
     if (req.url.endsWith("/access_token")) return Response.json({ access_token: "sign-in-token" })

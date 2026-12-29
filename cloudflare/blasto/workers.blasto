@@ -82,30 +82,6 @@ export function syncReview(value: string): string {
     return "reset";
 }
 
-/// A reported ID may replace only its own project's job. Retire missing jobs assigned to this worker.
-export function syncStorageJobs(value: string): string {
-    const m = parsed(value);
-    if (!isList(m, "")) { return "[]"; }
-    let plan = "[";
-    for (let i: i64 = 0; i < units(m, ""); i++) {
-        const row = item("", i);
-        const scope = yes(m, row + "/owner") && yes(m, row + "/project");
-        const incoming = yes(m, row + "/incoming");
-        const assigned = yes(m, row + "/worker");
-        const action = incoming && !scope ? "conflict" : !scope || !assigned ? "outside" : incoming ? "keep" : "remove";
-        if (i > 0) { plan = plan + ","; }
-        plan = plan + quoted(action);
-    }
-    return plan + "]";
-}
-
-/// A heartbeat with the same snapshot and no pending changes only advances liveness.
-export function syncSnapshotUnchanged(value: string): boolean {
-    const m = parsed(value);
-    return yes(m, "/summary") && yes(m, "/job_count") && whole(m, "/job_changes", -1) === 0 &&
-        whole(m, "/events", -1) === 0 && whole(m, "/ack", -1) === 0 && whole(m, "/commands", -1) === 0;
-}
-
 /// How much synced event history Core keeps.
 export function syncEventLimit(value: string): string {
     return value === "" ? "2000" : "";

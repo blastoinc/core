@@ -83,18 +83,7 @@ export interface PendingConnection {
   options: Record<string, unknown>
   verifier?: string
   sealed?: { iv: string; data: string; local?: boolean }
-  client_digest?: string
 }
-
-/** A database callback consumes its state before it sends the one-use code. */
-export interface OAuthExchangeEffects<Pending> {
-  pending(key: string): Pending | undefined
-  exchange(key: string, pending: Pending, fingerprint: string, consume: () => Promise<void> | void,
-    perform: () => Promise<Grant>): Promise<Grant>
-  saved(user: string): void
-}
-
-export type ConnectionOAuthEffects = OAuthExchangeEffects<PendingConnection>
 
 function grant(result: TokenResponse, previous?: Grant): Grant {
   const out: Grant = { access_token: result.access_token! }
