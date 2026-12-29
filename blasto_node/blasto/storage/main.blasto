@@ -1,0 +1,89 @@
+import { readBase64, readText, writeBase64, writeText } from "blasto:fs";
+import { getBytes as download, requestBytes, requestFull as call } from "blasto:http";
+import { get } from "blasto:json";
+import { execute, query } from "blasto:mysql";
+import { delete as removeObject, getBytes, put, requestFull } from "blasto:s3";
+
+// Keeps Blasto Node's files in S3, R2 or Google Cloud Storage and its records in MySQL. ../../storage.py checks the settings first.
+// The keys stay in environment variables. The compiled calls read them, and this program never does.
+interface File { place: string; key: string; path: string; }
+
+/// What the status of an answer means for a file.
+export function outcome(status: string): string {
+    if (["200", "201", "204", "206", "416"].includes(status)) { return "ok"; }
+    return status === "404" ? "missing" : "failed";
+}
+test(outcome("200") === "ok");
+test(outcome("204") === "ok");
+test(outcome("206") === "ok");
+// An empty file has no first byte, but it is there.
+test(outcome("416") === "ok");
+test(outcome("404") === "missing");
+test(outcome("403") === "failed");
+test(outcome("302") === "failed");
+test(outcome("") === "failed");
+
+/// A file name can hold only letters, digits, dots, dashes, underscores and slashes, so it needs no encoding.
+export function address(place: string, key: string): string { return place + "/" + key; }
+test(address("https://storage.example.org/cafe", "menus/today.txt") === "https://storage.example.org/cafe/menus/today.txt");
+
+function done(reply: string): string { return reply === "OK" ? "ok" : "failed"; }
+test(done("OK") === "ok");
+test(done("no") === "failed");
+
+function replied(reply: string): string { return outcome(get(reply, "/status") ?? ""); }
+
+// S3, R2 and any server that speaks the same language, with a signed request.
+function signed(op: string, file: File): string {
+    if (op === "put") {
+        return done(put(file.place, file.key, readBase64(file.path),
+            { headers: { "Content-Type": "application/octet-stream;base64" }, timeoutMs: 60000, allowHttp: true }));
+    }
+    if (op === "get") {
+        return done(writeBase64(file.path, getBytes(file.place, file.key, { timeoutMs: 60000, allowHttp: true })));
+    }
+    if (op === "head") {
+        return replied(requestFull("GET", address("/" + file.place, file.key), "",
+            { headers: { "Range": "bytes=0-0" }, timeoutMs: 60000, allowHttp: true }));
+    }
+    return done(removeObject(file.place, file.key, { timeoutMs: 60000, allowHttp: true }));
+}
+
+// Google Cloud Storage with an access token.
+function google(op: string, file: File): string {
+    const url = address(file.place, file.key);
+    if (op === "put") {
+        return replied(requestBytes("PUT", url, readBase64(file.path), { bearerEnv: "STORAGE_TOKEN", timeoutMs: 60000 }));
+    }
+    if (op === "get") {
+        return done(writeBase64(file.path, download(url, { bearerEnv: "STORAGE_TOKEN", timeoutMs: 60000 })));
+    }
+    if (op === "head") { return replied(call("HEAD", url, "", { bearerEnv: "STORAGE_TOKEN", timeoutMs: 60000 })); }
+    return replied(call("DELETE", url, "", { bearerEnv: "STORAGE_TOKEN", timeoutMs: 60000 }));
+}
+
+// One SQL statement. The file holds its values as a JSON list, and then the rows of a query.
+function sql(op: string, statement: string, path: string): string {
+    const values = readText(path);
+    if (op === "query") { return done(writeText(path, query(statement, values))); }
+    return execute(statement, values) === "" ? "failed" : "ok";
+}
+
+export function known(service: string, op: string): boolean {
+    if (service === "mysql") { return ["query", "execute"].includes(op); }
+    return ["s3", "gcs"].includes(service) && ["put", "get", "head", "delete"].includes(op);
+}
+test(known("s3", "put") === true);
+test(known("gcs", "delete") === true);
+test(known("s3", "list") === false);
+test(known("mysql", "query") === true);
+test(known("mysql", "put") === false);
+test(known("azure", "get") === false);
+
+function main(service: string, op: string, place: string, key: string, path: string): void {
+    const file: File = { place: place, key: key, path: path };
+    if (!known(service, op)) { console.log("failed"); }
+    else if (service === "mysql") { console.log(sql(op, place, path)); }
+    else if (service === "s3") { console.log(signed(op, file)); }
+    else { console.log(google(op, file)); }
+}
