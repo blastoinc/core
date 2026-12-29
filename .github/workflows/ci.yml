@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        copy: [1]
+        copy: [1, 2]
     defaults:
       run:
         working-directory: cloudflare
@@ -21,25 +21,20 @@ jobs:
         with:
           node-version: 22
       - run: npm ci --ignore-scripts && npm rebuild workerd esbuild
-      - run: |
-          sudo apt-get update -qq; sudo apt-get install -y -qq gdb strace | tail -2
-          uname -a; nproc; free -m; lscpu | grep -E 'Model name|Flags' | cut -c1-200
-          failed=0
-          for i in $(seq 1 15); do
-            CI=true CORE_TEST_MINIFLARE_JULY=1 MYSQL_TEST_URL="" timeout --kill-after=5s 100s node --import ./test/fixtures/miniflare_hyperdrive.mjs \
-              --test --test-force-exit --test-name-pattern '^Hub OAuth spends .* on d1$' test/connector_oauth_direct.test.mjs > run.log 2>&1 &
-            test=$!
-            for s in $(seq 1 25); do sleep 1; kill -0 $test 2>/dev/null || break; done
-            if kill -0 $test 2>/dev/null; then
-              echo "== run $i still going after 25 s"
-              pid=$(pgrep -x workerd | head -1)
-              cat /proc/$pid/stat | cut -d' ' -f14,15; sleep 2; cat /proc/$pid/stat | cut -d' ' -f14,15
-              sudo timeout 3 strace -c -f -p $pid 2>&1 | head -12
-              sudo timeout 40 gdb -p $pid -batch -ex 'thread apply all bt 25' 2>&1 | grep -vE '^\[|warning' | cut -c1-260 | head -80
-              for k in 1 2 3; do sudo timeout 30 gdb -p $pid -batch -ex 'bt 12' 2>/dev/null | grep '^#' | cut -c1-200; echo; done
-            fi
-            if wait $test; then echo "run $i passed"; else
-              echo "== run $i failed"; grep -E 'PROBE|error:' run.log | tail -8 | cut -c1-9000; failed=$((failed+1)); [ $failed -ge 2 ] && break
-            fi
+      - env:
+          CORE_TEST_MINIFLARE_JULY: "1"
+          MYSQL_TEST_URL: ""
+        run: |
+          try() { # label, file, pattern
+            if timeout --kill-after=5s 100s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
+              --test-name-pattern "$3" "test/$2" > run.log 2>&1; then echo "RESULT $1 pass $(grep -c '^ok' run.log)"; else echo "RESULT $1 FAIL $(grep -m1 'error:' run.log)"; fi
+          }
+          hub='^Hub OAuth spends .* on d1$'
+          for i in 1 2 3; do try "without flag, $i" connector_oauth_direct.test.mjs "$hub"; done
+          export MINIFLARE_WORKERD_V8_FLAGS=--no-concurrent-sparkplug
+          for i in $(seq 1 15); do try "with flag, $i" connector_oauth_direct.test.mjs "$hub"; done
+          for i in 1 2 3; do
+            try "with flag, connections $i" connector_oauth_direct.test.mjs '^Connections OAuth spends .* on d1$'
+            try "with flag, dispatch $i" connector_oauth_direct.test.mjs '^Hub dispatch commits .* on d1$'
+            try "with flag, grants $i" connector_oauth_direct.test.mjs '^shared connector grants .* on d1$'
           done
-          echo "failures: $failed"
