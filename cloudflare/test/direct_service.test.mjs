@@ -80,13 +80,20 @@ for (const [backend, skip] of backends) test("intake integration files on " + ba
 
 for (const [backend, skip] of backends) test("intake integration attachment on " + backend, { skip, timeout: 120_000 }, async t => {
   const progress = stage => { if (process.env.CI === "true") console.log(backend + " intake attachment " + stage) }
-  const { run, database, late, request } = await intakeFixture(t, backend)
+  const { run, database, late, raw, request } = await intakeFixture(t, backend)
   await verifyIntakeMove(run)
   progress("uploading through the database Worker")
   const fixtureImage = Buffer.alloc(5 * 1024 * 1024, 241)
   Buffer.from("89504e470d0a1a0a", "hex").copy(fixtureImage)
-  const feature = await database("/v1/intake/features", { method: "POST", body: { description: "Preserve a fixture attachment",
-    attachments: [{ name: "screen.png", content_type: "image/png", base64: fixtureImage.toString("base64") }] } })
+  const body = { description: "Preserve a fixture attachment",
+    attachments: [{ name: "screen.png", content_type: "image/png", base64: fixtureImage.toString("base64") }] }
+  const path = "/v1/intake/features", transport = process.env.ATTACHMENT_DIAGNOSTIC
+  const feature = transport === "proxy" ? await (async () => {
+    const response = await raw("database", path, { method: "POST", body: JSON.stringify(body), signal: AbortSignal.timeout(30_000),
+      headers: { Authorization: "Bearer admin-token", "Content-Type": "application/json" } })
+    return { status: response.status, body: await response.json() }
+  })() : await database(path, { method: "POST", body: transport === "worker" ? {} : body,
+    headers: transport === "worker" ? { "X-Fixture-Build-Attachment": "yes" } : {} })
   assert.equal(feature.status, 200, JSON.stringify(feature.body))
   const attachment = feature.body.item.attachments[0]
   assert.match(attachment.key, /^intake\//)

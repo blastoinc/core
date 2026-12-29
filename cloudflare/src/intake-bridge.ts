@@ -41,6 +41,7 @@ function fields(data: Data) {
 export async function intakeBody(request: Request) {
   const type = request.headers.get("content-type") || ""
   const raw = await request.arrayBuffer()
+  if (raw.byteLength > 5_000_000) console.log("INTAKE_DIAGNOSTIC consumed body bytes " + raw.byteLength)
   if (raw.byteLength > 16_000_000) throw new Reject()
   if (type.startsWith("multipart/form-data")) {
     const parts = await new Response(raw, { headers: { "Content-Type": type } }).formData()

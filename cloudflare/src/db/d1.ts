@@ -67,7 +67,9 @@ export function d1Store(binding: D1Database): Store {
         if (requireChanges !== undefined) batch.push(bind(db, GUARD, [requireChanges]))
       }
       try {
+        if (statements.some(statement => statement.sql.startsWith("INSERT INTO core_object_chunks"))) console.log("INTAKE_DIAGNOSTIC submitting D1 batch " + batch.length)
         const answers = await db.batch<Record<string, any>>(batch)
+        if (statements.some(statement => statement.sql.startsWith("INSERT INTO core_object_chunks"))) console.log("INTAKE_DIAGNOSTIC D1 batch committed")
         return own.map(index => result(answers[index]))
       } catch (error) {
         const failed = fault(error)

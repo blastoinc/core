@@ -65,6 +65,19 @@ const workerEntry = (mysql, host) => `
       if (url.hostname === ${JSON.stringify(host)}) request = new Request(${JSON.stringify(origin)} + url.pathname + url.search, request)
       ` : ""}
       const fixtureUrl = new URL(request.url)
+      if (fixtureUrl.pathname === "/v1/intake/features") {
+        console.log("INTAKE_DIAGNOSTIC entered Worker")
+        if (request.headers.has("X-Fixture-Build-Attachment")) {
+          const image = new Uint8Array(5 * 1024 * 1024).fill(241)
+          image.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+          const chunks = []
+          for (let start = 0; start < image.length; start += 30_000) chunks.push(String.fromCharCode(...image.subarray(start, start + 30_000)))
+          request = new Request(request.url, { method: request.method, headers: request.headers,
+            body: JSON.stringify({ description: "Preserve a fixture attachment",
+              attachments: [{ name: "screen.png", content_type: "image/png", base64: btoa(chunks.join("")) }] }) })
+          console.log("INTAKE_DIAGNOSTIC synthesized 5 MiB body")
+        }
+      }
       if (request.method === "GET" && fixtureUrl.pathname === "/__core-fixture/intake-object") {
         const key = fixtureUrl.searchParams.get("key")
         const object = key && await env.STORAGE_BUCKET.get(key)
@@ -217,6 +230,8 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
           30_000, label + " timed out")
         } catch (error) {
           if (id && (error?.name === "FixtureTimeout" || init.signal?.reason?.name === "TimeoutError")) {
+            console.log("INTAKE_DIAGNOSTIC " + label + " client timed out after " + stages.join(" -> "))
+            if (backend === "d1") throw error
             const store = await withinFixtureDeadline(async () => {
               await fixtureQuery("SELECT 1 AS ready")
               if (backend !== "mysql") return "ready"

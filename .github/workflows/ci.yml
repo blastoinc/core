@@ -5,6 +5,10 @@ permissions:
 jobs:
   attachment:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        transport: [socket, proxy, worker]
     env:
       WRANGLER_SEND_METRICS: "false"
     steps:
@@ -16,8 +20,8 @@ jobs:
         working-directory: cloudflare
       - name: Verify the D1 attachment in fresh Workers
         working-directory: cloudflare
+        env:
+          ATTACHMENT_DIAGNOSTIC: ${{ matrix.transport }}
         run: |
-          for attempt in 1 2; do
-            timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
-              --test-name-pattern '^intake integration attachment on d1$' test/direct_service.test.mjs
-          done
+          timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
+            --test-name-pattern '^intake integration attachment on d1$' test/direct_service.test.mjs

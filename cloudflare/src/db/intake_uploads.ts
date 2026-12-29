@@ -9,10 +9,12 @@ const pending = "intake_pending"
 const partKey = (key: string) => sha256("intake-upload:" + key)
 
 export async function stageIntakeUpload(store: Store, { bytes, info }: IntakeUpload): Promise<Statement[]> {
+  console.log("INTAKE_DIAGNOSTIC stage bytes " + bytes.length)
   const digest = await sha256(bytes), hash = await partKey(info.key)
   let text = ""
   for (let offset = 0; offset < bytes.length; offset += 30_000)
     text += String.fromCharCode(...bytes.subarray(offset, offset + 30_000))
+  console.log("INTAKE_DIAGNOSTIC built SQL parts " + text.length)
   return [
     { sql: "INSERT INTO core_objects (object_key,backend,size_bytes,sha256,created_at) VALUES (?,?,?,?,?)",
       params: [info.key, pending, bytes.length, digest, Date.now()], requireChanges: 1 },
@@ -22,6 +24,7 @@ export async function stageIntakeUpload(store: Store, { bytes, info }: IntakeUpl
 
 /** The attachment bytes and the intake record are committed before they reach the object store. */
 export async function uploadIntakeAttachment(env: Env, key: string, contentType: string): Promise<boolean> {
+  console.log("INTAKE_DIAGNOSTIC outbox started")
   const bucket = env.STORAGE_BUCKET ?? env.R2_BUCKET
   if (!bucket) return false
   const hash = await partKey(key), reader = await openStore(env)
@@ -43,6 +46,7 @@ export async function uploadIntakeAttachment(env: Env, key: string, contentType:
     for (let at = 0; at < data.length; at++) bytes[written++] = data.charCodeAt(at)
   }
   if (await sha256(bytes) !== rows[0].sha256) throw new StorageUnavailable("invalid intake attachment")
+  console.log("INTAKE_DIAGNOSTIC outbox read the SQL parts")
   await bucket.put(key, bytes, { httpMetadata: { contentType } })
   const writer = await openStore(env)
   try {
