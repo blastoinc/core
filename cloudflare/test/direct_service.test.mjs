@@ -365,9 +365,10 @@ for (const [backend, skip] of backends) test("component updates commit their lea
   assert.equal(status.body.incidents.at(-1).rollout_id, "abandoned-update")
 })
 
-for (const [backend, skip] of backends) test("trust stops scope commands and updates read selected rows on " + backend, { skip }, async t => {
+for (const [backend, skip] of backends) test("trust stops scope commands and updates read selected rows on " + backend, { skip, timeout: 120_000 }, async t => {
   let requested = 0
-  const { database, late, run, sql } = await pair(t, backend, { ttl: "120", extraBindings: { CORE_RELEASES_TOKEN: "fixture-read-token" },
+  const { database, late, run, sql } = await pair(t, backend, { ttl: "120", httpDispatch: true,
+    extraBindings: { CORE_RELEASES_TOKEN: "fixture-read-token" },
     outbound: async request => {
       if (request.url !== "https://api.github.com/repos/blastoinc/core/releases/latest") return
       requested++
@@ -610,7 +611,7 @@ for (const [backend, skip] of backends) test("database 1Password writes and fill
   for (const secret of [connectToken, serviceToken, password]) assert.equal(exposed.includes(secret), false)
 })
 
-for (const [backend, skip] of backends) test("workspace execution commits before dispatch on " + backend, { skip }, async t => {
+for (const [backend, skip] of backends) test("workspace execution commits before dispatch on " + backend, { skip, timeout: 120_000 }, async t => {
   let query, calls = 0
   const workspaceExecutor = async request => {
     const record = await request.json()
@@ -629,7 +630,7 @@ for (const [backend, skip] of backends) test("workspace execution commits before
     }
     return Response.json({ exit_code: 0, stdout: "fixture", stderr: "" })
   }
-  const { database, run, sql } = await pair(t, backend, { workspaceExecutor })
+  const { database, run, sql } = await pair(t, backend, { workspaceExecutor, httpDispatch: true })
   query = sql
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
   assert.equal((await run("--skip-backup")).code, 0)

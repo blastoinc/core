@@ -176,15 +176,17 @@ jobs:
       - name: Run API calls on the direct store on D1 and MySQL
         working-directory: cloudflare
         run: node --test test/route_direct.test.mjs
-      - name: Create isolated MySQL schemas for intake and connector integration
+      - name: Create isolated MySQL schemas for intake, connector and workspace integration
         env:
           CI_MYSQL_CONTAINER: ${{ job.services.mysql.id }}
         run: |
           docker exec -i --env MYSQL_PWD=ci-root-placeholder "$CI_MYSQL_CONTAINER" mysql --user=root <<'SQL'
           CREATE DATABASE core_intake;
           CREATE DATABASE core_connectors;
+          CREATE DATABASE core_workspaces;
           GRANT ALL PRIVILEGES ON core_intake.* TO 'blasto'@'%';
           GRANT ALL PRIVILEGES ON core_connectors.* TO 'blasto'@'%';
+          GRANT ALL PRIVILEGES ON core_workspaces.* TO 'blasto'@'%';
           SQL
       # The local Hyperdrive proxy can keep Node open after these suites finish their cleanup hooks.
       - name: Verify intake and files in fresh Workers on D1 and MySQL
@@ -217,6 +219,8 @@ jobs:
           exit "$failed"
       - name: Verify Trust, updates, browser, remote sessions and workspaces on D1 and MySQL
         working-directory: cloudflare
+        env:
+          MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core_workspaces
         run: |
           failed=0
           IFS='|' read -r -a scenarios <<< "$CORE_WORKSPACE_DB_TESTS"
@@ -225,8 +229,8 @@ jobs:
             if [[ "$backend" == d1 ]]; then test_database=""; fi
             for scenario in "${scenarios[@]}"; do
               test_july=0
-              # The April fixture has stalled on hosted runners during D1 update requests.
-              if [[ "$backend" == d1 && ( "$scenario" == 'Core update '* || "$scenario" == 'component updates commit' ) ]]; then test_july=1; fi
+              # Keep all D1 workspace integrations on the same fixture runtime.
+              if [[ "$backend" == d1 ]]; then test_july=1; fi
               printf 'Checking %s on %s\n' "$scenario" "$backend"
               CORE_TEST_MINIFLARE_JULY="$test_july" MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 150s node --import ./test/fixtures/miniflare_hyperdrive.mjs \
                 --test --test-force-exit --test-name-pattern "^${scenario} .* on ${backend}$" test/direct_service.test.mjs || failed=1
