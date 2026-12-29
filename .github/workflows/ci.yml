@@ -77,10 +77,10 @@ jobs:
         working-directory: ${{ matrix.directory }}
       - name: Run the Core Worker tests
         if: matrix.directory == 'cloudflare'
-        # The database job runs these connector integrations separately on each engine.
+        # The database job runs these integrations separately on each engine.
         run: >-
           npm test -- --test-concurrency=2
-          --test-skip-pattern '^(connector settings use the selected database|Connections OAuth spends|Hub OAuth spends|Hub dispatch commits|shared connector grants|GitHub repository responses reuse|GitHub pulls preserve) '
+          --test-skip-pattern '^(sign-in and account state stay consistent|intake integration|connector settings use the selected database|Connections OAuth spends|Hub OAuth spends|Hub dispatch commits|shared connector grants|GitHub repository responses reuse|GitHub pulls preserve) '
         working-directory: cloudflare
       - if: matrix.directory != 'cloudflare'
         run: npm test -- --test-concurrency=2
@@ -156,6 +156,9 @@ jobs:
       - name: Verify dashboard row and sync worker contracts on D1 and MySQL
         working-directory: cloudflare
         run: node --test --test-concurrency=1 test/dashboard_rows.test.mjs test/sync_workers_direct.test.mjs
+      - name: Verify files, checkpoints and telemetry on D1 and MySQL
+        working-directory: cloudflare
+        run: node --test --test-concurrency=1 test/checkpoint_access_direct.test.mjs test/local_objects_direct.test.mjs test/telemetry_direct.test.mjs
       - name: Run the direct store contract on D1 and MySQL
         working-directory: cloudflare
         run: node --test test/direct_store.test.mjs test/direct_concurrency.test.mjs test/migrate_direct.test.mjs
@@ -170,10 +173,34 @@ jobs:
       - name: Run API calls on the direct store on D1 and MySQL
         working-directory: cloudflare
         run: node --test test/route_direct.test.mjs
+      - name: Create isolated MySQL schemas for intake and connector integration
+        env:
+          CI_MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+        run: |
+          docker exec -i --env MYSQL_PWD=ci-root-placeholder "$CI_MYSQL_CONTAINER" mysql --user=root <<'SQL'
+          CREATE DATABASE core_intake;
+          CREATE DATABASE core_connectors;
+          GRANT ALL PRIVILEGES ON core_intake.* TO 'blasto'@'%';
+          GRANT ALL PRIVILEGES ON core_connectors.* TO 'blasto'@'%';
+          SQL
       # The local Hyperdrive proxy can keep Node open after these suites finish their cleanup hooks.
+      - name: Verify intake and files in fresh Workers on D1 and MySQL
+        working-directory: cloudflare
+        env:
+          CORE_TEST_MINIFLARE_JULY: "1"
+          MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core_intake
+        run: |
+          for backend in d1 mysql; do
+            test_database="$MYSQL_TEST_URL"
+            if [[ "$backend" == d1 ]]; then test_database=""; fi
+            for scenario in files attachment checkpoints telemetry; do
+              MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
+                --test-name-pattern "^intake integration ${scenario} on ${backend}$" test/direct_service.test.mjs
+            done
+          done
       - name: Run the Worker on the database, on D1 and MySQL
         working-directory: cloudflare
-        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-skip-pattern '^(sign-in and account state stay consistent|parallel model reservations respect server capacity)' test/direct_service.test.mjs
+        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-skip-pattern '^(sign-in and account state stay consistent|parallel model reservations respect server capacity|intake integration)' test/direct_service.test.mjs
       - name: Verify concurrent model reservations on D1 and MySQL
         working-directory: cloudflare
         run: |
@@ -182,32 +209,39 @@ jobs:
           done
       - name: Verify sign-in and account state in a separate Worker process on D1 and MySQL
         working-directory: cloudflare
-        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-name-pattern '^sign-in and account state stay consistent' test/direct_service.test.mjs
-      - name: Create a fresh MySQL schema for connector integration
         env:
-          CI_MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+          CORE_TEST_MINIFLARE_JULY: "1"
         run: |
-          docker exec -i --env MYSQL_PWD=ci-root-placeholder "$CI_MYSQL_CONTAINER" mysql --user=root <<'SQL'
-          CREATE DATABASE core_connectors;
-          GRANT ALL PRIVILEGES ON core_connectors.* TO 'blasto'@'%';
-          SQL
+          for backend in d1 mysql; do
+            test_database="$MYSQL_TEST_URL"
+            if [[ "$backend" == d1 ]]; then test_database=""; fi
+            MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 150s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
+              --test-name-pattern "^sign-in and account state stay consistent.* on ${backend}$" test/direct_service.test.mjs
+          done
       - name: Verify OAuth callbacks and provider access on D1 and MySQL
         working-directory: cloudflare
         env:
-          MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core_connectors
-        run: |
-          for backend in d1 mysql; do
-            node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-name-pattern " on ${backend}$" test/connector_oauth_direct.test.mjs
-          done
-      - name: Verify connector settings in fresh Workers on D1 and MySQL
-        working-directory: cloudflare
-        env:
+          CORE_TEST_MINIFLARE_JULY: "1"
           MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core_connectors
         run: |
           for backend in d1 mysql; do
             test_database="$MYSQL_TEST_URL"
             if [[ "$backend" == d1 ]]; then test_database=""; fi
-            for scenario in catalog credentials device-bridge vcs-and-keys voice-and-workers-ai unsupported; do
+            for scenario in 'Connections OAuth spends' 'Hub OAuth spends' 'Hub dispatch commits' 'shared connector grants'; do
+              MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 150s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
+                --test-name-pattern "^${scenario} .* on ${backend}$" test/connector_oauth_direct.test.mjs
+            done
+          done
+      - name: Verify connector settings in fresh Workers on D1 and MySQL
+        working-directory: cloudflare
+        env:
+          CORE_TEST_MINIFLARE_JULY: "1"
+          MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core_connectors
+        run: |
+          for backend in d1 mysql; do
+            test_database="$MYSQL_TEST_URL"
+            if [[ "$backend" == d1 ]]; then test_database=""; fi
+            for scenario in catalog credentials device-bridge vcs-and-keys voice workers-ai unsupported; do
               MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs \
                 --test --test-force-exit --test-name-pattern "^connector settings use the selected database for ${scenario} on ${backend}$" \
                 test/connector_settings_direct.test.mjs
@@ -219,7 +253,10 @@ jobs:
           MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core_connectors
         run: |
           for backend in d1 mysql; do
-            node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-name-pattern " on ${backend}$" test/github_service_direct.test.mjs
+            test_database="$MYSQL_TEST_URL"
+            if [[ "$backend" == d1 ]]; then test_database=""; fi
+            MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 150s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
+              --test-name-pattern " on ${backend}$" test/github_service_direct.test.mjs
           done
       - name: Verify GitHub repository caching on D1 and MySQL
         working-directory: cloudflare

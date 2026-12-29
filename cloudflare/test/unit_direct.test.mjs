@@ -237,7 +237,8 @@ for (const [backend, skip] of backends) test("request-scoped state on " + backen
     // A shared lock makes two requests take turns even when they change different rows.
     const node = { sections: ["doc:nodes"], locks: ["claims"], set: [[["nodes", "n1", "health"], "busy"]] }
     const token = label => ({ sections: ["doc:tokens"], locks: ["claims"], set: [[["tokens", "tok2", "label"], label]] })
-    await lost({ ...node, between: token("x") }, "duplicate")
+    await lost({ ...node, between: token("x") })
+    assert.equal(Number((await rows("SELECT revision FROM core_locks WHERE name=?", ["claims"]))[0].revision), 1)
     await lost({ ...node, between: token("y") })
     // A request that changes nothing does not hold anyone up.
     assert.deepEqual(await write(token("y")), { statements: 0 })

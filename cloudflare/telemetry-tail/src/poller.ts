@@ -75,9 +75,9 @@ async function post(env: Env, path: string, payload: unknown) {
     })
     await response.body?.cancel()
     const after = response.headers.get("Retry-After") ?? ""
-    const seconds = Number(after || 0)
-    const wait = Number.isNaN(seconds) ? (Date.parse(after) - Date.now()) / 1000 : seconds
-    return { status: response.status, retry_after: Math.max(0, Math.ceil(wait)) || 0 }
+    const seconds = /^\d+$/.test(after) ? Number(after) : (Date.parse(after) - Date.now()) / 1000
+    const wait = Math.ceil(seconds)
+    return { status: response.status, retry_after: Number.isSafeInteger(wait) ? Math.max(0, wait) : 0 }
   } catch {
     return { status: 0, retry_after: 0 }
   }

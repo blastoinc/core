@@ -120,6 +120,9 @@ Database mode supports model-server registration and lets workers reserve and re
 Core encrypts new outbox payloads before saving them and reads existing rows queued before encryption. It uses the first configured key in this order, `BLASTO_MASTER_KEY`, `CORE_SECRET_KEY`, `FOREMAN_SECRET_KEY`, `BLASTO_CONNECTOR_KEY`. Without a deployment key, it uses the local vault key saved with Core's credentials.
 
 Sign-out revokes the session and its grants before Core sends back-channel logout to registered apps. The next introspection reads the session directly from the selected database and sees the revocation.
+The database telemetry repository gives each authenticated user 20 uploads per ten-second window in `core_rate_limits`. It stores only normalized, redacted events and occurrence counts in `core_telemetry`. Intake changes, the batch and its counter can commit in the same database write.
+
+Core keeps file and checkpoint data scoped to the authenticated account or the current worker lease. The storage settings API reports the selected database and can probe the selected object store. Binary intake attachments are staged with the intake record and delivered to the bound object store by the outbox. A transient object-store error leaves the same attachment available for retry.
 
 The Worker now has a cron trigger that runs every minute. While the Durable Object serves, it does nothing. When the database serves, it gives back the jobs of workers that stopped reporting, removes the live text of jobs nobody runs any more and does the outbox work that waits. The trigger is a change to the Worker configuration, so the next release needs a configuration review.
 

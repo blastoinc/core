@@ -2545,7 +2545,7 @@
           "notes": "Planned: not implemented as of commit 7ccd181."
         },
         {"method": "GET", "path": "/api/storage/policy", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Returns the Worker storage rules."},
-        {"method": "GET", "path": "/api/files", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Lists the caller's object keys on the active backend."},
+        {"method": "GET", "path": "/api/files", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Lists the caller's object keys on the active backend. The direct database Worker keeps migrated local objects in the selected database and performs file I/O after authorizing the caller."},
         {"method": "PUT", "path": "/api/files/{key}", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Uploads one object for the authenticated user. Nested keys are allowed. Path traversal is rejected."},
         {"method": "GET", "path": "/api/files/{key}", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Downloads one object owned by the authenticated user."},
         {"method": "DELETE", "path": "/api/files/{key}", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Deletes one object owned by the authenticated user."}
