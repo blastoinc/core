@@ -494,8 +494,8 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   if (kind === "later" || kind === "move") return storageFailure(new StorageUnavailable(request.method + " " + url.pathname + " is not answered from the database yet"))
   try {
     if (kind === "reverse-source") return await reverseSource(request, env)
-    return await withDirectActivity(() => openStore(env), "request", exec, (tracked, uncertain) =>
-      admittedRequest(request, env, tracked, kind, url).catch(error => {
+    return await withDirectActivity(() => openStore(env), "request", exec, (tracked, uncertain, cancelled) =>
+      admittedRequest(request, env, tracked, kind, url, cancelled).catch(error => {
         if (error instanceof StorageUnavailable && error.cause !== undefined) uncertain()
         return directFailure(error)
       }))
@@ -504,14 +504,14 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   }
 }
 
-async function admittedRequest(request: Request, env: Env, exec: ExecutionContext, kind: string, url: URL) {
+async function admittedRequest(request: Request, env: Env, exec: ExecutionContext, kind: string, url: URL, cancelled: () => void) {
   if (kind === "job" || kind === "job-wait") {
     const task = url.pathname.split("/")[3] ?? ""
     return await jobWaits.answer(url.searchParams, task, () => openStore(env), async () => {
       const reader = { user: "" }
       const response = await respond(request, env, exec, "job", reader)
       return { response, user: reader.user }
-    }, request.signal)
+    }, request.signal, cancelled)
   }
   if (["github-repos", "github-pulls", "vcs", "connections-oauth", "hub-oauth", "hub-provider", "onepassword-read", "storage-io", "update-read", "update-write", "component-write", "remote"].includes(kind)) {
     const deferred: DeferredRequest = { effects: requestEffects() }

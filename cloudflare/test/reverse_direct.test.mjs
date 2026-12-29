@@ -21,7 +21,22 @@ for (const [backend, skip] of backends) test("verified frozen reverse projection
   saved.live = { at: 1_700_000_000_000, synced: { "w-a": { last_heartbeat: 1_700_000_000 } }, partials: { n1: { l1: "working" } } }
   const movedAt = saved.live.at - 1
   saved.credentials.cutover = { frozen: true, frozen_at: movedAt }
+  saved.doc.queues.default["2"] = { status: "waiting", prompt: "first" }
+  saved.doc.queues.default["1"] = { status: "waiting", prompt: "second" }
+  const syncSizes = [saved.workers, saved.jobs, saved.events, saved.pending].map(rows => {
+    rows[0].data = JSON.stringify({ ...JSON.parse(rows[0].data), payload })
+    return rows[0].data.length
+  })
+  saved.live.synced["w-a"].payload = payload
+  syncSizes.push(JSON.stringify(saved.live.synced["w-a"]).length)
   await ok("legacyWrite", { source: saved })
+  await run("UPDATE core_jobs SET created_at=1000 WHERE project_id='default' AND task_id='2'")
+  await run("UPDATE core_jobs SET created_at=1001 WHERE project_id='default' AND task_id='1'")
+  const [{ data }] = await ok("query", ["SELECT data FROM core_sync_events WHERE id=5", []])
+  const [, originalHash, parts] = data.split(":")
+  const randomHash = createHash("sha256").update(crypto.randomUUID()).digest("hex")
+  await run("UPDATE core_object_chunks SET object_hash=? WHERE object_hash=?", [randomHash, originalHash])
+  await run("UPDATE core_sync_events SET data=? WHERE id=5", ["chunks:" + randomHash + ":" + parts])
   const freeze = { id: unique("test-freeze"), object_id: saved.object_id, frozen_at: saved.live.at + 1 }
   const mark = { ...freeze, state: "frozen", in_flight: 0, dialect: backend, forward_frozen_at: movedAt }
   await run("INSERT INTO core_meta (k,v) VALUES (?,?)", ["moved",
@@ -49,7 +64,8 @@ for (const [backend, skip] of backends) test("verified frozen reverse projection
   assert.equal(result.target, saved.object_id)
   assert.equal(result.promptSize, payload.length)
   assert.equal(result.eventCount, 2)
-  assert.deepEqual(result.taskOrder, ["t1", ...Object.keys(history), "t2", "t9"])
+  assert.deepEqual(result.syncSizes, syncSizes)
+  assert.deepEqual(result.taskOrder, ["1", "2", "t1", ...Object.keys(history), "t2", "t9"])
   assert.deepEqual(result.commands, saved.pending.map(row => row.id))
   assert.deepEqual(result.workerIds, saved.workers.map(row => row.id).sort())
   assert.deepEqual(result.eventIds, saved.events.map(row => row.id))
@@ -59,7 +75,7 @@ for (const [backend, skip] of backends) test("verified frozen reverse projection
   assert.deepEqual(result.credentialKeys, Object.keys(saved.credentials).filter(key => saved.credentials[key] !== null).sort())
   const counts = Object.fromEntries(result.checks.map(check => [check.table, check.count]))
   assert.equal(counts.core_worker_commands, 43)
-  assert.equal(counts.core_jobs, 4 + Object.keys(history).length)
+  assert.equal(counts.core_jobs, 6 + Object.keys(history).length)
   assert.ok(counts.core_object_chunks >= 8)
   assert.ok(result.checks.every(check => /^[a-f0-9]{64}$/.test(check.sha256)))
   assert.deepEqual((await ok("reverseSnapshot", { freeze })).checks, result.checks)

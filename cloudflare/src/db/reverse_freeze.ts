@@ -157,14 +157,14 @@ export function freezeDirect(store: Store, expected: ForwardIdentity, id: string
 
 /** Keep the ticket until the work and its waitUntil promises have completed. An uncertain result keeps it. */
 export async function withDirectActivity<T>(open: () => Promise<Store>, kind: DirectActivity, ctx: ExecutionContext,
-    execute: (tracked: ExecutionContext, uncertain: () => void) => Promise<T>, expected?: ForwardIdentity): Promise<T> {
+    execute: (tracked: ExecutionContext, uncertain: () => void, cancelled: () => void) => Promise<T>, expected?: ForwardIdentity): Promise<T> {
   const call = async <Result>(work: (store: Store) => Promise<Result>) => {
     const store = await open()
     try { return await work(store) } finally { await store.close() }
   }
   const id = await call(store => acquireDirectActivity(store, kind, expected))
   const pending = new Set<Promise<void>>()
-  let unknown = false, returned = false
+  let unknown = false, completed = false
   const uncertain = () => { unknown = true }
   const waitUntil = (work: Promise<unknown>) => {
     const settled: Promise<void> = work.then(() => {}, uncertain).finally(() => pending.delete(settled))
@@ -183,11 +183,12 @@ export async function withDirectActivity<T>(open: () => Promise<Store>, kind: Di
     if (!unknown) await call(store => releaseDirectActivity(store, id))
   }
   try {
-    const answer = await execute(tracked, uncertain)
-    returned = true
+    // Only a cancellation point between completed reads can report a safe early exit.
+    const answer = await execute(tracked, uncertain, () => { completed = true })
+    completed = true
     return answer
   } finally {
-    if (returned && pending.size) ctx.waitUntil(finish())
-    else if (returned) await finish()
+    if (completed && pending.size) ctx.waitUntil(finish())
+    else if (completed) await finish()
   }
 }

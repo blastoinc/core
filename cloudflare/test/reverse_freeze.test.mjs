@@ -33,6 +33,8 @@ for (const [backend, skip] of backends) test("reverse freeze waits for direct ac
   await blocked("reverseFreeze", { id })
   await blocked("reverseFreeze", { expected: { ...expected, frozen_at: expected.frozen_at + 1 }, id })
   await blocked("reverseActivity", { expected: { ...expected, object_id: "elsewhere" }, kind: "request" })
+  assert.equal(await ok("reverseCancelledWait", { expected }), "cancelled")
+  assert.deepEqual(await ok("query", ["SELECT id FROM core_auth_flows WHERE kind='reverse_activity'", []]), [])
   const first = ok("reverseActivity", { expected, kind: "request", foreground: "foreground" })
   try {
     await Promise.race([pauses.get("foreground").entered.promise, first.then(() => assert.fail("foreground completed without release"))])

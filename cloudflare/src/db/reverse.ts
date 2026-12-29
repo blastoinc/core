@@ -149,7 +149,7 @@ async function* jobsInOrder(store: Store, archive: boolean) {
   }
 }
 
-async function splitParts(store: Store, encoded: string, kind: "archive" | "checkpoint" | ReverseAuxiliaryTable) {
+async function splitParts(store: Store, encoded: string, kind: "archive" | "checkpoint" | "sync" | ReverseAuxiliaryTable) {
   const [, hash, count] = encoded.split(":")
   const total = number(count)
   if (!/^[a-f0-9]{64}$/.test(hash) || total < 1 || encoded !== CHUNKS + hash + ":" + total)
@@ -192,18 +192,26 @@ async function mergeArchives(store: Store, doc: Data) {
   doc.queues = queues
 }
 
-async function legacyExtras(store: Store, source: Legacy, frozenAt: number) {
+async function legacyExtras(store: Store, source: Legacy, frozenAt: number, eventHashes: Map<string, string>) {
+  const payload = async (row: Data, event = false) => {
+    if (typeof row.data !== "string") throw refuse("contains an unreadable sync payload")
+    if (!row.data.startsWith(CHUNKS)) return row.data
+    const parts = await splitParts(store, row.data, "sync")
+    // New events get their parts before the auto-incrementing event ID is known.
+    if (event) eventHashes.set(String(row.id), String(parts[0].object_hash))
+    return parts.map(part => part.data).join("")
+  }
   const workers: NonNullable<Legacy["workers"]> = [], jobs: NonNullable<Legacy["jobs"]> = []
   const events: NonNullable<Legacy["events"]> = [], pending: NonNullable<Legacy["pending"]> = []
   const kv: Record<string, unknown> = Object.create(null), synced: Data = Object.create(null)
   const partials: Record<string, Record<string, string>> = Object.create(null)
-  for await (const row of ordered(store, "core_sync_workers", ["id"])) workers.push({ id: row.id, seen: row.seen || null, data: row.data })
-  for await (const row of ordered(store, "core_sync_jobs", ["id"])) jobs.push({ id: row.id, worker: row.worker_id || null, data: row.data })
-  for await (const row of ordered(store, "core_sync_events", ["id"])) events.push({ id: number(row.id), job: row.job_id, data: row.data })
-  for await (const row of ordered(store, "core_worker_commands", ["seq"])) pending.push({ id: row.id, worker: row.worker_id, kind: row.kind, data: row.data })
+  for await (const row of ordered(store, "core_sync_workers", ["id"])) workers.push({ id: row.id, seen: row.seen || null, data: await payload(row) })
+  for await (const row of ordered(store, "core_sync_jobs", ["id"])) jobs.push({ id: row.id, worker: row.worker_id || null, data: await payload(row) })
+  for await (const row of ordered(store, "core_sync_events", ["id"])) events.push({ id: number(row.id), job: row.job_id, data: await payload(row, true) })
+  for await (const row of ordered(store, "core_worker_commands", ["seq"])) pending.push({ id: row.id, worker: row.worker_id, kind: row.kind, data: await payload(row) })
   for await (const row of ordered(store, "core_node_live", ["node_id"])) {
     if (!row.node_id.startsWith("sync:")) throw refuse("has an unsupported live worker record")
-    synced[row.node_id.slice(5)] = json(row.data)
+    synced[row.node_id.slice(5)] = json(await payload(row))
   }
   for await (const row of ordered(store, "core_job_live", KEYS.core_job_live)) {
     const job = source.doc.queues?.[row.project_id]?.[row.task_id]
@@ -303,7 +311,10 @@ async function compareProjection(store: Store, projection: Row[], tools: Tools, 
   const checks: TableCheck[] = []
   for (const [table, keys] of Object.entries(KEYS)) {
     const expected = groups.get(table) ?? [], lists = LISTS[table]
-    const groupKeys = table === "core_jobs" ? ["project_id"] : table === "core_worker_commands" ? [] : lists?.group ?? keys
+    const groupKeys = table === "core_worker_commands" ? [] : lists?.group ?? keys
+    // The legacy queue enumerates integer keys first, even for jobs submitted in the opposite order.
+    const queues = new Map<string, Record<string, boolean>>()
+    const positions = new Map<string, number>()
     const key = (row: Data) => JSON.stringify(groupKeys.map(name => String(row[name])))
     const preserved = table === "core_checkpoints" ? sidecar.unownedCheckpoints
       : table === "core_object_chunks" ? [...sidecar.unownedCheckpointParts, ...sidecar.auxiliaryParts] : []
@@ -314,6 +325,12 @@ async function compareProjection(store: Store, projection: Row[], tools: Tools, 
     const expectedGroups = new Map<string, { seen: number; rows: Row[] }>()
     for (const row of expected) {
       const id = key(row.row), grouped = expectedGroups.get(id) ?? { seen: 0, rows: [] }
+      if (table === "core_jobs") {
+        const project = String(row.row.project_id)
+        const queue = queues.get(project) ?? Object.create(null)
+        queues.set(project, queue)
+        positions.set(id, positions.size)
+      }
       grouped.rows.push(row)
       expectedGroups.set(id, grouped)
     }
@@ -343,9 +360,18 @@ async function compareProjection(store: Store, projection: Row[], tools: Tools, 
           throw refuse("does not round-trip " + table)
         values.push(left == null ? null : String(left))
       }
-      fingerprints.push([id, index, await sha256(JSON.stringify(values))])
+      if (table === "core_jobs") queues.get(String(saved.project_id))![saved.task_id] = true
+      fingerprints.push([id, positions.get(id) ?? index, await sha256(JSON.stringify(values))])
     }
     if (fingerprints.length !== expected.length || preservedByKey.size) throw refuse("has a different count for " + table)
+    for (const [project, queue] of queues) {
+      let previous = -1
+      for (const task of Object.keys(queue)) {
+        const position = positions.get(JSON.stringify([project, task]))!
+        if (position <= previous) throw refuse("does not round-trip core_jobs order")
+        previous = position
+      }
+    }
     fingerprints.sort(([a, i], [b, j]) => a < b ? -1 : a > b ? 1 : i - j)
     checks.push({ table, count: fingerprints.length, sha256: await sha256(JSON.stringify(fingerprints)) })
   }
@@ -368,11 +394,19 @@ export async function readFrozenLegacySnapshot(store: Store, freeze: ReverseFree
     const { archive, legacyHistory, auxiliary } = await inspectSchema(store, preserveHistory)
     const source: Legacy = { tenant: tools.tenant, object_id: freeze.object_id, ...await credentialsAndFleet(store, tools) }
     if (archive) await mergeArchives(store, source.doc)
-    Object.assign(source, await legacyExtras(store, source, freeze.frozen_at))
+    const eventHashes = new Map<string, string>()
+    Object.assign(source, await legacyExtras(store, source, freeze.frozen_at, eventHashes))
     const historicalTextObjects = new Set<string>()
     const sidecar = await checkpointSidecar(store, preserveHistory, legacyHistory, historicalTextObjects)
     await addAuxiliarySidecars(store, sidecar, auxiliary)
     const { rows } = await legacyRows(source, value => tools.seal(value), [], historicalTextObjects)
+    // Reuse only the physical locator. Compare all regenerated bytes, part counts and indices below.
+    for (const { table, row, parent } of rows) {
+      if (table === "core_sync_events" && eventHashes.has(String(row.id)) && String(row.data).startsWith(CHUNKS))
+        row.data = CHUNKS + eventHashes.get(String(row.id)) + ":" + String(row.data).split(":")[2]
+      if (table === "core_object_chunks" && parent?.table === "core_sync_events")
+        row.object_hash = eventHashes.get(String(parent.row.id)) ?? row.object_hash
+    }
     const checks = await compareProjection(store, rows, tools, archive, sidecar)
     if (preserveHistory && legacyHistory) await verifyLegacyHistory(store, sidecar.legacyCheckpoints)
     if ((await checkFrozenReverse(store, freeze)).evidence !== before.evidence) throw refuse("changed freeze generation during the read")

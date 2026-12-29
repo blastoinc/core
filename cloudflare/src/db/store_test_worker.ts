@@ -24,6 +24,7 @@ import type { Env } from "../index"
 import { fleetCalls, withFleet, workOn } from "./request"
 import { updateReviews } from "../review"
 import { hash } from "../auth"
+import { DirectJobWaits } from "./job_waits"
 import { readJobDetail } from "./job_detail"
 import { archiveJobs } from "./job_archive"
 import { scheduled } from "../background"
@@ -105,6 +106,21 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv, ctx?
       return rows
     } }
     return freezeDirect(racing, expected, id)
+  },
+  async reverseCancelledWait(_, { expected }, env, ctx) {
+    const open = () => openStore(env!)
+    const controller = new AbortController()
+    const waits = new DirectJobWaits(() => 1, Date.now, async () => controller.abort())
+    const job = { status: "waiting" }, after = (await hash(JSON.stringify(job))).slice(0, 20)
+    try {
+      await withDirectActivity(open, "request", ctx!, async (_, _uncertain, cancelled) =>
+        waits.answer(new URLSearchParams({ wait: "10", after }), "waiting", open,
+          async () => ({ response: Response.json(job), user: "reader" }), controller.signal, cancelled), expected)
+    } catch (error) {
+      if (controller.signal.aborted && error === controller.signal.reason) return "cancelled"
+      throw error
+    }
+    throw new Error("poll did not cancel")
   },
   reverseActivity: (_, { kind, expected, foreground, background, nested, uncertain }, env, ctx) =>
     withDirectActivity(() => openStore(env!), kind, ctx!, async (tracked, unknown) => {
@@ -433,7 +449,10 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv, ctx?
       return store.query(sql, params)
     } }
     const { source, checks } = await readFrozenLegacySnapshot(fixture, freeze, tools())
-    return { checks, taskOrder: Object.keys(source.doc.queues.default),
+    const syncSizes = [source.workers, source.jobs, source.events, source.pending].map(rows =>
+      Math.max(...(rows ?? []).map(row => row.data.length)))
+    syncSizes.push(JSON.stringify(source.live?.synced?.["w-a"]).length)
+    return { checks, syncSizes, taskOrder: Object.keys(source.doc.queues.default),
       promptSize: source.doc.queues.default.t1.prompt.length, eventCount: source.doc.queues.default.t1.events.length,
       archive: { promptSize: source.doc.queues.default["archive-large"]?.prompt.length,
         eventSize: source.doc.queues.default["archive-large"]?.events?.[0]?.text.length,
