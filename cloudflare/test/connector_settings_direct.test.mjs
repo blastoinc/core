@@ -6,7 +6,7 @@ import { backends } from "./fixtures/direct.mjs"
 import { TABLES } from "./fixtures/legacy_source.mjs"
 import { pair, unavailable } from "./fixtures/service.mjs"
 
-const scenarios = ["catalog", "credentials", "device-bridge", "vcs-and-keys", "voice-and-workers-ai", "unsupported"]
+const scenarios = ["catalog", "credentials", "device-bridge", "vcs-and-keys", "voice", "workers-ai", "unsupported"]
 for (const [backend, skip] of backends) for (const scenario of scenarios)
 test(`connector settings use the selected database for ${scenario} on ${backend}`, { skip, timeout: 120_000 }, async t => {
   const upstream = [], github = { access_token: "github-settings-token", refresh_token: "github-settings-refresh", expires_in: 30 }
@@ -44,8 +44,10 @@ test(`connector settings use the selected database for ${scenario} on ${backend}
   const writes = (method, body = {}, headers) => ({ method, body, headers })
   const bob = { "X-Blasto-User-Id": "settings-bob" }
   const openai = "openai-settings-1234"
-  await ok(object, "/api/users", writes("POST", { id: "settings-bob", username: "settings-bob" }))
-  const bobToken = scenario === "voice-and-workers-ai" ? (await ok(object, "/api/users/settings-bob/token", writes("POST"))).token : undefined
+  await ok(object, "/api/users", writes("POST", { id: "settings-bob", username: "settings-bob",
+    ...(scenario === "workers-ai" && { core_role: "viewer" }),
+  }))
+  const bobToken = scenario === "voice" ? (await ok(object, "/api/users/settings-bob/token", writes("POST"))).token : undefined
   const saved = scenario === "catalog" || scenario === "credentials" ?
     await ok(object, "/api/connections", writes("POST", { provider: "openai", token: openai })) : undefined
   let account
@@ -131,7 +133,7 @@ test(`connector settings use the selected database for ${scenario} on ${backend}
     assert.ok(Array.isArray((await ok(database, "/api/ai/models")).providers))
   })
 
-  if (scenario === "voice-and-workers-ai") await t.test("voice and Workers AI settings keep user scope", async () => {
+  if (scenario === "voice") await t.test("voice defaults retain caller identity and authorization", async () => {
     const voice = await ok(database, "/api/voice-models", writes("PUT", { default_model: "grok-voice" }, bob))
     assert.deepEqual(await ok(late, "/api/voice-models", { headers: bob }), voice)
     assert.notEqual((await ok(late, "/api/voice-models")).default_model, voice.default_model)
@@ -142,7 +144,9 @@ test(`connector settings use the selected database for ${scenario} on ${backend}
     user.user.core_role = "viewer"
     await sql("UPDATE core_users SET data=?,revision=revision+1 WHERE id=?", [JSON.stringify(user), "settings-bob"])
     await ok(database, "/api/voice-models", attemptedDelegation, 403)
+  })
 
+  if (scenario === "workers-ai") await t.test("Workers AI settings keep user scope", async () => {
     await ok(database, "/api/workers-ai/connect", writes("POST", { account_id: "bob-account", token: "workers-settings-token" }, bob))
     assert.deepEqual(await ok(late, "/api/workers-ai/status", { headers: bob }), { connected: true, account_id: "bob-account", token_masked: "****" })
     assert.equal((await ok(late, "/api/workers-ai/status")).connected, false)

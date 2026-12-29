@@ -89,14 +89,24 @@
     ],
     "rules": {
       "module": "cloudflare/blasto/storage.blasto",
-      "operations": ["storeBackend", "storeFault", "storeRetry", "storeAdmit",
+      "operations": ["storeBackend", "storeConfigSelection", "storeFault", "storeRetry", "storeAdmit",
         "storeParts",
-        "storeHome", "storeUpsert", "storeFits", "storeNames", "storeSound", "cutoverGate", "storeKept", "storeOnce", "storeBatch", "storeValues", "cutoverFrom", "storeWiden", "storeOutside", "storeServes", "storeRoute", "cutoverMark", "outboxTake", "outboxAgain", "outboxWait", "outboxLease"
+        "storeHome", "storeUpsert", "storeFits", "storeNames", "storeSound", "cutoverGate", "storeKept", "storeOnce", "storeBatch", "storeValues", "cutoverFrom", "storeWiden", "storeOutside", "checkpointLookup", "checkpointEligible", "storeServes", "storeRoute", "cutoverMark", "outboxTake", "outboxAgain", "outboxWait", "outboxLease"
       ]
     },
     "tests": ["cloudflare/test/direct_store.test.mjs", "cloudflare/test/direct_concurrency.test.mjs",
       "cloudflare/test/migrate_direct.test.mjs", "cloudflare/test/unit_direct.test.mjs", "cloudflare/test/fleet_direct.test.mjs", "cloudflare/test/cutover.test.mjs"
     ],
+    "telemetry": {
+      "module": "cloudflare/src/db/telemetry.ts",
+      "rule": "telemetryDatabaseWindow in cloudflare/blasto/intake.blasto defines the per-user upload limit and Retry-After. The counter is keyed by the user digest and the ten-second window. Core checks the counter before consuming the request body, including the first request to a new isolate. A guarded increment and the redacted batch in core_telemetry commit with the intake changes. A race for the final slot is retried and reads the saturated counter. Large batch payloads are split in core_object_chunks. Database submissions, including jobs created by telemetry, commit their job changes in the request unit. The submissionMaintenance rule leaves worker health and expired lease maintenance to the recovery paths. Intake reads existing task IDs, queue ordering, free-license counts and the sender's Trust policy. The submissionIdAvailable rule in cloudflare/blasto/fleet.blasto refuses a task ID already present in the request queue or indexed in storage. It appends new audit records without reading old entries.",
+      "tests": ["cloudflare/test/telemetry_direct.test.mjs"]
+    },
+    "intake_attachments": {
+      "module": "cloudflare/src/db/intake_uploads.ts",
+      "rule": "A binary upload and its outbox row commit with the authenticated intake record. Each chunk insert groups rows within the selected database's parameter limit. After commit the outbox checks the saved bytes, writes the same private object key on every retry and removes its staged database parts only after the object store acknowledges the write. The outbox payload holds attachment metadata and the object key.",
+      "tests": ["cloudflare/test/direct_service.test.mjs"]
+    },
     "unit": {
       "module": "cloudflare/src/db/unit.ts",
       "status": "Built and tested on both databases. The fleet logic runs on it through cloudflare/src/fleet_state.ts, and its first methods are tested there. cloudflare/src/db/request.ts runs one whole request: it opens the store, loads the sections, runs the work on its own Fleet, commits, and closes the store. Routes do not use it yet: they still run in the Durable Object.",
@@ -110,7 +120,7 @@
         "A single-use sign-in code has no revision. Deleting it must remove exactly one row, so it is redeemed once. The storeOnce rule names the tables this holds for.",
         "A new job takes the current time and a place behind every job the request read, also one queued a moment earlier. The times the store keeps for a job and the lease of a schedule are never overwritten by a commit. The storeKept rule names those columns.",
         "A file server secret that did not change keeps its stored ciphertext.",
-        "A request can name rows in core_locks. Its commit moves each one on, so requests that hold the same name take turns even when they change different rows.",
+        "A request can name rows in core_locks. Its commit moves each one on, so requests that hold the same name take turns even when they change different rows. Competing to create the first lock row is also a revision conflict and reloads the work.",
         "Using state that was not loaded is refused with the name of its section. It never reads as empty.",
           "A section named under: and a prefix loads every saved value whose key is that prefix or starts with it and a colon, such as all AI keys. A key below it that does not exist yet can be saved.",
           "The request handler is cloudflare/src/core_service.ts. It reaches the place it runs in only through the Host interface, which the Durable Object provides today. Every member of Host is something the database-backed service has to provide before it can serve.",
@@ -129,6 +139,8 @@
         "A credentials key that holds a secret is stored whole beside its SHA-256, because remote desktop state is encrypted with its key name.",
         "File server secrets were plain text in the fleet document and are encrypted on the way.",
         "A value over 500,000 characters is stored as parts in core_object_chunks, with a pointer in its place. A part never ends in the middle of a character.",
+        "The local object repository uses the same core_objects and core_object_chunks format as the forward move. It replaces an object's metadata and parts atomically, and verifies the stored size and digest on reads.",
+        "File routes run storage I/O once per request after authorization. Replays recheck the caller and storage configuration before returning a saved result. The storeConfigSelection rule returns a refusal if a storage settings edit or probe requests a different authoritative database.",
         "A locally stored object keeps its size in bytes and the SHA-256 of its bytes. An uploaded file was stored with one character for each byte. A checkpoint that a record points to was stored as text, and so was anything with a character no byte can hold: those are measured as UTF-8.",
         "A credential that Core cleared to null is left behind and reported."
       ],

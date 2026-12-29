@@ -26,6 +26,14 @@ export interface Config {
   replication?: string
 }
 
+export interface LocalObjects {
+  list(prefix: string): Promise<string[]>
+  exists(key: string): Promise<boolean>
+  read(key: string): Promise<string | undefined>
+  write(key: string, text: string): Promise<void>
+  remove(key: string): Promise<void>
+}
+
 export function validateConfig(input: Partial<Config>): Config {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw Error("invalid config")
   const cfg: Config = { database: "durable_object", objects: "local", ...input }
@@ -102,7 +110,7 @@ async function s3(env: Partial<Env>, cfg: Config, key: string, method: string, b
 }
 
 async function request(url: URL, method: string, headers: Record<string, string>, body?: string) {
-  const response = await fetch(url, { method, headers, body, redirect: "error" })
+  const response = await fetch(url, { method, headers, body, redirect: "manual" })
   if (method === "HEAD") {
     if (response.status === 404) return false
     if (response.ok) return true
@@ -115,6 +123,9 @@ const decode = (value: string) => Uint8Array.from(atob(value), c => c.charCodeAt
 const base64 = (value: ArrayBufferLike) => btoa(String.fromCharCode(...new Uint8Array(value)))
 const url64 = (value: ArrayBufferLike) => base64(value).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "")
 
+/** The local format keeps one part per key and preserves empty objects. */
+export const localObjectParts = (body: string) => body.match(/[\s\S]{1,30000}/gu) ?? [""]
+
 async function googleToken(account: { client_email: string, private_key: string }) {
   const now = Math.floor(Date.now() / 1000)
   const aud = "https://oauth2.googleapis.com/token"
@@ -125,7 +136,7 @@ async function googleToken(account: { client_email: string, private_key: string 
   const algorithm = "RSASSA-PKCS1-v1_5"
   const key = await crypto.subtle.importKey("pkcs8", decode(pem), { name: algorithm, hash: "SHA-256" }, false, ["sign"])
   const assertion = message + "." + url64(await crypto.subtle.sign(algorithm, key, bytes.encode(message)))
-  const response = await fetch(aud, { method: "POST", redirect: "error",
+  const response = await fetch(aud, { method: "POST", redirect: "manual",
     body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion }) })
   const { access_token } = await response.json<{ access_token: string }>()
   if (!response.ok || !access_token) throw Error("GCS authentication failed")
@@ -139,7 +150,8 @@ export class Storage {
   ttl: number
 
   constructor(private env: Env, private local: DurableObjectStorage, input: Partial<Config>,
-              nodes: Record<string, any> = {}, secrets: Record<string, string> = {}, ttl = 120) {
+              nodes: Record<string, any> = {}, secrets: Record<string, string> = {}, ttl = 120,
+              private databaseLocal?: LocalObjects) {
     this.config = validateConfig(input)
     this.nodes = nodes
     this.secrets = secrets
@@ -193,6 +205,7 @@ export class Storage {
   async list(prefix = "") {
     if (prefix) checkKey(prefix.replace(/\/$/, "") || prefix)
     if (this.config.objects === "local") {
+      if (this.databaseLocal) return this.databaseLocal.list(prefix)
       const parts = await this.local.list({ prefix: "object:" })
       const keys = new Set<string>()
       for (const name of parts.keys()) {
@@ -224,7 +237,7 @@ export class Storage {
     const url = new URL(path, node.endpoint_url.replace(/\/+$/, "") + "/")
     url.search = "exp=" + expires + "&sig=" + await signLink(secret, signedMethod, key, expires)
     const payload = method === "PUT" ? Uint8Array.from(body ?? "", c => c.charCodeAt(0)) : undefined
-    const response = await fetch(url, { method: signedMethod, redirect: "error",
+    const response = await fetch(url, { method: signedMethod, redirect: "manual",
       headers: { Authorization: "Bearer " + secret }, body: payload })
     if (method === "HEAD") return response.ok
     if (method === "LIST") return response.ok ? await response.json() : []
@@ -311,6 +324,12 @@ export class Storage {
       if (method === "DELETE") await bucket.delete(key)
       else await bucket.put(key, body!)
     } else {
+      if (this.databaseLocal) {
+        if (method === "GET") return this.databaseLocal.read(key)
+        if (method === "HEAD") return this.databaseLocal.exists(key)
+        if (method === "DELETE") return this.databaseLocal.remove(key)
+        return this.databaseLocal.write(key, body!)
+      }
       // Keep each Durable Object value below the per-key limit.
       const name = "object:" + key + ":"
       if (method === "GET") {
@@ -322,7 +341,7 @@ export class Storage {
       for (const part of old.keys()) await this.local.delete(part)
       if (method === "PUT") {
         let index = 0
-        for (const part of body!.match(/[\s\S]{1,30000}/gu) ?? [""])
+        for (const part of localObjectParts(body!))
           await this.local.put(name + String(index++).padStart(6, "0"), part)
       }
     }
@@ -350,6 +369,10 @@ export class Storage {
     if (this.config.database !== "durable_object")
       for (const table of ["state", "checkpoints", "health"])
         await this.query("CREATE TABLE IF NOT EXISTS foreman_" + table + " (id VARCHAR(128) PRIMARY KEY, data " + column + " NOT NULL)")
+    await this.testObjects()
+  }
+
+  async testObjects() {
     const key = "probe-" + crypto.randomUUID()
     await this.object(key, "PUT", "ok")
     try {
