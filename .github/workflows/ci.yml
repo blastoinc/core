@@ -80,7 +80,7 @@ jobs:
         # The database job runs these integrations separately on each engine.
         run: >-
           npm test -- --test-concurrency=2
-          --test-skip-pattern '^(sign-in and account state stay consistent|files and telemetry remain private|connector settings use the selected database|Connections OAuth spends|Hub OAuth spends|Hub dispatch commits|shared connector grants|GitHub repository responses reuse|GitHub pulls preserve) '
+          --test-skip-pattern '^(sign-in and account state stay consistent|intake integration|connector settings use the selected database|Connections OAuth spends|Hub OAuth spends|Hub dispatch commits|shared connector grants|GitHub repository responses reuse|GitHub pulls preserve) '
         working-directory: cloudflare
       - if: matrix.directory != 'cloudflare'
         run: npm test -- --test-concurrency=2
@@ -192,12 +192,14 @@ jobs:
           for backend in d1 mysql; do
             test_database="$MYSQL_TEST_URL"
             if [[ "$backend" == d1 ]]; then test_database=""; fi
-            MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
-              --test-name-pattern "^files and telemetry remain private after moving to ${backend}$" test/direct_service.test.mjs
+            for scenario in files attachment checkpoints telemetry; do
+              MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
+                --test-name-pattern "^intake integration ${scenario} on ${backend}$" test/direct_service.test.mjs
+            done
           done
       - name: Run the Worker on the database, on D1 and MySQL
         working-directory: cloudflare
-        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-skip-pattern '^(sign-in and account state stay consistent|parallel model reservations respect server capacity|files and telemetry remain private)' test/direct_service.test.mjs
+        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-skip-pattern '^(sign-in and account state stay consistent|parallel model reservations respect server capacity|intake integration)' test/direct_service.test.mjs
       - name: Verify concurrent model reservations on D1 and MySQL
         working-directory: cloudflare
         run: |

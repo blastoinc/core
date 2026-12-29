@@ -187,7 +187,7 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
     { ...shared("unknown"), bindings: { ...bindings, BLASTO_SERVE_FROM: "d1" },
       durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
   ] })
-  t.after(() => mf.dispose())
+  t.after(() => httpDispatch ? withinFixtureDeadline(() => mf.dispose(), 15_000, "Fixture Worker shutdown timed out") : mf.dispose())
   const fixtureQuery = await fixtureSql(t, backend, mf, "object")
   const sql = httpDispatch ? (statement, params) =>
     withinFixtureDeadline(() => fixtureQuery(statement, params), 30_000, "Fixture database query timed out") : fixtureQuery
