@@ -67,16 +67,17 @@ const workerEntry = (mysql, host) => `
   }
   const realFetch = globalThis.fetch
   globalThis.fetch = (...args) => step("fetch " + (args[0]?.url ?? args[0]).toString().split("?")[0], () => realFetch(...args))
-  const statement = (inner, sql) => new Proxy(inner, { get(target, key) {
+  const statement = (inner, sql, params = []) => new Proxy(inner, { get(target, key) {
     if (key === "inner") return target
-    if (key === "bind") return (...values) => statement(target.bind(...values), sql)
+    if (key === "text") return sql.replace(/\\s+/g, " ").slice(0, 400) + " <" + params.map(value => typeof value + ":" + String(value).length).join(",") + ">"
+    if (key === "bind") return (...values) => statement(target.bind(...values), sql, values)
     const value = target[key]
     return ["all", "run", "first", "raw"].includes(key) ? (...values) => step("d1 " + key + " " + sql.slice(0, 90), () => value.apply(target, values))
       : typeof value === "function" ? value.bind(target) : value
   } })
   const probed = db => new Proxy(db, { get(target, key) {
     if (key === "prepare") return sql => statement(target.prepare(sql), sql)
-    if (key === "batch") return list => step("d1 batch " + list.length, () => target.batch(list.map(entry => entry.inner ?? entry)))
+    if (key === "batch") return list => step("d1 batch " + list.length + (list.length >= 14 ? " " + list.map(entry => entry.text).join(" ;; ") : ""), () => target.batch(list.map(entry => entry.inner ?? entry)))
     if (key === "withSession") return (...values) => probed(target.withSession(...values))
     const value = target[key]
     return typeof value === "function" ? value.bind(target) : value
