@@ -5,6 +5,10 @@ import { pathToFileURL } from "node:url"
 // Intake and sign-in use the newer Workerd in CI. The other suites use the default pin.
 const july = process.env.CORE_TEST_MINIFLARE_JULY === "1"
 const mysql = Boolean(process.env.MYSQL_TEST_URL)
+// On a machine with one or two processors V8 gets a single helper thread. That thread can wait for the main
+// thread to collect garbage while the main thread waits for it, and the test request then never finishes.
+// Without helper threads neither has to wait.
+if (july) process.env.MINIFLARE_WORKERD_V8_FLAGS ??= "--single-threaded"
 if (july || mysql) {
   const miniflare = pathToFileURL(createRequire(import.meta.url).resolve(july ? "miniflare-july" : "miniflare")).href
   // Both pinned versions pipe local Hyperdrive TCP sockets without error handlers.
