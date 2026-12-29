@@ -1554,7 +1554,7 @@ for (const [backend, skip] of backends) test("what a request keeps beside the st
 for (const [backend, skip] of backends) test("reverse draining stops new direct requests and cron on " + backend, { skip }, async t => {
   const mail = [], entered = Promise.withResolvers(), release = Promise.withResolvers()
   const { object, database, late, call, run, sql, tick } = await pair(t, backend, {
-    ttl: "120", mail, outbound: async request => {
+    ttl: "120", mail, telemetryStream: true, outbound: async request => {
       if (request.url.endsWith("/email/sending/send")) { entered.resolve(); await release.promise }
     },
   })
@@ -1579,6 +1579,9 @@ for (const [backend, skip] of backends) test("reverse draining stops new direct 
 
   const read = await database("/api/jobs/guarded-task")
   assert.equal(read.status, 200)
+  assert.deepEqual(await active(), [])
+  const interrupted = await database("/api/tasks/submit", { method: "POST", headers: { "X-Fixture-Interrupted-Upload": "1" } })
+  assert.equal(interrupted.status, 499)
   assert.deepEqual(await active(), [])
   const first = await gate(), scope = JSON.parse(first.v)
   assert.equal(scope.state, "open")

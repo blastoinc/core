@@ -113,6 +113,13 @@ async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
   await renewFirst(env, new URL(request.url).origin, fleet => fleet.claimOwner(token, digest, asked))
 }
 
+// Distinguish an interrupted upload from an I/O failure during a database write.
+class InterruptedUpload extends Error {}
+async function readBody(request: Request) {
+  try { return await request.arrayBuffer() }
+  catch (cause) { throw new InterruptedUpload("request body unavailable", { cause }) }
+}
+
 /**
  * Answer one request from the database. `kind` is the route, as the storeRoute rule names it.
  *
@@ -126,7 +133,7 @@ async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
  */
 async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string,
     reader = { user: "" }, deferred?: DeferredRequest, acceptWorkspace?: (execution: WorkspaceExecution) => void): Promise<Response> {
-  const body = kind !== "telemetry" && request.body ? await request.arrayBuffer() : undefined
+  const body = kind !== "telemetry" && request.body ? await readBody(request) : undefined
   let telemetryBody: Promise<ArrayBuffer | undefined> | undefined
   const withBody = (bytes?: ArrayBuffer) => new Request(request.url, {
     method: request.method, headers: request.headers, body: bytes?.slice(0),
@@ -297,7 +304,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         } : {}),
         ...(kind === "telemetry" ? {
           readIntake: async () => {
-            telemetryBody ??= request.body ? request.arrayBuffer() : Promise.resolve(undefined)
+            telemetryBody ??= request.body ? readBody(request) : Promise.resolve(undefined)
             return intakeBody(withBody(await telemetryBody))
           },
           admitTelemetry: async (current: string) => {
@@ -496,6 +503,10 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
     if (kind === "reverse-source") return await reverseSource(request, env)
     return await withDirectActivity(() => openStore(env), "request", exec, (tracked, uncertain, cancelled) =>
       admittedRequest(request, env, tracked, kind, url, cancelled).catch(error => {
+        if (error instanceof InterruptedUpload) {
+          cancelled()
+          throw error.cause
+        }
         if (error instanceof StorageUnavailable && error.cause !== undefined) uncertain()
         return directFailure(error)
       }))
