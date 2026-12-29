@@ -178,10 +178,13 @@ test("large escaped records leave room for Core's Blasto intake input and output
   assert.deepEqual(byFields.map(({ body }) => body.events.length), [26, 26, 18])
 
   // Read the other Worker's real Wasm program through its existing Node adapter.
+  const fixture = name => fileURLToPath(new URL("../../test/fixtures/" + name, import.meta.url))
   const { outputFiles } = await build({
     stdin: { contents: 'export { intakePlan } from "./intake-bridge"',
       resolveDir: fileURLToPath(new URL("../../src/", import.meta.url)) },
-    alias: { "#blasto-program": new URL("../../src/blasto-node.mjs", import.meta.url).href },
+    alias: { "#blasto-program": new URL("../../src/blasto-node.mjs", import.meta.url).href,
+      // Reading intake never calls another service, so the shared stand-ins are enough.
+      "#blasto-services": fixture("services.mjs"), "cloudflare:sockets": fixture("sockets.mjs") },
     external: ["file:*"], bundle: true, format: "esm", write: false,
   })
   const { intakePlan } = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"))
