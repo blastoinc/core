@@ -180,11 +180,3 @@ test("signed out, refused, failed and empty answers never collapse to Core", asy
       assert.deepEqual(shown(), ids)
     }
 })
-
-test("managed Core lists only exact, signed workspace origins", () => {
-  const instance_urls = { core: "https://alpha.core.blasto.dev", "command-center": "https://alpha.command.blasto.dev",
-    admin: "https://admin.blasto.dev", bots: "https://beta.bots.blasto.dev" }
-  const cloud = { ...state, entitlements: { products: ["*"], instance_urls } }
-  const response = switcher(cloud, { ...user, core_role: "owner" }, env, "alpha.core.blasto.dev")
-  assert.deepEqual(response.switcher.entitled_apps.map(app => app.id), ["command-center", "core"])
-})

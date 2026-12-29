@@ -620,19 +620,7 @@ export class Fleet {
     if (!this.ready) return null
     return this.state.get(id)
   }
-  commitUsage?: () => Promise<void>
-  cloudSeatLimit?: number
-  checkSeats(users: Record<string, User>) {
-    if (!this.env.BLASTO_CLOUD_ID) return
-    // The directory contains people. Tokens, invitations and workers live elsewhere.
-    const otherActive = (rows: Record<string, User>) =>
-      Object.entries(rows).filter(([id, user]) => id !== "owner" && user.active).length
-    if (!allows("cloudSeats", { before: otherActive(this.get("users") ?? {}), next: otherActive(users),
-      ceiling: this.cloudSeatLimit, valid: this.license?.valid, limit: this.license?.entitlements?.max_users }))
-      throw new Refused("cloud_seat_limit", 409, { code: "cloud_seat_limit" })
-  }
   put(id: string, value: unknown) {
-    if (id === "users") this.checkSeats(value as Record<string, User>)
     this.state.put(id, value)
   }
   spendOidcGrant(kind: OidcGrantKind, digest: string, grants: Data) {
@@ -804,8 +792,6 @@ export class Fleet {
 
   private async exchangeChat(url: string, token: string, payload: Data, metering: Data, current: string, mode: string,
     signal?: AbortSignal): Promise<ChatAnswer> {
-    // The caller reserved this attempt. Persist it before the provider can bill it.
-    if (this.commitUsage) await this.commitUsage()
     try {
       const result = await fetchChat(url, token, payload, mode, message => scrub(this.connections("", current).redact(message)), signal)
       if (typeof result !== "number") this.modelResult(current, metering.job, metering.reserved, result)

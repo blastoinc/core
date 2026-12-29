@@ -4,8 +4,6 @@ import { t } from "./i18n"
 import type { Language } from "./languages"
 
 export interface SignupEnv {
-  BLASTO_CLOUD_ID?: string
-  BLASTO_PUBLIC_URL?: string
   ADMIN_API_URL?: string
   BLASTO_ADMIN_URL?: string
   BLASTO_INVITE_SERVICE_SECRET?: string
