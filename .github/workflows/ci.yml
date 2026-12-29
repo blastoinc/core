@@ -149,7 +149,7 @@ jobs:
         working-directory: cloudflare
         run: |
           npm ci
-          node --test test/database.test.mjs
+          node --import ./test/fixtures/miniflare_hyperdrive.mjs --test test/database.test.mjs
       - name: Verify recovery of a managed workspace on MySQL
         working-directory: cloudflare
         run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test test/managed.test.mjs
