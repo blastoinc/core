@@ -133,11 +133,15 @@ for (const [backend, skip] of backends) test("intake integration telemetry on " 
   const telemetryPath = "/api/intake/telemetry"
   const error = { message: "Failed for private@example.test", exception_class: "FixtureError", status_code: 500 }
   const upload = { method: "POST", body: { events: [error] } }
+  const lock = "intake:owner", revision = () => sql("SELECT revision FROM core_locks WHERE name=?", [lock])
+  await sql("DELETE FROM core_locks WHERE name=?", [lock])
   assert.equal((await object(telemetryPath, upload)).body.item.occurrences, 1)
   await verifyIntakeMove(run)
+  assert.deepEqual(await revision(), [])
   const [first, second] = await Promise.all([database(telemetryPath, upload), late(telemetryPath, upload)])
   assert.deepEqual([first.status, second.status], [200, 200])
   assert.deepEqual([first.body.item.occurrences, second.body.item.occurrences].sort(), [2, 3])
+  assert.equal(Number((await revision())[0].revision), 2)
   const peer = await database(telemetryPath, { ...upload, headers: { "X-Blasto-User-Id": "file-peer" } })
   assert.equal(peer.body.item.occurrences, 1)
   const batches = await sql("SELECT owner_user_id,payload FROM core_telemetry WHERE owner_user_id IN (?,?) ORDER BY owner_user_id,id", telemetryOwners)

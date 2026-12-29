@@ -620,8 +620,15 @@ export class Unit {
       return this.extra.length
     }
     statements.push(...this.extra)
-    const guards = [...this.locks].map(([name, revision]): Statement => revision < 0
-      ? { sql: "INSERT INTO core_locks (name, revision) VALUES (?, 1)", params: [name] } : lockGuard(name, revision))
+    const guards = [...this.locks].map(([name, revision]): Statement => {
+      if (revision >= 0) return lockGuard(name, revision)
+      const insert = "INSERT INTO core_locks (name, revision) VALUES (?, 1)"
+      // Both databases report one inserted row. An existing row reports zero on D1 and
+      // two on MySQL, so the guard rolls back the batch and retries with a fresh revision.
+      const sql = this.store.dialect === "d1" ? insert + " ON CONFLICT(name) DO NOTHING"
+        : insert + " ON DUPLICATE KEY UPDATE revision=core_locks.revision+1"
+      return { sql, params: [name], requireChanges: 1 }
+    })
     await this.store.atomic([...guards, ...statements])
     return guards.length + statements.length
   }
