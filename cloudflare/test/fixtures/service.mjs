@@ -93,13 +93,14 @@ const workerEntry = (mysql, host) => `
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-export function directWorker(name, backend, telemetryStream = false, trace = false, host) {
+export function directWorker(name, backend, telemetryStream = false, trace = false, r2 = true, host) {
   const mysql = backend === "mysql"
   return {
     name, modules: [...(mysql || telemetryStream || trace || host ? [{ type: "ESModule", path: "entry.js", contents: workerEntry(mysql, host) }] : []),
       ...modules(bundle())],
     compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat"],
-    d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
+    d1Databases: { DB: "core" }, ...(r2 ? { r2Buckets: { STORAGE_BUCKET: "core" } } : {}),
+    ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
   }
 }
 
@@ -152,7 +153,8 @@ function loopback(endpoint, { method, body, headers, signal }, trace) {
   })
 }
 
-export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings, outbound, httpDispatch = false, telemetryStream = false } = {}) {
+export async function pair(t, backend, { ttl = "5", admin, mail, github, workspaceExecutor, extraBindings, outbound,
+    httpDispatch = false, telemetryStream = false, r2 = true } = {}) {
   const trace = httpDispatch && process.env.CI === "true"
   const traces = new Map()
   let traceId = 0
@@ -165,16 +167,19 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
     const host = httpDispatch && httpTargets.includes(name) ? fixtureHost(name) : undefined
     const routes = [...(name === "object" ? ["core.test/*"] : []), ...(host ? [host + "/*"] : [])]
     return {
-      ...directWorker(name, backend, telemetryStream, trace, host),
+      ...directWorker(name, backend, telemetryStream, trace, r2, host),
       ...(routes.length ? { routes } : {}),
+      ...(workspaceExecutor ? { serviceBindings: { FOREMAN_WORKSPACE_EXECUTOR: workspaceExecutor } } : {}),
       outboundService: async request => {
+        const reply = await outbound?.(request)
+        if (reply) return reply
         if (github && new URL(request.url).origin === "https://api.github.com") return github(request)
         // The mail provider keeps what it was asked to send.
         if (mail && request.url === "https://api.cloudflare.com/client/v4/accounts/acct/email/sending/send")
           return (mail.push(await request.json()), Response.json({ success: true }))
         // Blasto Admin is down when a test says so, and counts who asked.
         if (admin?.down && request.url === "https://license.test/api/v1/licenses/checkin") return (admin.calls++, new Response("down", { status: 503 }))
-        return checkin(request) ?? await outbound?.(request) ?? Response.error()
+        return checkin(request) ?? Response.error()
       },
     }
   }
@@ -258,5 +263,6 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
   const mark = async () => (await sql("SELECT v FROM core_meta WHERE k='moved'")).map(row => JSON.parse(row.v))
   const browser = (path, init) => mf.dispatchFetch("https://core.test" + path, init)
   const getObject = async key => (await mf.getR2Bucket("STORAGE_BUCKET", "object")).get(key)
-  return { object, database, unknown, late, stale, call, run, sql, tick, mark, browser, request, raw, getObject }
+  const bucket = () => mf.getR2Bucket("STORAGE_BUCKET", "object")
+  return { object, database, unknown, late, stale, call, run, sql, tick, mark, browser, request, raw, getObject, bucket }
 }
