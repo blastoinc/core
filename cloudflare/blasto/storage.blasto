@@ -502,6 +502,11 @@ export function storeAuthRuntime(route: string): boolean {
     return ["account", "identity", "identity-admin", "sso", "github-browser", "qr", "access", "recovery", "profile"].includes(route);
 }
 
+/// These routes commit Trust's admission before an external provider can act.
+export function storeProviderAdmission(route: string): boolean {
+    return ["github-pulls", "vcs", "hub-provider", "update-write", "component-write"].includes(route);
+}
+
 /// Connector and AI settings that can be answered with stored state. Provider requests and
 /// callbacks take separate paths, since the database can rerun a settings request after a conflict.
 export function storeConnectorSettings(method: string, parts: string[]): boolean {

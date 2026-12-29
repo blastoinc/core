@@ -165,6 +165,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     const licensing = deferred?.licensing ?? new Licensing(env, storage, true)
     if (deferred) deferred.licensing = licensing
     const effects = deferred?.effects
+    const providerAdmission = effects && holds("storeProviderAdmission", kind)
     if (kind === "introspect") {
       const lang = resolveLanguage(cookie(request, "blasto_language"), request.headers.get("Accept-Language"))
       return await licensing.gate(lang) ?? await introspectFromStore(withBody(body), env, store)
@@ -345,7 +346,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         ...(kind === "update-write" ? { startUpdate: async (current: string, lang: Language) => {
           const token = fleet.connections().github("default")?.env.GITHUB_TOKEN
           const fingerprint = await hash(JSON.stringify([current, token, lang]))
-          const result = await effects!.run("update-start", fingerprint, async () => {
+          const result = await runProvider("update-start", fingerprint, async () => {
             const storage = databaseComponentStore(env, () => new Conflict("revision"))
             const response = await new Updater(env, fleet, undefined, storage, () => token).handle(new URL(request.url), "POST", true, lang)
             return { status: response.status, body: await response.json() }
@@ -355,7 +356,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         ...(kind === "component-read" ? { componentUpdates: () => new ComponentUpdates(fleet, JSON.parse(env.BLASTO_UPDATE_ADAPTERS || "{}")) } : {}),
         ...(kind === "component-write" ? { componentOperation: async (path: string, body: Record<string, unknown>, current: string) => {
           const fingerprint = await hash(JSON.stringify([current, path, body]))
-          return effects!.run("component-update", fingerprint, () => databaseComponents(env).handle("POST", path, body))
+          return runProvider("component-update", fingerprint, () => databaseComponents(env).handle("POST", path, body))
         } } : {}),
         ...(kind === "trust" ? { stopSynced: (owner: string, stop: Record<string, string>) => stopSynced(store, unit, owner, stop) } : {}),
         ...(acceptWorkspace ? { deferWorkspace: (execution: WorkspaceExecution) => {
@@ -411,7 +412,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         ...(kind === "connections-oauth" ? { connectionOAuth } : {}),
         ...(kind === "onepassword-read" ? { remote: new Remote(fleet, env, remoteId, undefined, effects!.run) } : {}),
         ...(modelCalls ? { modelEffects: modelCalls.on(unit) } : {}),
-        ...(["github-pulls", "vcs", "hub-provider"].includes(kind) ? { admitProvider } : {}),
+        ...(providerAdmission ? { admitProvider } : {}),
         renewOAuth: (origin: string, user: string) => {
           if (kind === "github-repos") return effects!.run("github-renew", user, () => renewFirst(env, origin, () => user))
           if (kind === "vcs") return effects!.run("vcs-renew", user, () => renewFirst(env, origin, () => user))

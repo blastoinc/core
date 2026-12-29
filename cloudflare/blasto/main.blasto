@@ -10,7 +10,7 @@ import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseR
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { cloudMode, cloudSetup, cloudSeats, cloudCheck, cloudStorage, storageTarget, storagePolicy, storageConfig, objectKey, plainScope, checkpointLookup, checkpointEligible, replicaCount, storeBackend, storeConfigSelection, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, storeGitHubCacheChange, storeAuthRuntime, dashboardTiming, dashboardPage, dashboardCursor, dashboardPageTail, dashboardNext, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
+import { cloudMode, cloudSetup, cloudSeats, cloudCheck, cloudStorage, storageTarget, storagePolicy, storageConfig, objectKey, plainScope, checkpointLookup, checkpointEligible, replicaCount, storeBackend, storeConfigSelection, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, storeGitHubCacheChange, storeAuthRuntime, storeProviderAdmission, dashboardTiming, dashboardPage, dashboardCursor, dashboardPageTail, dashboardNext, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileAttempt, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, githubBrowser, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -984,6 +984,13 @@ test(storeAuthRuntime("job") === false);
 test(storeAuthRuntime("introspect") === false);
 test(storeAuthRuntime("secrets") === false);
 test(storeAuthRuntime("later") === false);
+test(storeProviderAdmission("github-pulls") === true);
+test(storeProviderAdmission("vcs") === true);
+test(storeProviderAdmission("hub-provider") === true);
+test(storeProviderAdmission("update-write") === true);
+test(storeProviderAdmission("component-write") === true);
+test(storeProviderAdmission("update-read") === false);
+test(storeProviderAdmission("") === false);
 test(workspaceCommandUpdate("{\"\":\"o2\",\"/before\":\"s6:queued\",\"/after\":\"s7:running\"}") === true);
 test(workspaceCommandUpdate("{\"\":\"o2\",\"/before\":\"s7:running\",\"/after\":\"s9:completed\"}") === true);
 test(workspaceCommandUpdate("{\"\":\"o2\",\"/before\":\"s7:running\",\"/after\":\"s6:failed\"}") === true);
@@ -3192,6 +3199,7 @@ function main(op: string, value: string): void {
     if (op === "dashboardPageTail") { console.log(dashboardPageTail(value)); }
     if (op === "dashboardNext") { console.log(dashboardNext(value)); }
     if (op === "storeAuthRuntime") { console.log(storeAuthRuntime(value)); }
+    if (op === "storeProviderAdmission") { console.log(storeProviderAdmission(value)); }
     if (op === "storeGitHubCacheChange") { console.log(storeGitHubCacheChange(value)); }
     if (op === "outboxTake") { console.log(outboxTake(value)); }
     if (op === "outboxAgain") { console.log(outboxAgain(value)); }

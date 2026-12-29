@@ -225,6 +225,9 @@ for (const [backend, skip] of backends) test("Core update commits its deployment
   }, async method => {
     const [row] = await sql("SELECT data FROM core_components WHERE id='update'")
     assert.equal(JSON.parse(row.data).state, "running")
+    const audit = await sql("SELECT data FROM core_audit WHERE user_id='owner' AND kind='trust'")
+    assert.ok(audit.map(entry => JSON.parse(entry.data)).some(entry =>
+      entry.action === "deploy.prod" && entry.decision === "allow" && entry.outputs.committed === true))
     assert.equal(method, "POST")
   })
   assert.equal(launches, 1)
@@ -243,7 +246,14 @@ for (const [backend, skip] of backends) test("component updates commit their lea
     assert.ok(Number(row.expires_at) > Date.now())
     const stored = JSON.parse(row.data)
     assert.equal(stored.active.component, "core")
-    assert.equal((await request.json()).lease, stored.active.id)
+    const payload = await request.json()
+    assert.equal(payload.lease, stored.active.id)
+    if (action === "restore") {
+      assert.equal(payload.snapshot_id, "fixture-backup")
+      const audit = await query("SELECT data FROM core_audit WHERE user_id='owner' AND kind='trust'")
+      assert.ok(audit.map(entry => JSON.parse(entry.data)).some(entry =>
+        entry.action === "deploy.prod" && entry.decision === "allow" && entry.outputs.committed === true))
+    }
     calls.push(action)
     reached()
     await continueSnapshot
@@ -265,6 +275,13 @@ for (const [backend, skip] of backends) test("component updates commit their lea
   assert.equal(result.status, 200, JSON.stringify(result.body))
   assert.equal(result.body.ok, true)
   assert.deepEqual(calls, ["snapshot"])
+
+  const restored = await database("/api/recovery/restore", { method: "POST", body: {
+    component: "core", snapshot_id: result.body.snapshot_id,
+  } })
+  assert.equal(restored.status, 200, JSON.stringify(restored.body))
+  assert.equal(restored.body.ok, true)
+  assert.deepEqual(calls, ["snapshot", "restore"])
 
   const [row] = await sql("SELECT expires_at,data FROM core_components WHERE id='component-updates'")
   assert.equal(row.expires_at, null)
