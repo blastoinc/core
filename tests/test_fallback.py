@@ -2,6 +2,7 @@ import json
 import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest.mock import patch
 
 from test_runner import EXAMPLES, QUOTA, RepoTestCase, agent
@@ -66,6 +67,19 @@ class ChatTests(RepoTestCase):
         self.assertEqual(self.requests[0][0], "/v1/chat/completions")
         self.assertNotIn("Authorization", self.requests[0][1])
         self.assertEqual((self.repo / "report.md").read_text(), self.reply)
+
+    def test_code_chats_get_a_reply_instead_of_file_edits(self):
+        runner = self.runner({"ollama": dict(model="demo", options=dict(base_url=self.url))}, default_providers=["ollama"])
+        edits, self.reply = self.reply, "It is 3:00 PM."
+        [record] = runner.run([Task("chat", "What time is it?", bot_id="helper", work_type="chat")], execute=True)
+        self.assertEqual(("review", self.reply), (record.status, Path(record.report_path).read_text()), record.error)
+        self.assertIsNone(record.patch_path)
+        self.assertNotIn("JSON", self.requests[-1][2]["messages"][0]["content"])
+        # Other bot work in a checkout still edits files. Its JSON is not a reply.
+        self.reply = edits
+        [record] = runner.run([Task("edit", "Add a file", bot_id="helper")], execute=True)
+        self.assertIn("src/new.txt", Path(record.patch_path).read_text())
+        self.assertIsNone(record.report_path)
 
     def test_generic_and_credentials(self):
         provider = self.provider("openai_compatible", api_key_env="TEST_CHAT_ENV")

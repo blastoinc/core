@@ -113,6 +113,25 @@ class WorkerWithoutGitTests(RepoTestCase):
                 result = self.execute(worker, **job)
                 self.assertEqual("review", result["status"], result)
 
+    def test_code_chats_return_the_reply(self):
+        reply = "It is 3:00 PM. " * 400
+        worker = self.worker(f"open('report.md', 'w').write('not this'); print({reply!r})")
+        for job in ({"bot_id": "helper"}, {"work_type": "chat"}, {"work_type": "voice"}):
+            with self.subTest(job):
+                result = self.execute(worker, **job)
+                self.assertEqual(("review", reply.strip()), (result["status"], result["report"].strip()), result)
+                self.assertNotIn("patch", result)
+        self.assertNotIn("report", self.execute(worker, work_type="review_analysis"))
+
+    def test_only_chats_add_a_reply_to_the_patch(self):
+        worker = self.worker(EDIT + "print('Done.')", workspace=self.repo)
+        for job, reply in (({}, None), ({"work_type": "backend_code"}, None), ({"bot_id": "helper"}, "Done."),
+                           ({"work_type": "chat"}, "Done.")):
+            with self.subTest(job):
+                result = self.execute(worker, **job)
+                self.assertIn("tracked.txt", result["patch"])
+                self.assertEqual(reply, result["report"].strip() if reply else result.get("report"))
+
     def test_empty_git_directory_is_not_a_checkout(self):
         (self.workspace / ".git").mkdir()
         self.assertEqual("review", self.execute(self.worker(), work_type="chat")["status"])
