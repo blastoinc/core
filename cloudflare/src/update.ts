@@ -33,6 +33,7 @@ const deploymentReleases = new WeakMap<Env, CachedRelease & { key: string }>()
 
 interface Job {
   revision?: string
+  deployment_id?: string
   state: "running" | "succeeded" | "failed"
   message: string
   key?: Parameters<typeof t>[0]
@@ -168,13 +169,13 @@ export class Updater {
   }
 
   private async save(job: Job, change: Partial<Job> = {}) {
-    const previous = job.revision
-    Object.assign(job, change)
     if (this.storage?.compareAndPut) {
-      job.revision = crypto.randomUUID()
-      await this.storage.compareAndPut("update", previous, job)
+      const next = { ...job, ...change, revision: crypto.randomUUID() }
+      await this.storage.compareAndPut("update", job.revision, next)
+      Object.assign(job, next)
     } else {
-      if (previous) job.revision = crypto.randomUUID()
+      Object.assign(job, change)
+      if (job.revision) job.revision = crypto.randomUUID()
       this.fleet.put("update", job)
     }
   }
@@ -189,19 +190,35 @@ export class Updater {
       return json({ error: t("already_up_to_date_or", lang) }, 409)
     const job: Job = {
       revision: previous?.revision, state: "running", ...notice("deploy_start"), method, from: VERSION, started: Date.now(), after: null,
+      ...(this.storage && { deployment_id: crypto.randomUUID() }),
     }
     await this.save(job)
-    let change: Partial<Job>
+    let change: Partial<Job> | undefined
     try {
       change = method === "workflow" ? await this.dispatch(job) : await this.callHook()
     } catch (e) {
       if (isBlastoRuntimeError(e) || e instanceof Conflict || e instanceof StorageUnavailable) throw e
       // A lost response may follow an accepted request. Poll the saved job instead of retrying the dispatch.
-      if (this.storage) return json(this.report(job, lang))
-      change = { state: "failed", ...notice("deploy_error") }
+      if (!this.storage) change = { state: "failed", ...notice("deploy_error") }
     }
-    await this.save(job, change)
-    return json(this.report(job, lang))
+    return json(this.report(await this.acknowledge(job, change), lang))
+  }
+
+  private async acknowledge(job: Job, change?: Partial<Job>) {
+    let conflict: Conflict | undefined
+    if (change) {
+      try {
+        await this.save(job, change)
+        return job
+      } catch (error) {
+        if (!this.storage || !(error instanceof Conflict)) throw error
+        conflict = error
+      }
+    }
+    // Workflow progress is saved before dispatch. A poll can already have attached a run or settled it.
+    const latest: Job | undefined = await this.storage?.get("update")
+    if (conflict && latest?.revision === job.revision) throw conflict
+    return latest && latest.deployment_id === job.deployment_id ? latest : job
   }
 
   private workflow() {
@@ -217,15 +234,14 @@ export class Updater {
     return (await res.json<Data>()).workflow_runs
   }
 
-  private async dispatch(job: Job): Promise<Partial<Job>> {
+  private async dispatch(job: Job): Promise<Partial<Job> | undefined> {
     if (!this.token) return { state: "failed", ...notice("deploy_connect") }
     const after = Math.max(0, ...(await this.runs()).map((run) => run.id))
     const ref = this.env.CORE_UPDATE_REF || this.env.FOREMAN_UPDATE_REF || "main"
     if (this.storage) await this.save(job, { after, ...notice("deploy_wait") })
     const res = await github(this.workflow().path + "/dispatches", this.token, { ref })
-    return res.ok
-      ? { after, ...notice("deploy_wait") }
-      : { state: "failed", ...notice("deploy_rejected", String(res.status)) }
+    if (!res.ok) return { state: "failed", ...notice("deploy_rejected", String(res.status)) }
+    if (!this.storage) return { after, ...notice("deploy_wait") }
   }
 
   private async callHook(): Promise<Partial<Job>> {

@@ -1656,10 +1656,10 @@ export class Fleet {
   finishCommand(id: string, command: string, result: Data, current?: string) {
     const { s } = this.read()
     const workspace = s.workspaces?.[id]
-    if (current !== undefined && (workspace?.owner_user_id ?? "owner") !== current) return false
     const record = workspace?.commands.find((r: Data) => r.id === command)
     if (!record) return false
-    if (current !== undefined && !allows("workspaceCommandUpdate", { before: record.status, after: result.status })) return false
+    if (current !== undefined && !allows("workspaceCommandUpdate", { current, owner: workspace.owner_user_id,
+      before: record.status, after: result.status })) return false
     Object.assign(record, result)
     this.write(JSON.stringify(s))
     return true

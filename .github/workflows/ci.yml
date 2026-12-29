@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  CORE_WORKSPACE_DB_TESTS: 'Core update commits|component updates commit|trust stops scope commands|browser sessions and viewers|remote session frames|large remote frames|database 1Password writes|workspace execution commits'
+  CORE_WORKSPACE_DB_TESTS: 'Core update commits|Core update reconciles|component updates commit|trust stops scope commands|browser sessions and viewers|remote session frames|large remote frames|database 1Password writes|workspace execution commits'
 
 jobs:
   test:
@@ -215,7 +215,10 @@ jobs:
             test_database="$MYSQL_TEST_URL"
             if [[ "$backend" == d1 ]]; then test_database=""; fi
             for scenario in "${scenarios[@]}"; do
-              MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 150s node --import ./test/fixtures/miniflare_hyperdrive.mjs \
+              test_july=0
+              # The April fixture has stalled on hosted runners during D1 update requests.
+              if [[ "$backend" == d1 && "$scenario" == 'Core update '* ]]; then test_july=1; fi
+              CORE_TEST_MINIFLARE_JULY="$test_july" MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 150s node --import ./test/fixtures/miniflare_hyperdrive.mjs \
                 --test --test-force-exit --test-name-pattern "^${scenario} .* on ${backend}$" test/direct_service.test.mjs
             done
           done

@@ -245,6 +245,43 @@ for (const [backend, skip] of backends) test("Core update commits its deployment
   assert.equal((await database("/api/update/status")).body.state, "running")
 })
 
+for (const [backend, skip] of backends) test("Core update reconciles a workflow run observed during dispatch on " + backend, { skip, timeout: 120_000 }, async t => {
+  const provider = providerGate(t)
+  const repository = "fixture/core", workflow = "/repos/" + repository + "/actions/workflows/deploy-cloudflare.yml"
+  const runUrl = "https://github.com/" + repository + "/actions/runs/2"
+  let launches = 0
+  const outbound = async request => {
+    const { pathname } = new URL(request.url)
+    if (pathname === "/repos/blastoinc/core/releases/latest") return Response.json({ tag_name: "v999.0.0" })
+    if (pathname === workflow + "/runs")
+      return Response.json({ workflow_runs: launches ? [{ id: 2, status: "in_progress" }, { id: 1 }] : [{ id: 1 }] })
+    if (pathname !== workflow + "/dispatches") return
+    assert.equal(request.method, "POST")
+    assert.equal(request.headers.get("Authorization"), "Bearer fixture-workflow-token")
+    launches++
+    await provider.arrive()
+    return new Response(null, { status: 204 })
+  }
+  const { object, database, late, run, sql } = await pair(t, backend, { outbound, httpDispatch: true,
+    extraBindings: { CORE_RELEASES_TOKEN: "fixture-releases-token", CORE_UPDATE_REPO: repository } })
+  for (const table of TABLES) await sql("DELETE FROM " + table)
+  const connected = await object("/api/connections", { method: "POST", body: { provider: "github", token: "fixture-workflow-token" } })
+  assert.equal(connected.status, 200, JSON.stringify(connected.body))
+  assert.equal((await run("--skip-backup")).code, 0)
+  const launched = await provider.during(() => database("/api/update", { method: "POST", body: {} }), async () => {
+    const reported = await late("/api/update/status")
+    assert.equal(reported.status, 200, JSON.stringify(reported.body))
+    assert.equal(reported.body.run_url, runUrl)
+  })
+  assert.equal(launched.status, 200, JSON.stringify(launched.body))
+  assert.equal(launched.body.state, "running")
+  assert.equal(launched.body.run_url, runUrl)
+  assert.equal(launches, 1)
+  const [row] = await sql("SELECT data FROM core_components WHERE id='update'")
+  const job = JSON.parse(row.data)
+  assert.deepEqual([job.after, job.run_id, job.run_url], [1, 2, runUrl])
+})
+
 for (const [backend, skip] of backends) test("component updates commit their lease before contacting the adapter on " + backend, { skip }, async t => {
   let query, reached, release
   const started = new Promise(resolve => { reached = resolve })
@@ -546,12 +583,19 @@ for (const [backend, skip] of backends) test("workspace execution commits before
   const workspaceExecutor = async request => {
     const record = await request.json()
     const [row] = await query("SELECT data FROM core_workspaces WHERE id=?", [record.workspace_id])
-    const command = JSON.parse(row.data).commands.find(command => command.id === record.id)
+    const workspace = JSON.parse(row.data)
+    const command = workspace.commands.find(command => command.id === record.id)
     assert.equal(command.status, "running")
     assert.equal("env" in command, false)
     assert.deepEqual(record.env, { LANG: "C" })
     calls++
-    return calls === 1 ? Response.json({ exit_code: 0, stdout: "fixture", stderr: "" }) : new Response(null, { status: 502 })
+    if (calls === 2) return new Response(null, { status: 502 })
+    if (calls === 3) {
+      workspace.owner_user_id = "another-owner"
+      await query("UPDATE core_workspaces SET owner_user_id=?,data=?,revision=revision+1 WHERE id=?",
+        [workspace.owner_user_id, JSON.stringify(workspace), record.workspace_id])
+    }
+    return Response.json({ exit_code: 0, stdout: "fixture", stderr: "" })
   }
   const { database, run, sql } = await pair(t, backend, { workspaceExecutor })
   query = sql
@@ -567,7 +611,12 @@ for (const [backend, skip] of backends) test("workspace execution commits before
     assert.equal("env" in execution.body, false)
   }
   assert.deepEqual((await database(path)).body.commands.map(command => command.status), ["completed", "failed"])
-  assert.equal(calls, 2)
+  assert.equal((await database(path + "/exec", request)).status, 409)
+  const [row] = await sql("SELECT data FROM core_workspaces WHERE id=?", [created.body.workspace_id])
+  const reowned = JSON.parse(row.data)
+  assert.equal(reowned.owner_user_id, "another-owner")
+  assert.deepEqual(reowned.commands.map(command => command.status), ["completed", "failed", "running"])
+  assert.equal(calls, 3)
 })
 
 for (const [backend, skip] of backends) test("only one database Worker redeems the first-owner invite, on " + backend, { skip, timeout: 120_000 }, async t => {
