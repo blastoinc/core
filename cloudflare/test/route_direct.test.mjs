@@ -55,6 +55,9 @@ for (const [backend, skip] of backends) test("API calls on the direct store, " +
     assert.deepEqual(await api("/api/nodes/register", { node_id: "n1", providers: ["codex"] }, token), { ok: true, config_version: 1 })
     assert.deepEqual((await api("/api/tasks/submit", { id: "ask", prompt: "work" })).task_ids, ["ask"])
     assert.deepEqual([(await job("ask")).status, (await job("ask")).revision], ["waiting", 0])
+    const original = await job("ask")
+    assert.equal((await route("/api/tasks/submit", { id: "ask", prompt: "replace the original" })).status, 409)
+    assert.deepEqual(await job("ask"), original)
     // The first project is stored with the first thing put in it.
     assert.deepEqual((await rows("SELECT id FROM core_projects")).map(row => row.id), ["default"])
 

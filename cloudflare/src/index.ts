@@ -7,13 +7,19 @@ import type { MailEnv } from "./email"
 import { DurableObject } from "cloudflare:workers"
 import { ForemanState } from "./core_do"
 import { metadata } from "./contract"
-import { scheduled } from "./background"
+import { queue, scheduled } from "./background"
+import type { OutboxMessage } from "./db/outbox_queue"
 import { direct } from "./db/direct"
 import { serves } from "./db/serve"
+import { cloudMode } from "./db/managed"
 import { StorageUnavailable, storageFailure } from "./db/store"
 export { ForemanState }
 
 export interface Env extends MailEnv, SignupEnv, TurnstileEnv {
+  CORE_JOBS?: Queue<OutboxMessage>
+  CORE_TELEMETRY?: Queue<OutboxMessage>
+  CORE_JOBS_DLQ?: Queue<OutboxMessage>
+  CORE_TELEMETRY_DLQ?: Queue<OutboxMessage>
   BLASTO_INTAKE_DEV?: string
   BLASTO_LICENSE_KEY?: string
   LICENSE_ED25519_PUBLIC_KEY?: string
@@ -96,6 +102,17 @@ const telemetry = new TelemetryEdge()
 
 const worker = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    const cloud = cloudMode(env, request)
+    if (cloud === "refuse") return new Response(null, { status: 404 })
+    if (cloud === "managed") {
+      // Only the per-workspace gateway has a service binding and this secret.
+      // Drop it before dispatching to any product handler.
+      const privateRequest = new Request(request)
+      privateRequest.headers.delete("X-Blasto-Gateway")
+      const state = env.CORE_STATE.get(env.CORE_STATE.idFromName(env.BLASTO_CLOUD_ID!))
+      return await publicAsset(privateRequest) ?? await state.fetch(privateRequest).catch(() => storageFailure(new StorageUnavailable()))
+    }
+    if (cloud !== "existing") return storageFailure(new StorageUnavailable())
     const url = new URL(request.url)
     const route = invoke("route", request.method + " " + url.pathname)
     if (route === "capabilities" &&
@@ -140,6 +157,7 @@ const worker = {
 
 export default {
   scheduled,
+  queue,
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     try {
       return await worker.fetch(request, env, ctx)

@@ -1,4 +1,6 @@
 // TOTP and WebAuthn verification, and the MFA policy. Keep in sync with blasto_node/mfa.py.
+// GAP-09: Blasto has no authenticator codes (TOTP) or passkey checks yet, so the cryptography stays here.
+// A check also needs the person's secret, which a Blasto program must never receive.
 import { equal } from "./auth"
 import { allows, decide, verdict } from "./blasto-policy"
 import { check, type User } from "./rbac"

@@ -5,7 +5,7 @@ import "./program.mjs"
 
 const { Hub } = await import("data:text/javascript;base64," + Buffer.from(buildSync({
   entryPoints: [import.meta.dirname + "/../../src/connectors.ts"], bundle: true, format: "esm", write: false,
-  alias: { "#blasto-program": "./test/fixtures/blasto.mjs" },
+  alias: { "#blasto-program": "./test/fixtures/blasto.mjs", "#blasto-services": "./test/fixtures/services.mjs", "cloudflare:sockets": "./test/fixtures/sockets.mjs" },
 }).outputFiles[0].text).toString("base64"))
 const read = lang => JSON.parse(readFileSync(new URL("../../../blasto_node/locales/" + lang + ".json", import.meta.url)))
 export const messages = read("en"), spanish = read("es")

@@ -885,7 +885,7 @@ test("a policy failure is never reported as a refused connection", async t => {
 test("project connections do not repeat a renewal without an end", async t => {
   const { Connections } = await import("data:text/javascript;base64," + Buffer.from(buildSync({
     entryPoints: [import.meta.dirname + "/../src/connections.ts"], bundle: true, format: "esm", write: false,
-    alias: { "#blasto-program": "./test/fixtures/blasto.mjs" },
+    alias: { "#blasto-program": "./test/fixtures/blasto.mjs", "#blasto-services": "./test/fixtures/services.mjs", "cloudflare:sockets": "./test/fixtures/sockets.mjs" },
   }).outputFiles[0].text).toString("base64"))
   const vault = new Connections([{ id: "a", provider: "google", auth_mode: "oauth", env: {},
     oauth: { access_token: "test_old", refresh_token: "test_refresh", expires_at: Date.now() / 1000 + 30 } }])

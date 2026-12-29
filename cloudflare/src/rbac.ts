@@ -116,14 +116,18 @@ function persistApps(user: User, previous?: User, explicit: string[] = []): Reco
   return { ...kept, core: { ...kept.core, role: user.core_role }, vibe: { ...kept.vibe, role: user.vibe_role } }
 }
 
-/** Users by ID. The account that signs in is always listed, as an active owner. */
-export function usersOf(fleet: Fleet): Users {
-  const users: Users = fleet.get("users") ?? {}, owner: Owner | null = fleet.get("owner")
-  const saved: Partial<User> | undefined = users[OWNER_ID]
-  users[OWNER_ID] = fillOwnerApps({
+/** The account that signs in has its security settings with the other users and its username with the owner. */
+export function ownerUser(owner: Pick<Owner, "username"> | null, saved?: Partial<User>): User {
+  return fillOwnerApps({
     id: OWNER_ID, email: null, display_name: null, projects: {}, created_at: null, updated_at: null, mfa: [],
     ...saved, username: owner?.username ?? OWNER_ID, core_role: "owner", vibe_role: "admin", active: true,
   })
+}
+
+/** Users by ID. The account that signs in is always listed, as an active owner. */
+export function usersOf(fleet: Fleet): Users {
+  const users: Users = fleet.get("users") ?? {}, owner: Owner | null = fleet.get("owner")
+  users[OWNER_ID] = ownerUser(owner, users[OWNER_ID])
   for (const user of Object.values(users))
     if (user.id !== OWNER_ID && user.core_role === "owner") users[user.id] = fillOwnerApps(user)
   return users

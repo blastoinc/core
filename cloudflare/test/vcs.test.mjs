@@ -14,12 +14,23 @@ const { repository, execute, providers, products, Fleet } =
   await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"))
 
 const repo = "blastoinc/core"
+
+test("a provider redirect is refused before decoding its response", async t => {
+  const sent = t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(new URL(url).origin, "https://api.github.com")
+    assert.equal(options.redirect, "manual")
+    return new Response("redirect", { status: 302, headers: { Location: "https://other.example/redirect" } })
+  })
+  await assert.rejects(execute("github", repo, "test-token", "GET", "prs", {}), /VCS request failed/)
+  assert.equal(sent.mock.callCount(), 1)
+})
+
 function mockApi(t, provider) {
   const calls = []
   let response
   t.mock.method(globalThis, "fetch", async (url, options) => {
     assert.equal(options.headers.Authorization, "Bearer test-token")
-    assert.equal(options.redirect, "error")
+    assert.equal(options.redirect, "manual")
     calls.push({ url, method: options.method, body: options.body && JSON.parse(options.body) })
     return new Response(JSON.stringify(response))
   })

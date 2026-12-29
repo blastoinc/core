@@ -1,5 +1,6 @@
 // Signed license rules. src/licensing.ts verifies the signature, parses the dates and stores the result.
 import { parsed, text, yes, isList, listHas, isNumber, amount, isNull, numeric, choice } from "./facts.blasto";
+import { licenseClaim } from "./free_premium.blasto";
 
 export function licenseRoute(request: string): string {
     if (request === "GET /api/license/status") { return "status"; }
@@ -23,12 +24,18 @@ export function licenseReady(value: string): boolean {
     return yes(m, "/key") && yes(m, "/public_key") && text(m, "/url").startsWith("https://") && numeric(text(m, "/hours"));
 }
 
-export function licenseUnavailable(value: string): boolean {
-    if (value === "read_error") { return true; }
-    if (value === "malformed_json") { return false; }
-    const status = i64(value);
-    return status === 0 || (status >= 300 && status < 400) ||
-        status === 408 || status === 429 || status >= 500;
+/// What an answer from Blasto Admin means. "unavailable" gives no verdict, so a saved approval can still count. "claim" is
+/// about another computer, "denied" can carry a signed refusal, and "malformed" and "refused" end the approval.
+export function licenseAnswer(value: string): string {
+    const m = parsed(value);
+    const status = i64(text(m, "/status"));
+    if (status === 0 || (status >= 300 && status < 400) || status === 408 || status === 429 || status >= 500) { return "unavailable"; }
+    if (yes(m, "/interrupted")) { return "unavailable"; }
+    if (licenseClaim(text(m, "/code")) !== "") { return "claim"; }
+    if (status === 402) { return "denied"; }
+    if (status >= 300) { return "refused"; }
+    if (!yes(m, "/json")) { return "malformed"; }
+    return yes(m, "/denied") ? "denied" : "approved";
 }
 
 // Allow clock drift only at the start of a grant. Deadlines are exclusive.

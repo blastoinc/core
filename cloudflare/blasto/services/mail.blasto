@@ -1,0 +1,74 @@
+import { postJson } from "blasto:http";
+import { get } from "blasto:json";
+import { send } from "blasto:smtp";
+import { answered, failed, field, quote, record } from "./answers.blasto";
+import { sendGmail } from "./gmail.blasto";
+import { sendGraph } from "./graph.blasto";
+
+// Sends one message. ../mail.blasto has already chosen the provider and checked its settings.
+// The host keeps every password, key and token, and adds one only while it opens a connection.
+export interface Letter {
+    provider: string; account: string; to: string; from: string; name: string;
+    replyTo: string; subject: string; text: string; html: string;
+}
+
+// A name never ends the address that follows it.
+export function sender(letter: Letter): string {
+    const name = letter.name.replaceAll("<", "").replaceAll(">", "").replaceAll("\"", "").trim();
+    return name === "" ? letter.from : name + " <" + letter.from + ">";
+}
+
+export function message(letter: Letter): string {
+    return record([field("from", sender(letter)), field("to", letter.to), field("replyTo", letter.replyTo),
+        field("subject", letter.subject), field("body", letter.text), field("html", letter.html)]);
+}
+
+// Microsoft 365 always sends as the person whose token this is, so the message names no sender.
+export function graphMessage(letter: Letter): string {
+    return "{\"message\":" + record([field("subject", letter.subject),
+        "\"body\":" + record([field("contentType", "HTML"), field("content", letter.html)]),
+        "\"toRecipients\":" + people(letter.to), "\"replyTo\":" + people(letter.replyTo)]) + "}";
+}
+export function people(address: string): string { return "[{\"emailAddress\":" + record([field("address", address)]) + "}]"; }
+
+export function cloudflareMessage(letter: Letter): string {
+    return record(["\"to\":[" + quote(letter.to) + "]", "\"from\":" + record([field("address", letter.from), field("name", letter.name)]),
+        field("reply_to", letter.replyTo), field("subject", letter.subject), field("text", letter.text), field("html", letter.html)]);
+}
+
+// Cloudflare account IDs are 32 characters. Anything outside letters and digits could change the address.
+export function accountId(value: string): boolean {
+    if (value === "") { return false; }
+    const letters = value.toLowerCase();
+    for (let i = 0; i < letters.length; i++) {
+        if (!"0123456789abcdefghijklmnopqrstuvwxyz".includes(letters.charAt(i))) { return false; }
+    }
+    return true;
+}
+
+export function sendCloudflare(letter: Letter): string {
+    if (!accountId(letter.account)) { return failed("the Cloudflare account ID is not valid"); }
+    const url = "https://api.cloudflare.com/client/v4/accounts/" + letter.account + "/email/sending/send";
+    if (const reply = postJson(url, cloudflareMessage(letter), { bearerEnv: "MAIL_TOKEN", timeoutMs: 30000 })) {
+        return (get(reply, "/success") ?? "") === "true" ? answered("true") : failed("Cloudflare did not accept the message");
+    } else (const reason) {
+        return failed(reason);
+    }
+}
+
+// The server must encrypt the connection before it sees the password.
+export function sendSmtp(letter: Letter): string {
+    if (const sent = send(message(letter), { startTls: true })) {
+        return answered("true");
+    } else (const reason) {
+        return failed(reason);
+    }
+}
+
+export function deliver(letter: Letter): string {
+    if (letter.provider === "cloudflare") { return sendCloudflare(letter); }
+    if (letter.provider === "gmail") { return sendGmail(message(letter)); }
+    if (letter.provider === "microsoft") { return sendGraph(graphMessage(letter)); }
+    if (letter.provider === "smtp") { return sendSmtp(letter); }
+    return failed("the mail provider is not known");
+}

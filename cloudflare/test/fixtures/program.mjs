@@ -1,4 +1,6 @@
-// Give bundled source the committed Blasto program, as the Worker runtime does.
+// Give bundled source the committed Blasto programs, as the Worker runtime does.
 import { readFileSync } from "node:fs"
 
-globalThis.BLASTO_PROGRAM ??= new WebAssembly.Module(readFileSync(new URL("../../generated/blasto/program.wasm", import.meta.url)))
+const compiled = path => new WebAssembly.Module(readFileSync(new URL("../../generated/blasto/" + path, import.meta.url)))
+globalThis.BLASTO_PROGRAM ??= compiled("program.wasm")
+globalThis.BLASTO_SERVICES ??= compiled("services/services.wasm")
