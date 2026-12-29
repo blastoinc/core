@@ -2030,7 +2030,7 @@ export class Fleet {
           valid(permitted(c, provider, model))
         valid(repo === null || (repository(repo) && (!projects[pid].repos.length || projects[pid].repos.includes(repo))))
         valid(Array.isArray(dependencies) && dependencies.every(safe))
-        if (jobs[id]) return fail(409)
+        if (!allows("submissionIdAvailable", { queued: Boolean(jobs[id]) })) return fail(409)
         const depends_on = new Set([...dependencies, ...common])
         if (serial && task_ids.length) depends_on.add(task_ids[task_ids.length - 1])
         valid(!depends_on.has(id))

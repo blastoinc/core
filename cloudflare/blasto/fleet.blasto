@@ -1,7 +1,7 @@
 // Per-node pause, resume, delete-after-revoke and claim policy. The TypeScript
 // host authenticates the caller and applies the durable mutations this module
 // returns. Client data never selects a different node than the request path.
-import { parsed, isNumber, amount, isList, units, item, text, isWhole, whole, choice, given, truthy, yes, numeric, within } from "./facts.blasto";
+import { factKind, parsed, isNumber, amount, isList, units, item, text, isWhole, whole, choice, given, truthy, yes, numeric, within } from "./facts.blasto";
 
 export interface NodeFlag {
     id: string; paused: boolean; health: string; reported: string;
@@ -182,6 +182,11 @@ export function recoveryMode(value: string): string {
     const d = parsed(value);
     if (yes(d, "/forced")) { return "manual"; }
     return yes(d, "/drained") || yes(d, "/revoked") ? "none" : "automatic";
+}
+
+/// A task ID must be free in the queue.
+export function submissionIdAvailable(value: string): boolean {
+    return factKind(parsed(value), "/queued") === "f";
 }
 
 /// How memory use affects a worker. macOS keeps reclaimable cache in memory, and Blasto Node before this rule
