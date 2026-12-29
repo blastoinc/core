@@ -1,0 +1,34 @@
+import { failed } from "./answers.blasto";
+import { Challenge, verifyChallenge } from "./turnstile.blasto";
+import { Address, readDocument, readPage, readProfile, sendLogout } from "./upstream.blasto";
+
+// The calls that the broker makes to other services. ../main.blasto decides first and has no network.
+function call(op: string, value: string): string {
+    if (op === "turnstile") {
+        if (const challenge: Challenge = JSON.parse(value)) { return verifyChallenge(challenge); } else { return failed("the challenge is not valid"); }
+    }
+    if (const address: Address = JSON.parse(value)) {
+        if (op === "document") { return readDocument(address); }
+        if (op === "profile") { return readProfile(address); }
+        if (op === "page") { return readPage(address); }
+        if (op === "logout") { return sendLogout(address); }
+        return failed("the call is not known");
+    } else {
+        return failed("the address is not valid");
+    }
+}
+
+function main(op: string, value: string): void { console.log(call(op, value)); }
+
+// Tests never open a connection, so a well-formed call ends with that reason.
+function offline(): string { return "{\"error\":\"the network is off in tests\"}"; }
+function example(): string { return "{\"url\":\"https://login.example.org/keys\"}"; }
+test(call("document", example()) === offline());
+test(call("profile", example()) === offline());
+test(call("page", example()) === offline());
+test(call("logout", example()) === offline());
+test(call("turnstile", "{\"ip\":\"192.0.2.1\"}") === offline());
+test(call("turnstile", example()) === "{\"error\":\"the challenge is not valid\"}");
+test(call("document", "{}") === "{\"error\":\"the address is not valid\"}");
+test(call("logout", "[]") === "{\"error\":\"the address is not valid\"}");
+test(call("other", example()) === "{\"error\":\"the call is not known\"}");

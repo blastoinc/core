@@ -1,7 +1,7 @@
 {
   "version": 1,
   "contract": "core.sso.v1",
-  "worker": "cloudflare/sso-broker/blasto classifies requests, selects supported languages and decides client registration, redirects, sign-in and token requests, upstream token claims, email authority, admission and Turnstile results through WASI. TypeScript keeps sessions, signatures and provider calls.",
+  "worker": "cloudflare/sso-broker/blasto classifies requests, selects supported languages and decides client registration, redirects, sign-in and token requests, upstream token claims, email authority, admission and Turnstile results through WASI. cloudflare/sso-broker/blasto/services reads provider settings, public keys, profiles, domain proofs and SAML metadata, sends sign-out notices and asks Turnstile. The compiled host adds each token. TypeScript keeps sessions, signatures and provider calls.",
   "issuer": "https://auth.blasto.dev",
   "discovery": "/.well-known/openid-configuration",
   "jwks_uri": "/.well-known/jwks.json",

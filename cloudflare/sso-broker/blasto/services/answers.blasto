@@ -1,0 +1,7 @@
+// The one line that every call prints: {"ok":...} or {"error":"reason"}.
+// src/services.ts refuses anything else. A reason never holds a key, an address or a message.
+export function quote(value: string): string { return JSON.stringify(value); }
+export function field(name: string, value: string): string { return quote(name) + ":" + quote(value); }
+export function record(fields: string[]): string { return "{" + fields.join(",") + "}"; }
+export function answered(json: string): string { return "{\"ok\":" + json + "}"; }
+export function failed(reason: string): string { return "{\"error\":" + quote(reason) + "}"; }

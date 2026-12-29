@@ -6,10 +6,11 @@ import { readFileSync } from "node:fs"
 import { replay } from "../../test/fixtures/blasto_tests.mjs"
 
 const { outputFiles } = buildSync({
-  alias: { "#blasto-program": new URL("../src/blasto-node.mjs", import.meta.url).href },
+  alias: { "#blasto-program": new URL("../src/blasto-node.mjs", import.meta.url).href,
+    "#blasto-services": new URL("../src/blasto-services-node.mjs", import.meta.url).href },
   external: ["file:*"],
-  stdin: { contents: ["index","keys","policy","sessions","instances","codes","validate","blasto-policy","blasto-runtime","i18n","providers/index"]
-    .map(name=>'export * from "./'+name+'"').join("\n"), resolveDir:fileURLToPath(new URL("../src/",import.meta.url)) },
+  stdin: { contents: ["index","keys","policy","sessions","instances","codes","validate","logout","blasto-policy","blasto-runtime","i18n","providers/index"]
+    .map(name=>'export * from "./'+name+'"').join("\n")+'\nexport { config } from "./providers/saml"', resolveDir:fileURLToPath(new URL("../src/",import.meta.url)) },
   bundle:true, format:"esm", write:false,
 })
 const api = await import("data:text/javascript;base64,"+Buffer.from(outputFiles[0].contents).toString("base64"))
@@ -75,8 +76,8 @@ test("verified registration, exact URI and limited loopback exception",async t=>
   assert.equal(api.redirectAllowed(c,redirect_uri),false)
   t.mock.method(globalThis,"fetch",async (url,opts)=>{
     assert.equal(url,data.origin+"/.well-known/blasto-sso-verification")
-    assert.equal(opts.redirect,"error")
-    return new Response(result.verification)
+    assert.equal(opts.redirect,"manual")
+    return new Response(result.verification+"\n")
   })
   await api.verifyDomain(db,c)
   const verified=await api.authenticate(db,result)
@@ -127,7 +128,7 @@ test("interactive OAuth, browser binding, silent SSO, token lifecycle and signed
     if (url==="https://api.github.com/user") return Response.json({id:123})
     if (url==="https://api.github.com/user/emails") return Response.json([{primary:true,verified:true,email:"a@example.org"}])
     if (url==="https://app.example.com/logout") {
-      logout=opts.body.get("logout_token")
+      logout=new URLSearchParams(opts.body).get("logout_token")
       return Response.json({})
     }
     throw Error()
@@ -418,6 +419,74 @@ test("long Accept-Language and ui_locales values start a bounded number of Wasm 
   assert.ok(grown < 64 * 1024 * 1024, "array buffers grew by " + grown)
 })
 
+test("calls add a token only to the connection and refuse anything but a plain answer",async t=>{
+  const flow={verifier,nonce:"request"}, app={client_id:"app",client_secret:"test"}
+  const profile=[]
+  let answer=()=>Response.json({id:123})
+  t.mock.method(globalThis,"fetch",async (url,init)=>{
+    if (url==="https://github.com/login/oauth/access_token") return Response.json({access_token:"provider-token"})
+    profile.push({url,auth:new Headers(init.headers).get("Authorization"),agent:new Headers(init.headers).get("User-Agent"),redirect:init.redirect})
+    return url.endsWith("/emails") ? Response.json([{primary:true,verified:true,email:"a@example.org"}]) : answer()
+  })
+  const seen=[], Original=WebAssembly.Instance
+  WebAssembly.Instance=class extends Original {
+    constructor(program,imports) {
+      const { args_get }=imports.wasi_snapshot_preview1
+      let instance
+      super(program,{...imports,wasi_snapshot_preview1:{...imports.wasi_snapshot_preview1,args_get(...at) {
+        const result=args_get(...at)
+        seen.push(new TextDecoder().decode(new Uint8Array(instance.exports.memory.buffer,at[1],2000)))
+        return result
+      }}})
+      instance=this
+    }
+  }
+  t.after(()=>{ WebAssembly.Instance=Original })
+  const user=await api.finish("github",app,flow,"code")
+  WebAssembly.Instance=Original
+  assert.equal(user.upstream_sub,"123")
+  assert.equal(user.email_verified,true)
+  assert.deepEqual(profile.map(call=>call.url),["https://api.github.com/user","https://api.github.com/user/emails"])
+  for (const call of profile) assert.deepEqual([call.auth,call.agent,call.redirect],["Bearer provider-token","Blasto","manual"])
+  assert.ok(seen.some(text=>text.includes("https://api.github.com/user") || text.includes("api.github.com")),"the check sees the program's input")
+  assert.ok(seen.every(text=>!text.includes("provider-token")))
+  for (const refusal of [()=>new Response("<html>"),()=>Response.json({id:1},{status:401}),
+    ()=>new Response(null,{status:302,headers:{Location:"https://evil.example/"}}),()=>{ throw Error("offline") }]) {
+    answer=refusal
+    await assert.rejects(api.finish("github",app,flow,"code"),error=>!api.isBlastoRuntimeError(error))
+  }
+})
+
+test("SAML metadata comes from its address and must name the saved identity provider",async t=>{
+  let page='<EntityDescriptor entityID="work"/>\n'
+  t.mock.method(globalThis,"fetch",async (url,init)=>{
+    assert.equal(url,"https://hr.example.com/metadata")
+    assert.equal(init.redirect,"manual")
+    return new Response(page)
+  })
+  let sent
+  const env={SAML:{fetch:async (_,init)=>{ sent=JSON.parse(init.body); return Response.json({entity_id:"work",certs:["pin"]}) }}}
+  const app={metadata_url:"https://hr.example.com/metadata"}
+  assert.deepEqual((await api.config(env,app)).certs,["pin"])
+  assert.deepEqual(sent,{metadata:page})
+  await assert.rejects(api.config(env,{...app,entity_id:"other"}))
+  await assert.rejects(api.config(env,{metadata_url:"http://hr.example.com/metadata"}))
+  page="x".repeat(1024*1024+1)
+  await assert.rejects(api.config(env,app))
+})
+
+test("one app that cannot be told about a sign-out does not stop the others",async t=>{
+  const db=new Store()
+  for (const id of ["one","two"]) db.put("client:"+id,{...client,client_id:id,logout_uri:"https://"+id+".example.com/logout"})
+  db.put("session:s",{clients:["one","two"],sid:"sid"})
+  const told=[]
+  t.mock.method(globalThis,"fetch",async url=>{ told.push(url); return new Response("",{status:url.includes("one")?500:200}) })
+  await api.logout(db,"session:s")
+  assert.deepEqual(told,["https://one.example.com/logout","https://two.example.com/logout"])
+  const audits=JSON.stringify([...db.rows].filter(([key])=>key.startsWith("audit:")))
+  assert.match(audits,/logout_failed/)
+})
+
 test("a Blasto runtime failure returns 503 instead of a client error", async t => {
   const db = new Store()
   db.put("client:alpha", client)
@@ -445,4 +514,6 @@ test("the shipped program answers every Blasto test and every operation has one"
   assert.ok(count>100,String(count))
   const read=name=>readFileSync(new URL(name,import.meta.url),"utf8")
   assert.equal(read("../blasto/facts.blasto"),read("../../blasto/facts.blasto"),"Both programs read the same evidence format")
+  for (const name of ["answers","turnstile"])
+    assert.equal(read("../blasto/services/"+name+".blasto"),read("../../blasto/services/"+name+".blasto"),"Both Workers make the same call")
 })

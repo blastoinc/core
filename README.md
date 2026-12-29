@@ -448,7 +448,9 @@ done
 
 Core also has a second program, `cloudflare/blasto/services`. It sends mail through Cloudflare, Gmail, Microsoft 365, iCloud or your own SMTP server, and asks Turnstile about a completed challenge. The commands above build and test it too. The compiled host beside it opens each connection and adds the password, key or token, so the program never sees one. It does see the text of a message, which can hold a one-time code. It never prints or logs that text.
 
-This program needs calls that no released Blasto compiler has yet. Build the compiler from [blastoinc/blasto](https://github.com/blastoinc/blasto) at commit `3d97e636b7e25c38d2348029808e4ab72ba5d418`.
+The SSO broker has a second program too, `cloudflare/sso-broker/blasto/services`. It reads provider settings, public keys and profiles, checks that an app owns its domain, fetches SAML metadata, sends sign-out notices and asks Turnstile. TypeScript still exchanges a sign-in code for tokens and passes SAML responses to the SAML Worker, because a Blasto program never receives a credential.
+
+These programs need calls that no released Blasto compiler has yet. Build the compiler from [blastoinc/blasto](https://github.com/blastoinc/blasto) at commit `3d97e636b7e25c38d2348029808e4ab72ba5d418`.
 
 Commit each updated Wasm file and `SHA256SUMS` with its source. Every operation needs a `test(...)` in `blasto/main.blasto`. The SSO broker uses the parent directory's npm dependencies.
 
