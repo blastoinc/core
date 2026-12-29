@@ -185,7 +185,7 @@ test("policy runtime failures during scheduled submission propagate instead of a
   await import("./fixtures/program.mjs")
   const schedules = await import("data:text/javascript;base64," + Buffer.from(buildSync({
     entryPoints: [import.meta.dirname + "/../src/schedules.ts"], bundle: true, format: "esm", write: false,
-    alias: { "#blasto-program": "./test/fixtures/blasto.mjs" },
+    alias: { "#blasto-program": "./test/fixtures/blasto.mjs", "#blasto-services": "./test/fixtures/services.mjs", "cloudflare:sockets": "./test/fixtures/sockets.mjs" },
   }).outputFiles[0].text).toString("base64"))
   const { BlastoRuntimeError } = await import("data:text/javascript;base64," + Buffer.from(buildSync({
     entryPoints: [import.meta.dirname + "/../src/blasto-runtime.ts"], bundle: true, format: "esm", write: false,

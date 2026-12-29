@@ -107,6 +107,7 @@ export async function redeem(c: Context, data: Data, now: number) {
   const challenge = found[1]
   const next = { ...live }
   delete next[found[0]]
+  c.fleet.guardAuthFlow(STORE, found[0])
   c.fleet.put(STORE, next)
   const { session, cookie } = await startSession(c.fleet, user.id, challenge.amr ?? ["qr"])
   return json(await payload(c, challenge.core || c.origin, user, session, "mobile", clientOf(data)), 200, cookie)
@@ -149,6 +150,7 @@ export async function status(c: Context, challengeId: string, poll: string, now:
   if (decision === "pending") return json({ status: "pending" })
   if (decision !== "approved" || !item || !user) return json({ error: "unauthorized" }, 401)
   const { [challengeId]: _, ...rest } = saved
+  c.fleet.guardAuthFlow(STORE, challengeId)
   c.fleet.put(STORE, rest)
   const { session, cookie } = await startSession(c.fleet, user.id, item.amr ?? ["qr"])
   return json({ status: "approved", ...await payload(c, item.core || c.origin, user, session, "web", client_id) }, 200, cookie)

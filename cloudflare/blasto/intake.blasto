@@ -741,6 +741,16 @@ export function telemetryAdmission(value: string): string {
         ",\"user\":" + windowText(userStart,user + added) + ",\"total\":" + windowText(totalStart,total + added) + "}";
 }
 
+/// Reserve one slot in this tenant's database window. Every isolate uses the same window start.
+export function telemetryDatabaseWindow(value: string): string {
+    const now = whole(parsed(value),"/now",0 - 1);
+    if (now < 0) { return "null"; }
+    const window: i64 = 10000;
+    const start = (now / window) * window;
+    return "{\"start\":" + start.toString() + ",\"limit\":20,\"retry_after\":" +
+        ((start + window - now + 999) / 1000).toString() + "}";
+}
+
 /// Seconds a sender must wait before the edge passes its next upload on, or 0. The edge allows four
 /// open uploads per sender and repeats the wait that Core gave last.
 export function telemetryEdge(value: string): i64 {

@@ -66,17 +66,18 @@ export async function consumeOutbox(batch: MessageBatch<unknown>, env: Env) {
   const forwarded = new Set<string>()
   for (const { id, message } of entries) {
     const row = states.get(id)
-    if (!row) { message.ack(); continue }
-    if (row.status === "dead" && dead) {
+    const action = decide("outboxDisposition", { found: !!row, status: row?.status, dlq: !!dead })
+    if (action === "ack") { message.ack(); continue }
+    if (action === "forward") {
       if (!forwarded.has(id)) {
-        await dead.send({ id })
+        await dead!.send({ id })
         forwarded.add(id)
       }
       message.ack()
       continue
     }
-    const delaySeconds = Number(decide("outboxQueueDelay", { due: Number(row.due_at),
-      leased: row.lease_until == null ? undefined : Number(row.lease_until), now: Date.now() }))
+    const delaySeconds = Number(decide("outboxQueueDelay", { due: Number(row?.due_at ?? 0),
+      leased: row?.lease_until == null ? undefined : Number(row.lease_until), now: Date.now() }))
     message.retry({ delaySeconds })
   }
 }

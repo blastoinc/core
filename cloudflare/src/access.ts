@@ -66,14 +66,20 @@ const publicUser = ({ mfa: methods, token, token_surface, failures, password, sa
 
 /** Who a user is and the role they have in each app they may open. */
 export function profile(fleet: Fleet, user: User) {
+  const ownerEmail = user.email == null && user.id === OWNER_ID ? fleet.get("owner")?.email : undefined
+  return userProfile(user, ownerEmail, userTheme(fleet, user.id))
+}
+
+/** Format a profile using the saved preferences and the sign-in owner's email, when supplied. */
+export function userProfile(user: User, ownerEmail?: string | null, theme_preference = "system") {
   const apps: Record<string, string> = {}
   for (const app of Object.keys({ ...APP_ROLES, ...user.apps })) {
     const access = appAccess(user, app)
     if (access.allowed) apps[app] = access.role
   }
-  const email: string | null = user.email ?? (user.id === OWNER_ID ? fleet.get("owner")?.email : null) ?? null
+  const email = user.email ?? (user.id === OWNER_ID ? ownerEmail : null) ?? null
   return { id: user.id, username: user.username, email, display_name: user.display_name, core_role: user.core_role, apps,
-    permissions: permissions(user), theme_preference: userTheme(fleet, user.id) }
+    permissions: permissions(user), theme_preference }
 }
 
 // Managers who are not owners may not hand out or take over access they do not have themselves.

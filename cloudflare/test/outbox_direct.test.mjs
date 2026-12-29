@@ -28,11 +28,15 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
     sent.push(message)
     return Response.json({ success: true })
   }
+  // Other MySQL suites use the same database without this fixture's encryption key.
+  let clearCredentials
+  if (backend === "mysql") t.after(() => clearCredentials?.())
   const { ok } = await start(t, backend, { outbound, bindings: { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
     CLOUDFLARE_EMAIL_API_TOKEN: "mail-token", EMAIL_FROM: "core@example.test",
     BLASTO_CONNECTOR_KEY: "test-encryption", BLASTO_OAUTH_GITHUB_CLIENT_ID: "github-client", BLASTO_OAUTH_GITHUB_CLIENT_SECRET: "github-secret",
     BLASTO_OAUTH_LINEAR_CLIENT_ID: "linear-client", BLASTO_OAUTH_LINEAR_CLIENT_SECRET: "linear-secret" } })
   for (const table of [...TABLES, "core_locks", "core_outbox"]) await ok("run", ["DELETE FROM " + table])
+  clearCredentials = () => ok("run", ["DELETE FROM core_secrets WHERE original_key IN (?,?)", ["connectors", "connections"]])
   const rows = () => ok("query", ["SELECT id, topic, dedupe_key, status, attempts, lease_until FROM core_outbox ORDER BY due_at, id", []])
   const queue = (effect, key) => ok("outboxQueue", { effect, key })
   const drain = ids => ok("outboxDrain", { ids })
@@ -229,5 +233,23 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
     assert.equal(await drain([await renew()]), 1)
     provider.meanwhile = undefined
     assert.deepEqual(await saved(), [["theirs", "refresh-theirs"]])
+  })
+
+  await t.test("a one-time code is sealed in storage and opened for delivery", async () => {
+    const code = "one-time-code-7342"
+    const id = await queue({ topic: "email", payload: { to: address, kind: "password_reset", message: code } }, "password-reset")
+    const [row] = await ok("query", ["SELECT payload FROM core_outbox WHERE id=?", [id]])
+    assert.doesNotMatch(row.payload, /one-time-code-7342|dana@example\.test/)
+    assert.ok(JSON.parse(row.payload).sealed.data)
+    assert.equal(await drain([id]), 1)
+    assert.match(sent.at(-1).text, /one-time-code-7342/)
+  })
+
+  await t.test("mail already queued before encryption can still be delivered", async () => {
+    const id = "older-email"
+    await ok("run", ["INSERT INTO core_outbox (id, topic, dedupe_key, status, due_at, attempts, payload) VALUES (?,?,?,'pending',?,0,?)",
+      [id, "email", id, Date.now(), JSON.stringify(email("Queued before the upgrade").payload)]])
+    assert.equal(await drain([id]), 1)
+    assert.match(sent.at(-1).text, /Queued before the upgrade/)
   })
 })

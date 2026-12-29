@@ -10,6 +10,17 @@ RUN python -m pip install --no-cache-dir --no-compile --prefix=/opt/blasto '.[my
 FROM node:22-bookworm-slim AS cli
 RUN npm install --global --prefix /opt/cli @anthropic-ai/claude-code @openai/codex @google/gemini-cli
 
+# Compile the storage helper with one fixed version of the Blasto compiler.
+FROM rust:1.88-slim-bookworm AS native
+ARG BLASTO_COMMIT=d8b413be77d91645818da976711f3caa0b059bcb
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
+WORKDIR /compiler
+RUN git init -q && git fetch -q --depth 1 https://github.com/blastoinc/blasto.git "$BLASTO_COMMIT" && \
+    git checkout -q FETCH_HEAD && cargo build --release --locked
+COPY blasto_node/blasto/storage /build/storage
+RUN target/release/blasto test /build/storage/main.blasto && \
+    target/release/blasto build /build/storage/main.blasto --release -o /build/blasto-storage
+
 FROM python:3.12-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates tzdata && \
     rm -rf /var/lib/apt/lists/* && useradd -m -u 1000 blasto && mkdir /data && chown blasto /data
@@ -27,3 +38,4 @@ COPY --from=cli /opt/cli /opt/cli
 ENV PATH="/opt/cli/bin:${PATH}"
 
 FROM runtime AS core
+COPY --from=native /build/blasto-storage /usr/local/bin/blasto-storage

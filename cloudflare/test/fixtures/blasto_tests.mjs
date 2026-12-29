@@ -5,7 +5,8 @@ import { readFileSync } from "node:fs"
 
 export function replay(root, invoke, { cases = {}, elsewhere = [] } = {}) {
   const source = readFileSync(new URL("blasto/main.blasto", root), "utf8")
-  const operations = [...source.matchAll(/if \(op === "(\w+)"\) \{\s*(?:console\.log\((\w+)\((?:value)?\)\))?/g)].map(([, op, name]) => [op, name])
+  const dispatch = /if \(op === "(\w+)"\) \{\s*(?:console\.log\((\w+)\((?:value)?\)(?:\.toString\(\))?\))?/g
+  const operations = [...source.matchAll(dispatch)].map(([, op, name]) => [op, name])
   const questions = new Map()
   for (const [, name, input, answer] of source.matchAll(/^test\((\w+)\(("(?:[^"\\]|\\.)*")?\) === (.+)\);$/gm)) {
     if (!questions.has(name)) questions.set(name, [])

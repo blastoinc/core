@@ -9,7 +9,7 @@ import { answer, connectorHub, messages } from "./fixtures/connector_hub.mjs"
 const sessions = JSON.parse(readFileSync(new URL("../../tests/database_sessions.json", import.meta.url)))
 const { parse, prepare, testDatabase } = await import("data:text/javascript;base64," + Buffer.from(buildSync({
   entryPoints: [import.meta.dirname + "/../src/databases.ts"], bundle: true, format: "esm", write: false,
-  alias: { "#blasto-program": "./test/fixtures/blasto.mjs" } }).outputFiles[0].text).toString("base64"))
+  alias: { "#blasto-program": "./test/fixtures/blasto.mjs", "#blasto-services": "./test/fixtures/services.mjs", "cloudflare:sockets": "./test/fixtures/sockets.mjs" } }).outputFiles[0].text).toString("base64"))
 const hex = data => Buffer.from(data).toString("hex")
 
 /** Answers with the recorded bytes once the client has sent exactly what it sent before. */

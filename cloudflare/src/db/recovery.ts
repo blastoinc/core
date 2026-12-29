@@ -1,4 +1,4 @@
-import { ask } from "../blasto-policy"
+import { verdict } from "../blasto-policy"
 import type { Env } from "../index"
 import { workOn } from "./request"
 import type { Store } from "./store"
@@ -6,21 +6,19 @@ import type { LeaseRecoveryScope } from "./unit"
 
 /** One clock pass gives back a bounded set of leases and records recovery in small commits. */
 export async function recoverWorkers(store: Store, env: Env, now = Date.now()) {
-  const limit = 50
-  // A changed row takes a statement and a revision guard. Leave room for the recovery log and parts.
-  const batch = Math.max(2, Math.floor(Number(ask("storeBatch", store.dialect)) / 12))
-  const ttl = (Number(env.LEASE_TTL) || 120) * 1000
+  const { limit, batch, offline, degraded } = verdict<Record<string, number>>("recoveryWindow",
+    { now, ttl: Number(env.LEASE_TTL) || 0 })
   const nodes = await store.query("SELECT id FROM core_nodes WHERE revoked=0 AND drained=0 AND " +
     "role NOT IN ('model_server','file_server') AND (last_heartbeat IS NULL OR last_heartbeat<=? OR " +
     "(last_heartbeat<=? AND (health IS NULL OR health<>'degraded')) OR health IN ('offline','unhealthy')) " +
-    "ORDER BY last_heartbeat,id LIMIT ?", [now - ttl, now - ttl / 2, limit])
+    "ORDER BY last_heartbeat,id LIMIT ?", [offline, degraded, limit])
 
   let page: LeaseRecoveryScope = { nodes: [], jobs: [] }, unfinished: string[] = []
   const keys = (rows: Record<string, any>[]): LeaseRecoveryScope["jobs"] => rows.map(row => [String(row.project_id), String(row.task_id)])
   const commit = async () => {
     if (!page.nodes.length && !page.jobs.length) return
     await workOn(store, env, "cron:worker-recovery", (fleet, unit) => {
-      for (const id of page.nodes) unit.holdWorker(id)
+      for (const id of page.nodes) unit.holdNode(id)
       fleet.expireStaleLeases(unfinished)
     }, { recovery: page })
     page = { nodes: [], jobs: [] }

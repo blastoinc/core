@@ -1,6 +1,6 @@
 import { isBlastoRuntimeError } from "./blasto-runtime"
 // Core as the OpenID Connect provider of the Blasto stack. Keep in sync with blasto_node/idp.py.
-import { MFA_COOKIE, profile, type Access, type Caller } from "./access"
+import { MFA_COOKIE, profile, userProfile, type Access, type Caller } from "./access"
 import {
   authenticate, clearSession, endSessions, equal, extendSession, hash, liveSession, seconds, SESSION_COOKIE, sessionCookie,
   sessions, setCookie, startSession, type Owner, type Session,
@@ -12,13 +12,14 @@ import type { Env } from "./index"
 import type { Language } from "./languages"
 import { allows, ask, decide, holds, urlFacts, verdict } from "./blasto-policy"
 import { OWNER_ID, Refused, appAccess, check, type User } from "./rbac"
+import { enforceMfaPolicy, resolvePolicy } from "./mfa"
 import { clientIp, guard, idpCsp, mode, widget, type TurnstileEnv } from "./turnstile"
 import { decode, digest, jwt, random } from "../sso-broker/src/keys"
 
 type Data = Record<string, any>
 type Text = Parameters<typeof t>[0]
 
-interface Client {
+export interface Client {
   client_id: string
   app: string
   name: string | null
@@ -39,6 +40,8 @@ export interface Context {
   caller: Caller | null
   verified: string // digest of the MFA session token
   notify: Notify
+  guard?: typeof guard
+  propagate?: (error: unknown) => void
 }
 interface Grant {
   sid: string
@@ -67,7 +70,9 @@ const live = (fleet: Fleet, name: string): Record<string, Data> => Object.fromEn
 
 // Signing keys and tokens
 
-async function signingKey(fleet: Fleet): Promise<{ kid: string; privateJwk: JsonWebKey; publicJwk: JsonWebKey }> {
+export interface VerificationKey { kid: string; publicJwk: JsonWebKey }
+
+async function signingKey(fleet: Fleet): Promise<VerificationKey & { privateJwk: JsonWebKey }> {
   const saved = fleet.get("idp_key")
   if (saved) return saved
   const pair = await crypto.subtle.generateKey(
@@ -89,7 +94,15 @@ async function sign(fleet: Fleet, claims: Data, typ = "JWT") {
 /** The claims of a token this Core signed, or null. stale accepts an expired one, which can only end a session. */
 async function verify(fleet: Fleet, token: unknown, use: string, stale = false): Promise<Data | null> {
   try {
-    const parts = String(token).split("."), { kid, publicJwk } = await signingKey(fleet)
+    return await verifySigned(await signingKey(fleet), token, use, stale)
+  } catch {
+    return null
+  }
+}
+
+async function verifySigned({ kid, publicJwk }: VerificationKey, token: unknown, use: string, stale = false): Promise<Data | null> {
+  try {
+    const parts = String(token).split(".")
     const [header, claims] = parts.slice(0, 2).map((part) => JSON.parse(new TextDecoder().decode(decode(part))))
     const key = await crypto.subtle.importKey("jwk", publicJwk, RSA, false, ["verify"])
     const valid = parts.length === 3 && header.alg === "RS256" && header.kid === kid && header.typ === "JWT" &&
@@ -174,7 +187,14 @@ const clients = async (fleet: Fleet, env: Env): Promise<Record<string, Client>> 
   ({ ...BUILTIN, ...await configured(env), ...fleet.get("idp_clients") })
 
 /** The calling client and whether it proved a secret. Null means wrong credentials. */
-async function callingClient(c: Context, request: Request, data: Data) {
+function callingClient(c: Pick<Context, "fleet" | "env" | "service">, request: Request, data: Data) {
+  return proveClient(request, data, c.service, async id => {
+    const all = await clients(c.fleet, c.env)
+    return typeof id === "string" && Object.hasOwn(all, id) ? all[id] : null
+  })
+}
+
+async function proveClient(request: Request, data: Data, service: boolean, lookup: (id: unknown) => Promise<Client | null>) {
   let { client_id: id, client_secret: secret } = data
   const basic = request.headers.get("Authorization")?.match(/^Basic +(\S+)$/i)
   if (basic) {
@@ -189,11 +209,10 @@ async function callingClient(c: Context, request: Request, data: Data) {
       return null
     }
   }
-  const all = await clients(c.fleet, c.env)
-  const found = typeof id === "string" && Object.hasOwn(all, id) ? all[id] : null
+  const found = await lookup(id)
   const matched = !!found?.secret_hash && typeof secret === "string" && equal(await hash(secret), found.secret_hash)
   if ((secret !== undefined && !matched) || (id !== undefined && !found)) return null
-  return { client: found, proven: matched || c.service }
+  return { client: found, proven: matched || service }
 }
 
 // Sessions and claims
@@ -202,7 +221,12 @@ async function callingClient(c: Context, request: Request, data: Data) {
 function resolve(c: Pick<Context, "fleet" | "access">, sid: unknown, app: string) {
   const session = liveSession(c.fleet, sid), user = session && c.access.users()[session.user_id]
   if (!session || !user) return null
-  const access = appAccess(user, app), mfa = c.access.status(user, "")
+  return resolveApp(session, user, app, () => c.access.status(user, ""))
+}
+
+function resolveApp(session: Session, user: User, app: string,
+                    status: () => Pick<ReturnType<typeof enforceMfaPolicy>, "permitted" | "enrolled">) {
+  const access = appAccess(user, app), mfa = status()
   const second = mfa.permitted || (mfa.enrolled && session.amr.includes("mfa"))
   return access.allowed && second ? { session, user, app, access } : null
 }
@@ -229,10 +253,15 @@ function commandCenter({ access: { role, scopes } }: Resolved, surface: string) 
 }
 
 function claims(c: Context, found: Resolved, surface: string) {
-  const { session, user, app, access } = found
-  const { id, username, email, display_name, core_role, apps, theme_preference } = profile(c.fleet, user)
-  const owner: Owner = c.fleet.get("owner")
-  const email_verified = id === OWNER_ID && !!owner.verified && email?.toLowerCase() === owner.email?.toLowerCase()
+  return sessionClaims(found, surface, profile(c.fleet, found.user), c.fleet.get("owner"))
+}
+
+type UserProfile = ReturnType<typeof userProfile>
+type OwnerEmail = Pick<Owner, "email" | "verified">
+function sessionClaims(found: Resolved, surface: string, current: UserProfile, owner: OwnerEmail | null) {
+  const { session, app, access } = found
+  const { id, username, email, display_name, core_role, apps, theme_preference } = current
+  const email_verified = id === OWNER_ID && !!owner?.verified && email?.toLowerCase() === owner.email?.toLowerCase()
   return {
     sub: id, sid: session.sid, auth_time: session.auth_time, amr: session.amr, ...(email && { email, email_verified }),
     preferred_username: username || email, name: display_name || username || email, core_role, app, app_role: access.role,
@@ -422,7 +451,7 @@ async function authorize(c: Context, request: Request, data: Data) {
 
   let { session } = c, { verified } = c
   if (post && data.username !== undefined) {
-    const blocked = await guard("/authorize", data, c.env, clientIp(request), new URL(c.origin).hostname, lang, "core", true)
+    const blocked = await (c.guard ?? guard)("/authorize", data, c.env, clientIp(request), new URL(c.origin).hostname, lang, "core", true)
     if (blocked) return signIn(true, t(blocked.status === 503 ? "turnstile_misconfigured" : blocked.status === 429 ? "too_many_attempts" : "turnstile_failed", lang), blocked.status)
     const user = await authenticate(fleet, data.username, data.password)
     if (!user) return signIn(true)
@@ -496,8 +525,7 @@ async function token(c: Context, request: Request, data: Data) {
     const codes = live(fleet, "idp_codes"), grant = codes[key]
     if (!grant) return fail("invalid_grant")
     // Any attempt spends the code. No await between reading and removing it.
-    delete codes[key]
-    fleet.put("idp_codes", codes)
+    fleet.spendOidcGrant("code", key, codes)
     if (grant.client_id !== client.client_id || grant.redirect_uri !== data.redirect_uri ||
         !allows("codeVerifier", verifierShape(data.code_verifier)) || !equal(challenge, grant.code_challenge)) return fail("invalid_grant")
     if (grantKind(client) === "session")
@@ -507,13 +535,12 @@ async function token(c: Context, request: Request, data: Data) {
   if (data.grant_type === "refresh_token") {
     const key = await digest(String(data.refresh_token)), grants = live(fleet, "idp_refresh"), grant = grants[key]
     if (!grant || grant.client_id !== client.client_id) return fail("invalid_grant")
-    delete grants[key]
-    fleet.put("idp_refresh", grants)
+    fleet.spendOidcGrant("refresh", key, grants)
     return await issue(c, client, grant as Grant & Data) ?? fail("invalid_grant")
   }
   if (data.grant_type !== "password") return fail("unsupported_grant_type")
   if (mode(c.env) !== "disabled") {
-    const blocked = await guard("/token", data, c.env, clientIp(request), new URL(c.origin).hostname, c.lang, "core", true)
+    const blocked = await (c.guard ?? guard)("/token", data, c.env, clientIp(request), new URL(c.origin).hostname, c.lang, "core", true)
     if (blocked) return blocked
   }
   if (client.public || !calling.proven) return fail("unauthorized_client")
@@ -542,15 +569,62 @@ async function userinfo(c: Context, request: Request) {
 }
 
 async function introspect(c: Context, request: Request, data: Data) {
-  const calling = await callingClient(c, request, data)
+  return answerIntrospection(data, await callingClient(c, request, data), token => verify(c.fleet, token, "access"), (sid, app) => {
+    const found = resolve(c, sid, app)
+    return found && { found, current: profile(c.fleet, found.user), owner: c.fleet.get("owner") }
+  })
+}
+
+type IntrospectionProfile = { found: Resolved; current: UserProfile; owner: OwnerEmail | null }
+async function answerIntrospection(data: Data, calling: Awaited<ReturnType<typeof proveClient>>,
+    verifyToken: (token: unknown) => Promise<Data | null>,
+    load: (sid: unknown, app: string) => IntrospectionProfile | null | Promise<IntrospectionProfile | null>) {
   if (!calling?.proven) return fail("invalid_client", 401)
-  const jwt = String(data.token).includes("."), token = jwt ? await verify(c.fleet, data.token, "access") : null
+  const jwt = String(data.token).includes("."), token = jwt ? await verifyToken(data.token) : null
   const app = data.app || calling.client?.app || token?.app || "core"
-  const found = jwt && !token ? null : resolve(c, token?.sid ?? data.token, String(app))
-  if (!found || (token && token.sub !== found.user.id)) return json({ active: false })
-  const { username, email, display_name } = profile(c.fleet, found.user)
-  return json({ active: true, ...claims(c, found, token?.surface || "web"), username, email, display_name,
+  const saved = jwt && !token ? null : await load(token?.sid ?? data.token, String(app))
+  if (!saved || (token && token.sub !== saved.found.user.id)) return json({ active: false })
+  const { found, current, owner } = saved, { username, email, display_name } = current
+  return json({ active: true, ...sessionClaims(found, token?.surface || "web", current, owner), username, email, display_name,
     ...(token ? { client_id: token.azp, iss: token.iss, iat: token.iat, exp: token.exp } : { exp: found.session.expires }) })
+}
+
+/** Indexed reads used by the database route. The session lookup includes all state used to compute live claims. */
+export interface IntrospectionReads {
+  client(id: string): Promise<Client | null>
+  key(): Promise<VerificationKey | null>
+  session(sid: string): Promise<{
+    session: Session; user: User; owner: OwnerEmail | null; policy: Data | null; theme?: string
+  } | null>
+}
+
+/** The database version reads only the requested records and never creates a signing key. */
+export async function introspectIndexed(env: Env, service: boolean, read: IntrospectionReads, request: Request) {
+  if (ask("idpRoute", request.method + " " + new URL(request.url).pathname) === "method") return fail("invalid_request", 405)
+  let data: Data
+  try {
+    data = await parameters(request)
+  } catch {
+    return fail("invalid_request")
+  }
+  const calling = await proveClient(request, data, service, async id => {
+    if (typeof id !== "string") return null
+    const saved = await read.client(id)
+    if (saved) return saved
+    const all = { ...BUILTIN, ...await configured(env) }
+    return Object.hasOwn(all, id) ? all[id] : null
+  })
+  return answerIntrospection(data, calling, async token => {
+    const key = await read.key()
+    return key && verifySigned(key, token, "access")
+  }, async (sid, app) => {
+    if (typeof sid !== "string") return null
+    const saved = await read.session(sid)
+    if (!saved) return null
+    const { session, user, owner, policy, theme } = saved
+    const found = resolveApp(session, user, app, () => enforceMfaPolicy(user, resolvePolicy(policy)))
+    return found && { found, current: userProfile(user, owner?.email, theme), owner }
+  })
 }
 
 async function revoke(c: Context, data: Data) {
@@ -631,6 +705,7 @@ export async function route(c: Context, request: Request): Promise<Response> {
     return await (endpoint === "revoke" ? revoke(c, data) : logout(c, request, data))
   } catch (error) {
     // A policy runtime failure is a service failure, not an invalid request.
+    c.propagate?.(error)
     if (isBlastoRuntimeError(error)) throw error
     return fail("invalid_request")
   }
@@ -690,14 +765,29 @@ export async function manage(c: Context, method: string, path: string, data: Dat
   return json({ error: "Not found" }, 404)
 }
 
-/** Tell every registered app that these sessions ended. Best effort: apps also check them with Core. */
-export async function notifyLogout(fleet: Fleet, env: Env, origin: string, ended: Session[]) {
+export interface LogoutRequest { url: string; logout_token: string }
+
+/** Prepare signed notifications without contacting the apps. */
+export async function logoutRequests(fleet: Fleet, env: Env, origin: string,
+                                     ended: Pick<Session, "sid" | "user_id">[]): Promise<LogoutRequest[]> {
   const targets = Object.values(await clients(fleet, env)).filter((client) => client.backchannel_logout_uri)
-  await Promise.allSettled(ended.flatMap(({ sid, user_id }) => targets.map(async (client) => {
+  const requests = await Promise.allSettled(ended.flatMap(({ sid, user_id }) => targets.map(async (client) => {
     const iat = seconds()
     const logout_token = await sign(fleet, { iss: issuer(env, origin), sub: user_id, aud: client.client_id,
       azp: client.client_id, sid, jti: random(), iat, exp: iat + 120, events: { [LOGOUT_EVENT]: {} } }, "logout+jwt")
-    await fetch(client.backchannel_logout_uri!, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(5000),
-      body: new URLSearchParams({ logout_token }) })
+    return { url: client.backchannel_logout_uri!, logout_token }
   })))
+  return requests.flatMap(request => request.status === "fulfilled" ? [request.value] : [])
+}
+
+/** Best-effort delivery. Apps also check the session with Core. */
+export async function sendLogoutRequests(requests: LogoutRequest[]) {
+  const attempts = await Promise.allSettled(requests.map(({ url, logout_token }) =>
+    fetch(url, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(5000),
+      body: new URLSearchParams({ logout_token }) })))
+  return attempts.map(attempt => attempt.status === "fulfilled" ? attempt.value.status : 0)
+}
+
+export async function notifyLogout(fleet: Fleet, env: Env, origin: string, ended: Session[]) {
+  await sendLogoutRequests(await logoutRequests(fleet, env, origin, ended))
 }

@@ -16,7 +16,7 @@
   // "send_email": [{ "name": "EMAIL" }],
   "observability": {"enabled": true},
   // Timed work once the database holds Core's data (BLASTO_SERVE_FROM). Until then the Durable Object's alarm does it and this does nothing.
-  "triggers": {"crons": ["* * * * *"]},
+  "triggers": {"crons": ["* * * * *", "0 * * * *"]},
   // Optional after the queues exist. Cron drains pending outbox rows without these bindings.
   // "queues": {
   //   "producers": [

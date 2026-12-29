@@ -1,0 +1,10 @@
+import { request } from "blasto:outlook";
+import { answered, failed } from "./answers.blasto";
+
+export function sendGraph(json: string): string {
+    if (const sent = request("POST", "/v1.0/me/sendMail", json, { urlEnv: "MAIL_URL", tokenEnv: "MAIL_TOKEN" })) {
+        return answered("true");
+    } else (const reason) {
+        return failed(reason);
+    }
+}
