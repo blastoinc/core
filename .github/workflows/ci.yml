@@ -187,6 +187,7 @@ jobs:
       - name: Verify intake and files in fresh Workers on D1 and MySQL
         working-directory: cloudflare
         env:
+          CORE_INTAKE_TEST_RUNTIME: "1"
           MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core_intake
         run: |
           for backend in d1 mysql; do
