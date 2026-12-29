@@ -1,63 +1,11 @@
 name: Verify rollback
-
 on:
   push:
     branches: [codex/revert-cloud-verify]
-
 permissions:
   contents: read
-
-env:
-  CORE_WORKSPACE_DB_TESTS: 'Core update commits|Core update reconciles|component updates commit|trust stops scope commands|browser sessions and viewers|remote session frames|large remote frames|1Password reads use|database 1Password writes|workspace execution commits'
-
 jobs:
-  compile:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: blastoinc/blasto
-          ref: 3242f36ea6fe346ea37e224a86aa7c900108364e
-          path: .compiler
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Compile Blasto
-        run: |
-          rustup toolchain install 1.88.0 --profile minimal --target wasm32-wasip1
-          rustup default 1.88.0
-          cargo build --locked --release --manifest-path .compiler/Cargo.toml --bin blasto
-          echo "BLASTO_BIN=$GITHUB_WORKSPACE/.compiler/target/release/blasto" >> "$GITHUB_ENV"
-      - name: Build and check the worker
-        working-directory: cloudflare/
-        run: |
-          node scripts/build-blasto.mjs
-          node scripts/build-blasto.mjs --check
-          git diff --stat -- generated/blasto
-          python3 - <<'PY'
-          import subprocess, base64, pathlib
-          for path in subprocess.check_output(['git','diff','--relative','--name-only','--','generated/blasto'], text=True).splitlines():
-              data = pathlib.Path(path).read_bytes()
-              print('FILE_OUT',path,len(data),subprocess.check_output(['git','hash-object',path],text=True).strip())
-              code = base64.b64encode(data).decode()
-              for i in range(0,len(code),6000):
-                  print('CHUNK_OUT',i,code[i:i+6000])
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: compiled
-          path: cloudflare/generated/blasto
-          retention-days: 1
-          if-no-files-found: error
-      - name: Test Blasto
-        working-directory: cloudflare/
-        run: node scripts/build-blasto.mjs --test-only
   test:
-    needs: compile
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -65,12 +13,6 @@ jobs:
         python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: compiled
-          path: cloudflare/generated/blasto
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -78,19 +20,12 @@ jobs:
       - run: python -m unittest discover -s tests -v
 
   worker-windows:
-    needs: compile
     runs-on: windows-latest
     env:
       PYTHONUTF8: "1"
       PYTHONPATH: tests
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: compiled
-          path: cloudflare/generated/blasto
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -102,16 +37,9 @@ jobs:
           test_fallback test_job_lifecycle
 
   cloudflare-config:
-    needs: compile
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: compiled
-          path: cloudflare/generated/blasto
       - run: |
           python - <<'PY'
           import json, pathlib, re
@@ -134,19 +62,12 @@ jobs:
           node cloudflare/telemetry-tail/scripts/build-blasto.mjs --check
 
   cloudflare-tests:
-    needs: compile
     runs-on: ubuntu-latest
     strategy:
       matrix:
         directory: [cloudflare, cloudflare/oauth-broker, cloudflare/telemetry-tail]
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: compiled
-          path: cloudflare/generated/blasto
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -189,7 +110,6 @@ jobs:
           node --test switcher-dom.mjs
 
   database:
-    needs: compile
     runs-on: ubuntu-latest
     services:
       mysql:
@@ -206,12 +126,6 @@ jobs:
       MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: compiled
-          path: cloudflare/generated/blasto
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -234,6 +148,9 @@ jobs:
         run: |
           npm ci
           node --import ./test/fixtures/miniflare_hyperdrive.mjs --test test/database.test.mjs
+      - name: Verify recovery of a managed workspace on MySQL
+        working-directory: cloudflare
+        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test test/managed.test.mjs
       - name: Verify dashboard row and sync worker contracts on D1 and MySQL
         working-directory: cloudflare
         run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-concurrency=1 test/dashboard_rows.test.mjs test/sync_workers_direct.test.mjs
@@ -394,16 +311,9 @@ jobs:
         run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-concurrency=1 test/reverse_cli.test.mjs test/reverse_direct.test.mjs test/reverse_freeze.test.mjs test/reverse_target.test.mjs
 
   self-hosting:
-    needs: compile
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: compiled
-          path: cloudflare/generated/blasto
       - name: Check Compose profiles
         env:
           CORE_SECRET_KEY: ci-placeholder
