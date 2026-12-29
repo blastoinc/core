@@ -152,27 +152,27 @@ jobs:
           node --test test/database.test.mjs
       - name: Verify recovery of a managed workspace on MySQL
         working-directory: cloudflare
-        run: node --test test/managed.test.mjs
+        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test test/managed.test.mjs
       - name: Verify dashboard row and sync worker contracts on D1 and MySQL
         working-directory: cloudflare
-        run: node --test --test-concurrency=1 test/dashboard_rows.test.mjs test/sync_workers_direct.test.mjs
+        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-concurrency=1 test/dashboard_rows.test.mjs test/sync_workers_direct.test.mjs
       - name: Verify files, checkpoints and telemetry on D1 and MySQL
         working-directory: cloudflare
-        run: node --test --test-concurrency=1 test/checkpoint_access_direct.test.mjs test/local_objects_direct.test.mjs test/telemetry_direct.test.mjs
+        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-concurrency=1 test/checkpoint_access_direct.test.mjs test/local_objects_direct.test.mjs test/telemetry_direct.test.mjs
       - name: Run the direct store contract on D1 and MySQL
         working-directory: cloudflare
-        run: node --test test/direct_store.test.mjs test/direct_concurrency.test.mjs test/migrate_direct.test.mjs
+        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test test/direct_store.test.mjs test/direct_concurrency.test.mjs test/migrate_direct.test.mjs
       # This file reads whole tables, so it runs after the others and not beside them.
       - name: Run request-scoped state on D1 and MySQL
         working-directory: cloudflare
-        run: node --test test/unit_direct.test.mjs
+        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test test/unit_direct.test.mjs
       - name: Run the fleet logic on request-scoped state on D1 and MySQL
         working-directory: cloudflare
-        run: node --test test/fleet_direct.test.mjs
+        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test test/fleet_direct.test.mjs
       # The tables start empty for this one, so it runs alone as well.
       - name: Run API calls on the direct store on D1 and MySQL
         working-directory: cloudflare
-        run: node --test test/route_direct.test.mjs
+        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test test/route_direct.test.mjs
       - name: Create isolated MySQL schemas for intake and connector integration
         env:
           CI_MYSQL_CONTAINER: ${{ job.services.mysql.id }}
@@ -260,15 +260,15 @@ jobs:
           done
       - name: Verify GitHub repository caching on D1 and MySQL
         working-directory: cloudflare
-        run: node --test test/github_cache.test.mjs
+        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test test/github_cache.test.mjs
       # It reads the saved state while it works, so it runs alone as well.
       - name: Run the outbox on D1 and MySQL
         working-directory: cloudflare
-        run: node --test test/outbox_direct.test.mjs
+        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test test/outbox_direct.test.mjs
       # The real Worker moves its Durable Object's data into each database. It writes rows with fixed keys, so it also runs alone.
       - name: Run the move out of the Durable Object on D1 and MySQL
         working-directory: cloudflare
-        run: node --test test/cutover.test.mjs
+        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test test/cutover.test.mjs
 
   self-hosting:
     runs-on: ubuntu-latest
