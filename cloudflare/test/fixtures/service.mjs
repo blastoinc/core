@@ -66,6 +66,16 @@ const workerEntry = (mysql, host) => `
       if (url.hostname === ${JSON.stringify(host)}) request = new Request(${JSON.stringify(origin)} + url.pathname + url.search, request)
       ` : ""}
       const fixtureUrl = new URL(request.url)
+      if (fixtureUrl.pathname === "/__core-fixture/d1-sequence") {
+        const db = env.DB.withSession("first-primary")
+        for (let i = 1; i <= 24; i++) {
+          const statement = db.prepare("SELECT machine_hash, data FROM core_licenses WHERE tenant_id=?").bind("owner")
+          if (i % 2) await statement.all()
+          else await db.batch([statement])
+          console.log("INTAKE_DIAGNOSTIC native query sequence finished " + i)
+        }
+        return Response.json({ queries: 24 })
+      }
       if (fixtureUrl.pathname === "/v1/intake/features") {
         console.log("INTAKE_DIAGNOSTIC entered Worker")
         if (request.headers.has("X-Fixture-Build-Attachment")) {

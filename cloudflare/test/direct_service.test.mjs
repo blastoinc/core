@@ -82,6 +82,12 @@ for (const [backend, skip] of backends) test("intake integration attachment on "
   const progress = stage => { if (process.env.CI === "true") console.log(backend + " intake attachment " + stage) }
   const { run, database, late, raw, request } = await intakeFixture(t, backend)
   await verifyIntakeMove(run)
+  if (process.env.ATTACHMENT_DIAGNOSTIC === "binding-loop") {
+    const read = await request("database")
+    const response = await read("/__core-fixture/d1-sequence")
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { queries: 24 })
+  }
   if (process.env.ATTACHMENT_DIAGNOSTIC === "warm") {
     progress("warming the database Worker with a small feature")
     assert.equal((await database("/v1/intake/features", { method: "POST", body: { description: "Warm fixture" } })).status, 200)

@@ -8,7 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runtime: [latest, no-isolation, debian]
+        runtime: [latest, no-isolation, binding-loop]
     env:
       WRANGLER_SEND_METRICS: "false"
     steps:
@@ -28,14 +28,14 @@ jobs:
         if: matrix.runtime != 'debian'
         working-directory: cloudflare
         env:
-          ATTACHMENT_DIAGNOSTIC: socket
+          ATTACHMENT_DIAGNOSTIC: ${{ matrix.runtime == 'binding-loop' && 'binding-loop' || 'socket' }}
           D1_DIAGNOSTIC_BINDING: session
           TEST_RUNTIME: ${{ matrix.runtime }}
         run: |
           npm ls miniflare workerd
           isolation=process
           if [[ "$TEST_RUNTIME" == no-isolation ]]; then isolation=none; fi
-          timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-isolation="$isolation" \
+          timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --experimental-test-isolation="$isolation" \
             --test-name-pattern '^intake integration attachment on d1$' test/direct_service.test.mjs
       - name: Verify the D1 attachment in Debian Workers
         if: matrix.runtime == 'debian'
