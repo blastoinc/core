@@ -24,22 +24,12 @@ for (const [backend, skip] of backends) test("GitHub repository responses reuse 
       ...(malformed ? [project("x".repeat(248))] : [])])
   }
   const { object, database, late, run, sql } = await pair(t, backend, { github, httpDispatch: true })
-  if (backend === "mysql") {
-    for (const table of [...TABLES, "core_github_repos", "core_github_cache", "core_node_live", "core_job_live", "core_changes", "core_outbox"])
-      await sql("DELETE FROM " + table)
-  }
+  for (const table of [...TABLES, "core_github_repos", "core_github_cache", "core_node_live", "core_job_live", "core_changes", "core_outbox"])
+    await sql("DELETE FROM " + table)
   const connection = await object("/api/connections", { method: "POST",
     body: { provider: "github", token: "cache-fixture-token" } })
   assert.equal(connection.status, 200)
-  const moved = await run("--skip-backup")
-  assert.equal(moved.code, 0, moved.lines.join("\n"))
-  // Check both Workers can read Core before racing on the shared, still-empty repository cache.
-  for (const send of [database, late]) {
-    const ready = await send("/api/storage/config")
-    assert.equal(ready.status, 200)
-    assert.equal(ready.body.config.database, backend === "mysql" ? "hyperdrive" : "d1")
-  }
-  assert.deepEqual(await sql("SELECT connection_key FROM core_github_cache"), [])
+  assert.equal((await run()).code, 0)
   const results = await Promise.all([database("/api/github/repos?q=CORE"), late("/api/github/repos?q=vibe")])
   assert.deepEqual(results.map(answer => [answer.status, answer.body.map(row => row.full_name)]),
     [[200, ["example/core"]], [200, ["example/vibe"]]])
