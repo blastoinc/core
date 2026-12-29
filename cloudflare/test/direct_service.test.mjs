@@ -209,31 +209,38 @@ for (const [backend, skip] of backends) test("intake integration telemetry on " 
 
 for (const [backend, skip] of backends) test("Core update commits its deployment record before dispatch on " + backend, { skip, timeout: 120_000 }, async t => {
   const provider = providerGate(t)
+  const note = stage => { if (process.env.CI === "true") console.log(backend + " Core update fixture " + stage) }
   let launches = 0
   const outbound = async request => {
-    if (request.url.endsWith("/releases/latest")) return Response.json({ tag_name: "v999.0.0" })
+    if (request.url.endsWith("/releases/latest")) {
+      note("release read")
+      return Response.json({ tag_name: "v999.0.0" })
+    }
     if (request.url !== "https://deploy.test/fixture") return
     launches++
+    note("deployment request received")
     await provider.arrive(request.method)
+    note("deployment response released")
     return Response.json({ ok: true })
   }
-  const { database, run, sql } = await pair(t, backend, { outbound, httpDispatch: true,
+  const { database, late, run, sql } = await pair(t, backend, { outbound, httpDispatch: true,
     extraBindings: { CORE_RELEASES_TOKEN: "fixture-releases-token", CORE_DEPLOY_HOOK_URL: "https://deploy.test/fixture" } })
   for (const table of TABLES) await sql("DELETE FROM " + table)
   assert.equal((await run("--skip-backup")).code, 0)
-  const start = () => database("/api/update", { method: "POST", body: {} })
-  await provider.during(async () => {
-    const responses = await Promise.all([start(), start()])
-    assert.deepEqual(responses.map(result => result.status).sort(), [200, 409],
-      JSON.stringify({ launches, replies: responses.map(({ status, body }) => ({ status, body })) }))
-  }, async method => {
+  const start = send => send("/api/update", { method: "POST", body: {} })
+  const launched = await provider.during(() => start(database), async method => {
     const [row] = await sql("SELECT data FROM core_components WHERE id='update'")
     assert.equal(JSON.parse(row.data).state, "running")
     const audit = await sql("SELECT data FROM core_audit WHERE user_id='owner' AND kind='trust'")
     assert.ok(audit.map(entry => JSON.parse(entry.data)).some(entry =>
       entry.action === "deploy.prod" && entry.decision === "allow" && entry.outputs.committed === true))
     assert.equal(method, "POST")
+    note("deployment and Trust records verified before the provider reply")
+    const second = await start(late)
+    assert.equal(second.status, 409, JSON.stringify(second.body))
+    note("another Worker refused the overlapping update")
   })
+  assert.equal(launched.status, 200, JSON.stringify(launched.body))
   assert.equal(launches, 1)
   assert.equal((await database("/api/update/status")).body.state, "running")
 })
