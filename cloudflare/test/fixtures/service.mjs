@@ -153,7 +153,20 @@ function loopback(endpoint, { method, body, headers, signal }, trace) {
   })
 }
 
-export async function pair(t, backend, { ttl = "5", admin, mail, github, workspaceExecutor, extraBindings, outbound,
+const containerFixture = `
+  import { DurableObject } from "cloudflare:workers"
+  export class ContainerTest extends DurableObject {
+    async call(action, values) {
+      const answer = await this.env.CONTAINER_TEST.fetch("https://test.invalid/" + action, { method: "POST",
+        body: JSON.stringify({ id: this.ctx.id.toString(), values }) })
+      if (!answer.ok) throw Error("Container fixture failed")
+    }
+    launch(env) { return this.call("launch", env) }
+    stop() { return this.call("stop") }
+  }
+`
+
+export async function pair(t, backend, { ttl = "5", admin, mail, github, workspaceExecutor, container, extraBindings, outbound,
     httpDispatch = false, telemetryStream = false, r2 = true } = {}) {
   const trace = httpDispatch && process.env.CI === "true"
   const traces = new Map()
@@ -191,9 +204,12 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, workspa
     watch(stdout, process.stdout)
     watch(stderr, process.stderr)
   } }), workers: [
+    ...(container ? [{ name: "containers", modules: true, script: containerFixture, compatibilityDate: "2026-01-01",
+      serviceBindings: { CONTAINER_TEST: container }, durableObjects: { ContainerTest: { className: "ContainerTest", useSQLite: true } } }] : []),
     { ...shared("object"), bindings, durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } },
     { ...shared("database"), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
-      durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
+      durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true },
+        ...(container ? { CORE_CONTAINER: { className: "ContainerTest", scriptName: "containers", useSQLite: true } } : {}) } },
     // Two more deployments like it, which get their first request late and so look at the database late.
     ...["late", "stale"].map(name => ({ ...shared(name), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
       durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } })),

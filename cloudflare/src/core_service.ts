@@ -25,7 +25,7 @@ import type { ModelEffects } from "./ai_provider"
 import type { ConnectionOAuthEffects } from "./oauth"
 import { Access, CHAT_PATH, chatSetting, isTheme, MFA_COOKIE, savePreference, THEME_PATH, themeCookie, userChatSendMode, userPreferences, userTheme, type Caller } from "./access"
 import { account, cookie, cookieSession, endSessions, equal, hash, legacyGithub, liveSession, sessionCookie, signedIn, type accessLogin, type Owner, type Session } from "./auth"
-import { allows } from "./blasto-policy"
+import { allows, decide } from "./blasto-policy"
 import { Refused, hasPermission } from "./rbac"
 import { html, loginPage } from "./ui"
 import { association } from "./well_known"
@@ -194,6 +194,8 @@ export interface Host {
   propagateStorageErrors?: boolean
   /** The storage host can renew after its commit, or use the saved tokens for a settings request. */
   renewOAuth?: (origin: string, user: string) => Promise<void> | void
+  launchContainer?: (node: Record<string, unknown>, owner: string, origin: string, token: string) => Promise<void>
+  stopContainer?: (node: string) => Promise<void>
   githubRepos?: (user: string) => GitHubRepoHooks
   githubPulls?: (user: string) => GitHubPullHooks
   vcsDispatch?: VcsRequestEffect
@@ -739,8 +741,12 @@ export class CoreService {
         delete record.env
         return Response.json({ ...record, ...result })
       }
-      if (owner && res?.ok && post && /^\/api\/nodes\/[\w.-]+\/revoke$/.test(path))
-        notify(owner, "notification", "Worker access revoked for " + path.split("/")[3] + ". Check active jobs.", "worker_health")
+      if (res?.ok && post && /^\/api\/nodes\/[\w.-]+\/revoke$/.test(path)) {
+        const id = path.split("/")[3]
+        if (owner) notify(owner, "notification", "Worker access revoked for " + id + ". Check active jobs.", "worker_health")
+        if (this.host.stopContainer && decide("containerStep", { phase: "revoke", kind: this.host.fleet.current().nodes[id]?.kind }) === "stop")
+          await this.host.stopContainer(id)
+      }
       if (res?.ok && post && /^\/api\/nodes\/[\w.-]+\/claim$/.test(path)) {
         const { task } = await res.clone().json<{ task: Job | null }>()
         if (task) {
@@ -766,7 +772,8 @@ export class CoreService {
       if (res?.ok && post && path === "/api/nodes/workers-ai") return await this.host.fleet.workersAI(body, lang, body.owner_user_id, modelEffects)
       if (res?.ok && post && path === "/api/nodes/container" && this.host.fleet.containerBinding) {
         const { node } = await res.clone().json<{ node: Record<string, unknown> }>()
-        await this.host.fleet.launch(node, url, body.value)
+        if (this.host.launchContainer) await this.host.launchContainer(node, current, url.origin, body.value)
+        else await this.host.fleet.launch(node, url, body.value)
       }
       if (res?.ok && !get)
         this.host.broadcast(path.startsWith("/api/jobs/") || path === "/api/tasks/submit" || path === "/api/review" ? pid : undefined)

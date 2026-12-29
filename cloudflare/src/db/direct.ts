@@ -11,6 +11,7 @@ import { notifier, type MailState, type Notify } from "../email"
 import { jobTombstone, type Fleet, type GitHubPullHooks } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
+import { stageContainer, stageContainerStop } from "./containers"
 import { resolveLanguage, type Language } from "../languages"
 import { authEffects } from "./auth_effects"
 import { dashboard } from "./dashboard"
@@ -399,6 +400,17 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
           if (kind === "vcs") return effects!.run("vcs-renew", user, () => renewFirst(env, origin, () => user))
           if (kind !== "secrets" && !connectorSettings)
             afterwards({ topic: "oauth", payload: { origin, user } }, "oauth:" + user)
+        },
+        launchContainer: async (node: Record<string, unknown>, owner: string, origin: string, token: string) => {
+          const id = String(node.node_id)
+          unit.beside(await stageContainer(store, env, id, owner, origin, token))
+          afterwards({ topic: "container-launch", payload: { node: id } }, "container-launch:" + id)
+        },
+        stopContainer: async (node: string) => {
+          const change = await stageContainerStop(store, node, !!fleet.containerBinding)
+          if (!change.length) return
+          unit.beside(change)
+          afterwards({ topic: "container-stop", payload: { node } }, "container-stop:" + node)
         },
       }, later, "host")
       let answer: Response

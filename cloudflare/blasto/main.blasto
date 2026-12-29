@@ -10,7 +10,7 @@ import { licenseAnswer, licenseClear, licenseFailure, licenseTime, licenseRoute,
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { cloudMode, cloudSetup, cloudSeats, cloudCheck, cloudStorage, storageTarget, storagePolicy, storageConfig, objectKey, plainScope, checkpointLookup, checkpointEligible, replicaCount, storeBackend, storeConfigSelection, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, storeGitHubCacheChange, storeAuthRuntime, storeProviderAdmission, dashboardTiming, dashboardPage, dashboardCursor, dashboardPageTail, dashboardNext, cutoverMark, recoveryWindow, outboxDisposition, outboxBatch, outboxQueue, outboxQueueLane, outboxQueueId, outboxQueueDelay, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
+import { cloudMode, cloudSetup, cloudSeats, cloudCheck, cloudStorage, storageTarget, storagePolicy, storageConfig, objectKey, plainScope, checkpointLookup, checkpointEligible, replicaCount, storeBackend, storeConfigSelection, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, storeGitHubCacheChange, storeAuthRuntime, storeProviderAdmission, dashboardTiming, dashboardPage, dashboardCursor, dashboardPageTail, dashboardNext, cutoverMark, recoveryWindow, outboxDisposition, outboxBatch, outboxQueue, outboxQueueLane, outboxQueueId, outboxQueueDelay, containerStep, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileAttempt, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, githubBrowser, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -1018,7 +1018,7 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s23:/api/nodes
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/nodes/n1/claim\",\"/waits\":\"f\"}") === "claim");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/nodes/n1/complete\",\"/waits\":\"f\"}") === "complete");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/nodes/n1/claim\",\"/waits\":\"f\"}") === "later");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/n1/revoke\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/n1/revoke\",\"/waits\":\"f\"}") === "revoke");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/nodes/n1/claim/x\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s18:/api/nodes/secrets\",\"/waits\":\"f\"}") === "secrets");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s11:/api/events\",\"/waits\":\"f\"}") === "events");
@@ -1147,6 +1147,28 @@ test(outboxWait("{\"\":\"o1\",\"/waited\":\"i5000\"}") === "go");
 test(outboxWait("{\"\":\"o0\"}") === "go");
 test(outboxLease("email") === "60");
 test(outboxLease("oauth") === "60");
+test(containerStep("{\"\":\"o2\",\"/phase\":\"s6:revoke\",\"/kind\":\"s9:container\"}") === "stop");
+test(containerStep("{\"\":\"o2\",\"/phase\":\"s6:revoke\",\"/kind\":\"s6:worker\"}") === "");
+test(containerStep("{\"\":\"o2\",\"/phase\":\"s15:dispatch-launch\",\"/status\":\"s8:starting\"}") === "missing");
+test(outboxLease("container-launch") === "60");
+test(outboxLease("container-stop") === "60");
+test(containerStep("{\"\":\"o2\",\"/phase\":\"s12:stage-launch\",\"/bound\":\"t\"}") === "starting");
+test(containerStep("{\"\":\"o2\",\"/phase\":\"s12:stage-launch\",\"/bound\":\"f\"}") === "");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s10:stage-stop\",\"/bound\":\"f\",\"/exists\":\"f\"}") === "");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s10:stage-stop\",\"/bound\":\"f\",\"/exists\":\"t\"}") === "stopping");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s15:dispatch-launch\",\"/status\":\"s8:starting\",\"/revoked\":\"t\"}") === "stop");
+test(containerStep("{\"\":\"o4\",\"/phase\":\"s15:dispatch-launch\",\"/status\":\"s8:starting\",\"/revoked\":\"f\",\"/hasArguments\":\"f\"}") === "missing");
+test(containerStep("{\"\":\"o4\",\"/phase\":\"s15:dispatch-launch\",\"/status\":\"s8:starting\",\"/revoked\":\"f\",\"/hasArguments\":\"t\"}") === "launch");
+test(containerStep("{\"\":\"o4\",\"/phase\":\"s15:dispatch-launch\",\"/status\":\"s6:failed\",\"/revoked\":\"f\",\"/hasArguments\":\"t\"}") === "launch");
+test(containerStep("{\"\":\"o4\",\"/phase\":\"s15:dispatch-launch\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/hasArguments\":\"t\"}") === "");
+test(containerStep("{\"\":\"o2\",\"/phase\":\"s13:launch-result\",\"/started\":\"t\"}") === "running");
+test(containerStep("{\"\":\"o2\",\"/phase\":\"s13:launch-result\",\"/started\":\"f\"}") === "failed");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s11:launch-race\",\"/exists\":\"t\",\"/revoked\":\"f\"}") === "conflict");
+test(containerStep("{\"\":\"o2\",\"/phase\":\"s11:launch-race\",\"/exists\":\"f\"}") === "stop");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s11:launch-race\",\"/exists\":\"t\",\"/revoked\":\"t\"}") === "stop");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s13:dispatch-stop\",\"/status\":\"s8:stopping\",\"/revoked\":\"f\"}") === "");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s13:dispatch-stop\",\"/status\":\"s8:stopping\",\"/revoked\":\"t\"}") === "stopped");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s13:dispatch-stop\",\"/status\":\"s7:stopped\",\"/revoked\":\"t\"}") === "");
 test(outboxLease("logout") === "60");
 test(outboxLease("intake-upload") === "60");
 test(outboxLease("") === "");
@@ -1202,7 +1224,7 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:PUT\",\"/path\":\"s15:/api/files/
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s5:PATCH\",\"/path\":\"s15:/api/files/name\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s25:/api/nodes/n1/heartbeat/x\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/nodes//heartbeat\",\"/waits\":\"f\"}") === "later");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/container\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/container\",\"/waits\":\"f\"}") === "container");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/nodes/tokens\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/state\",\"/waits\":\"f\"}") === "dashboard");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s9:/api/jobs\",\"/waits\":\"f\"}") === "later");
@@ -3272,6 +3294,7 @@ function main(op: string, value: string): void {
     if (op === "outboxAgain") { console.log(outboxAgain(value)); }
     if (op === "outboxWait") { console.log(outboxWait(value)); }
     if (op === "outboxLease") { console.log(outboxLease(value)); }
+    if (op === "containerStep") { console.log(containerStep(value)); }
     if (op === "outboxQueue") { console.log(outboxQueue(value)); }
     if (op === "outboxDisposition") { console.log(outboxDisposition(value)); }
     if (op === "recoveryWindow") { console.log(recoveryWindow(value)); }

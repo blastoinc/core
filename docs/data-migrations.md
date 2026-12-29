@@ -136,6 +136,8 @@ When the verified database serves Core, an hourly trigger moves up to 25 complet
 
 Browser streams check their viewer access and reload the session on each frame. Remote desktop frames have a one-minute lifetime. Emergency stops write synced worker commands together with the policy and lease changes. Workspace execution sends the command to its executor only after Core records it as running.
 
+If you run Cloudflare Containers, keep the existing ContainerWorker binding and migration history. Core commits the node and its pending launch before addressing the container by node ID. A successful launch removes the encrypted join token from the database. Revoking the node disables its token before Core asks its container to stop. The outbox retries interrupted or failed operations.
+
 **The backup.** The files are under `cutover/<Durable Object ID>/<freeze time>/` in the object store. `manifest.json` lists them, with the rows and SHA-256 of every table. Each export writes its files into a folder of its own and replaces `manifest.json` last, so an export that fails leaves the one before it readable. Files that `manifest.json` no longer lists belong to an earlier export and can be deleted. The table `cutover_live` holds what was only in memory at the freeze: the text agents were writing and the last report of each sync worker. Each file holds lines of JSON and is encrypted with AES-256-GCM. Its first 12 bytes are the nonce. The key is derived from the migration secret with HKDF-SHA-256, the salt in the manifest and the label `blasto-core-cutover-backup`. Keep the secret for as long as you keep the backup.
 
 ## Core to Vibe coding data

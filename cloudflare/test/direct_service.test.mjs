@@ -30,6 +30,73 @@ function authRequests(send, from = origin) {
   }
 }
 
+for (const [backend, skip] of backends) test("container lifecycle dispatches after commit on " + backend, { skip }, async t => {
+  let first = true, sql, launchPayload
+  const calls = []
+  const container = async request => {
+    const operation = new URL(request.url).pathname, { id, values } = await request.json()
+    const name = "local-container", launched = operation === "/launch"
+    const [node] = await sql("SELECT revoked FROM core_nodes WHERE id=?", [name])
+    const [state] = await sql("SELECT status FROM core_containers WHERE node_id=?", [name])
+    assert.equal(Number(node.revoked), launched ? 0 : 1)
+    assert.ok(launched ? ["starting", "failed"].includes(state.status) : state.status === "stopping")
+    if (launched) {
+      assert.equal(values.BLASTO_NODE_ID, name)
+      const token = values.BLASTO_NODE_WORKER_TOKEN
+      const rows = await sql("SELECT value FROM core_secrets WHERE kind='container_launch'")
+      const outbox = await sql("SELECT payload FROM core_outbox WHERE topic='container-launch'")
+      assert.equal(rows.length, 1)
+      assert.ok(!JSON.stringify(rows).includes(token))
+      assert.equal(outbox.length, 1)
+      launchPayload = outbox[0].payload
+      assert.ok(JSON.parse(launchPayload).sealed)
+      assert.ok(token && !launchPayload.includes(token))
+      assert.ok(!JSON.stringify(await sql("SELECT data FROM core_node_tokens WHERE node_id=?", [name])).includes(token))
+    }
+    calls.push({ operation, id })
+    if (launched && first) { first = false; return new Response(null, { status: 503 }) }
+    return new Response(null, { status: 204 })
+  }
+  const pair_ = await pair(t, backend, { container })
+  sql = pair_.sql
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_outbox", "core_containers"])
+    await sql("DELETE FROM " + table)
+  const moved = await pair_.run("--skip-backup")
+  assert.equal(moved.code, 0, moved.lines.join("\n"))
+  assert.deepEqual((await pair_.mark()).map(row => row.state), ["verified"], moved.lines.join("\n"))
+  const route = "/api/nodes/container", body = { name: "local-container", providers: ["openrouter"], labels: ["fixture"] }
+  const send = (path, input = {}) => pair_.database(path, { method: "POST", body: input })
+  const submitted = await send(route, body)
+  assert.equal(submitted.body.status, "starting", JSON.stringify(submitted.body))
+  const state = async () => (await sql("SELECT status FROM core_containers WHERE node_id=?", [body.name]))[0]?.status
+  const waitFor = async expected => {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (await state() === expected) return
+      await sleep(50)
+    }
+    assert.equal(await state(), expected)
+  }
+  await waitFor("failed")
+  await sql("UPDATE core_outbox SET lease_until=0 WHERE topic='container-launch'")
+  await Promise.all([pair_.tick(), pair_.tick(), pair_.tick()])
+  await waitFor("running")
+  assert.deepEqual(await sql("SELECT value FROM core_secrets WHERE kind='container_launch'"), [])
+  // A delayed duplicate no longer has launch arguments and must not start a second container.
+  const duplicate = randomUUID()
+  await sql("INSERT INTO core_outbox (id,topic,dedupe_key,status,due_at,attempts,payload) VALUES (?,'container-launch',?,'pending',0,0,?)",
+    [duplicate, duplicate, launchPayload])
+  await pair_.tick()
+  assert.deepEqual(await sql("SELECT id FROM core_outbox WHERE id=?", [duplicate]), [])
+  assert.equal((await send("/api/nodes/local-container/revoke")).status, 200)
+  await waitFor("stopped")
+  assert.deepEqual(calls.map(row => row.operation), ["/launch", "/launch", "/stop"])
+  assert.equal(new Set(calls.map(row => row.id)).size, 1)
+  const unbound = await pair_.late(route, { method: "POST", body: { ...body, name: "setup-only-container" } })
+  assert.equal(unbound.body.status, "setup_required")
+  assert.equal((await pair_.late("/api/nodes/setup-only-container/revoke", { method: "POST", body: {} })).status, 200)
+  assert.deepEqual(await sql("SELECT node_id FROM core_containers WHERE node_id=?", ["setup-only-container"]), [])
+})
+
 function totp(secret) {
   const bits = [...secret].map(char => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(char).toString(2).padStart(5, "0")).join("")
   const counter = Buffer.alloc(8)
@@ -934,7 +1001,7 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
   await t.test("a route that has not moved is refused and changes nothing", async () => {
     const before = await sql("SELECT task_id, status, revision FROM core_jobs ORDER BY task_id")
     for (const [path, request] of [["/api/projects", { method: "POST", body: {} }],
-      ["/api/nodes/container", { method: "POST", body: {} }], ["/api/nodes/d-new/revoke", { method: "POST", body: {} }], ["/api/control", { method: "POST", body: { action: "pause" } }],
+      ["/api/control", { method: "POST", body: { action: "pause" } }],
       ["/api/jobs/d-1", { method: "DELETE" }]])
       assert.deepEqual(await database(path, request), { status: 503, retry: "5", body: unavailable }, path)
     assert.deepEqual(await sql("SELECT task_id, status, revision FROM core_jobs ORDER BY task_id"), before)

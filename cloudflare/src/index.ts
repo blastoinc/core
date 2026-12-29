@@ -91,6 +91,11 @@ export class ContainerWorker extends DurableObject<Env> {
     const container = this.ctx.container!
     if (!container.running) container.start({ enableInternet: true, env })
   }
+
+  async stop() {
+    const container = this.ctx.container!
+    if (container.running) await container.destroy()
+  }
 }
 
 const telemetry = new TelemetryEdge()

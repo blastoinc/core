@@ -447,10 +447,10 @@ export function storeRoute(value: string): string {
     if (method !== "POST") { return "later"; }
     if (group === "tasks") { return parts.length === 4 && name === "submit" ? "submit" : "later"; }
     if (group !== "nodes") { return "later"; }
-    if (parts.length === 4) { return name === "tokens" ? "token" : name === "register" || name === "secrets" ? name : "later"; }
+    if (parts.length === 4) { return name === "tokens" ? "token" : name === "register" || name === "secrets" || name === "container" ? name : "later"; }
     if (parts.length !== 5) { return "later"; }
     const step = parts[4] ?? "";
-    return step === "heartbeat" || step === "claim" || step === "complete" ? step : "later";
+    return step === "heartbeat" || step === "claim" || step === "complete" || step === "revoke" ? step : "later";
 }
 
 export function outboxQueue(value: string): string {
@@ -639,9 +639,29 @@ export function outboxWait(value: string): string {
 }
 
 /// How long, in seconds, whoever took a row of the outbox has before another may take it. The
-/// topics Core knows are "email", "oauth" and "logout". An unknown topic has no time, so it is never taken.
+/// topics Core knows are email, OAuth, logout, intake uploads and container lifecycle. An unknown topic has no time.
 export function outboxLease(topic: string): string {
-    return topic === "email" || topic === "oauth" || topic === "logout" || topic === "intake-upload" ? "60" : "";
+    return topic === "email" || topic === "oauth" || topic === "logout" || topic === "intake-upload" || topic === "container-launch" || topic === "container-stop" ? "60" : "";
+}
+
+/// Admits and advances a container operation using only the saved lifecycle and public outcomes.
+export function containerStep(value: string): string {
+    const m = parsed(value);
+    const phase = text(m, "/phase");
+    const status = text(m, "/status");
+    if (phase === "revoke") { return text(m, "/kind") === "container" ? "stop" : ""; }
+    if (phase === "stage-launch") { return yes(m, "/bound") ? "starting" : ""; }
+    if (phase === "stage-stop") { return yes(m, "/bound") || yes(m, "/exists") ? "stopping" : ""; }
+    if (phase === "dispatch-launch") {
+        if (!isFlag(m, "/revoked")) { return "missing"; }
+        if (yes(m, "/revoked")) { return "stop"; }
+        if (!["starting", "failed"].includes(status)) { return ""; }
+        return yes(m, "/hasArguments") ? "launch" : "missing";
+    }
+    if (phase === "launch-result" && isFlag(m, "/started")) { return yes(m, "/started") ? "running" : "failed"; }
+    if (phase === "launch-race") { return yes(m, "/exists") && !yes(m, "/revoked") ? "conflict" : "stop"; }
+    if (phase === "dispatch-stop" && status === "stopping" && yes(m, "/revoked")) { return "stopped"; }
+    return "";
 }
 
 /// Whether a finished check of the move lets the database be marked as holding Core's data. Every
