@@ -79,7 +79,7 @@ jobs:
         if: matrix.directory == 'cloudflare'
         # The database job runs these integrations separately on each engine.
         run: >-
-          npm test -- --test-concurrency=2
+          npm test -- --import ./test/fixtures/miniflare_hyperdrive.mjs --test-concurrency=2
           --test-skip-pattern '^(sign-in and account state stay consistent|intake integration|connector settings use the selected database|Connections OAuth spends|Hub OAuth spends|Hub dispatch commits|shared connector grants|GitHub repository responses reuse|GitHub pulls preserve) '
         working-directory: cloudflare
       - if: matrix.directory != 'cloudflare'
@@ -149,7 +149,7 @@ jobs:
         working-directory: cloudflare
         run: |
           npm ci
-          node --test test/database.test.mjs
+          node --import ./test/fixtures/miniflare_hyperdrive.mjs --test test/database.test.mjs
       - name: Verify recovery of a managed workspace on MySQL
         working-directory: cloudflare
         run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test test/managed.test.mjs
