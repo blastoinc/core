@@ -20,6 +20,7 @@ for (const [backend, skip] of backends) test("GitHub repository responses reuse 
     assert.equal(request.method, "GET")
     assert.equal(new URL(request.url).pathname, "/user/repos")
     listed++
+    console.log("Repository fixture provider list call " + listed)
     return Response.json([project("core"), project("vibe"), ...(created ? [project("new-repo")] : []),
       ...(malformed ? [project("x".repeat(248))] : [])])
   }
@@ -30,7 +31,9 @@ for (const [backend, skip] of backends) test("GitHub repository responses reuse 
     body: { provider: "github", token: "cache-fixture-token" } })
   assert.equal(connection.status, 200)
   assert.equal((await run()).code, 0)
+  console.log("Starting concurrent repository requests after migration")
   const results = await Promise.all([database("/api/github/repos?q=CORE"), late("/api/github/repos?q=vibe")])
+  console.log("Both concurrent repository requests returned")
   assert.deepEqual(results.map(answer => [answer.status, answer.body.map(row => row.full_name)]),
     [[200, ["example/core"]], [200, ["example/vibe"]]])
   assert.equal(listed, 1)
