@@ -269,6 +269,24 @@ jobs:
           docker run --rm blasto-worker-ci worker --help
           docker build -f cloudflare/container/Dockerfile -t blasto-container-ci .
           docker run --rm blasto-container-ci blasto-node worker --help
+      - name: Check the storage helper against MinIO and MySQL
+        env:
+          CORE_SECRET_KEY: ci-placeholder
+          MYSQL_PASSWORD: ci-placeholder
+          MINIO_ROOT_PASSWORD: ci-placeholder
+        run: |
+          docker compose --profile mysql --profile minio up -d mysql minio
+          for attempt in {1..60}; do
+            if docker compose exec -T -e MYSQL_PWD="$MYSQL_PASSWORD" mysql mysql -h 127.0.0.1 -u blasto core -e 'SELECT 1' > /dev/null 2>&1 &&
+              docker compose exec -T minio mc alias set local http://127.0.0.1:9000 minioadmin "$MINIO_ROOT_PASSWORD" > /dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          docker compose exec -T minio mc mb local/backup
+          docker run --rm --network blasto_default -v "$PWD/tests/image_storage.py:/tmp/image_storage.py:ro" \
+            -e MYSQL_URL=mysql://blasto:ci-placeholder@mysql:3306/core -e S3_ENDPOINT=http://minio:9000 \
+            -e S3_ACCESS_KEY_ID=minioadmin -e S3_SECRET_ACCESS_KEY=ci-placeholder \
+            --entrypoint python blasto-core-ci /tmp/image_storage.py
+          docker compose --profile mysql --profile minio down -v
       - name: Check images for source code
         run: |
           for image in blasto-core-ci blasto-worker-ci blasto-container-ci; do
@@ -277,5 +295,5 @@ jobs:
               test ! -e /build
               cd /usr/local/lib/python3.12/site-packages
               test -f blasto_node/cli.pyc
-              test -z "$(find blasto_node agent_foreman -name "*.py" -o -name "*.py[ix]")"'
+              test -z "$(find blasto_node agent_foreman -name "*.py" -o -name "*.py[ix]" -o -name "*.blasto")"'
           done

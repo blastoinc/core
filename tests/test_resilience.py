@@ -13,7 +13,7 @@ from blasto_node.fleet import Fleet, Denied
 from blasto_node.health import evaluate_fleet_health, heartbeat
 from blasto_node.presets import ui_json
 from blasto_node.state_sync import save_checkpoint, latest_checkpoint
-from blasto_node.storage import Storage, validate_config
+from blasto_node.storage import Storage, helper_query, validate_config
 from blasto_node.storage_policy import WORKER_STORAGE_RULES, classify_storage_target, check_worker_storage_policy
 
 AZURE = dict(objects="azure_blob", account="example", container="backup", sas_token_env="SAS")
@@ -347,6 +347,71 @@ class ResilienceTests(unittest.TestCase):
                 Storage(self.root, cfg | dict(prefix="test")).test()
                 self.assertEqual([x[0] for x in client.method_calls], ["put_object", "head_object", "get_object", "delete_object"])
                 self.assertTrue(client.put_object.call_args.kwargs["Key"].startswith("test/"))
+
+    def test_native_helper(self):
+        files, calls = {}, []
+
+        def run(argv, *, env, **_):
+            _, service, op, place, key, path = argv
+            calls.append((service, op, place, env))
+            if op == "put":
+                files[key] = Path(path).read_bytes()
+            elif op == "get":
+                Path(path).write_bytes(files[key])
+            elif op == "delete":
+                del files[key]
+            return MagicMock(returncode=0, stdout="ok\n" if op != "head" or key in files else "missing\n")
+
+        bearer = GCS | dict(endpoint="https://storage.googleapis.com")
+        with patch("blasto_node.storage.resolve", return_value=["blasto-storage"]) as found, \
+                patch("subprocess.run", side_effect=run), patch.dict(
+                os.environ, S3_ENDPOINT=S3["endpoint"], S3_ACCESS_KEY_ID="id", S3_SECRET_ACCESS_KEY="secret", TOKEN="abc",
+                CORE_SECRET_KEY="private"):
+            for cfg in (S3, S3 | dict(objects="r2"), bearer):
+                calls.clear()
+                Storage(self.root, cfg).test()
+                self.assertEqual([call[1] for call in calls], ["put", "head", "get", "delete"])
+                self.assertNotIn("CORE_SECRET_KEY", calls[0][3])
+            self.assertEqual(calls[0][2], "https://storage.googleapis.com/backup")
+            self.assertEqual(calls[0][3]["STORAGE_TOKEN"], "abc")
+            with self.assertRaisesRegex(ValueError, "object store unavailable"):
+                Storage(self.root, S3).object("none", method="HEAD")
+            # Larger files and BLASTO_NATIVE_STORAGE=0 use the Python packages.
+            boto = MagicMock()
+            with patch.dict("sys.modules", {"boto3": boto, "botocore.config": MagicMock()}):
+                calls.clear()
+                Storage(self.root, S3).object("large", bytes(16 * 1024 * 1024 + 1))
+                found.reset_mock()
+                with patch.dict(os.environ, BLASTO_NATIVE_STORAGE="0"):
+                    Storage(self.root, S3).object("small", b"ok")
+                found.assert_not_called()
+            self.assertEqual(calls, [])
+            self.assertEqual(boto.client.return_value.put_object.call_count, 2)
+
+    def test_native_mysql(self):
+        seen = []
+
+        def run(argv, *, env, **_):
+            seen.append((argv[2], argv[3], env["MYSQL_URL"], json.loads(Path(argv[5]).read_text())))
+            Path(argv[5]).write_text('[{"data":"1"}]')
+            return MagicMock(returncode=0, stdout="ok\n")
+
+        url = "mysql://core:secret@mysql:3306/core"
+        with patch("blasto_node.storage.resolve", return_value=["blasto-storage"]), patch("subprocess.run", side_effect=run) as send:
+            self.assertEqual(helper_query(url, "SELECT ?", ("a",)), [{"data": "1"}])
+            self.assertEqual(helper_query(url, "INSERT ?", ("a",)), [])
+            self.assertEqual(seen, [("query", "SELECT ?", url + "?ssl-mode=DISABLED", ["a"]),
+                                    ("execute", "INSERT ?", url + "?ssl-mode=DISABLED", ["a"])])
+            # Python keeps these: an address with options, a long value and any other driver.
+            for address, value in ((url + "?ssl_ca=/etc/ssl/cert.pem", "a"), (url, "a" * 1024 * 1024),
+                                   (url.replace("mysql:", "mysql+pymysql:"), "a")):
+                self.assertIsNone(helper_query(address, "SELECT ?", (value,)))
+            self.assertEqual(send.call_count, 2)
+            send.side_effect = lambda *a, **kw: MagicMock(returncode=1, stdout="")
+            self.assertIsNone(helper_query(url, "SELECT ?", ("a",)))
+            # A write may have arrived, so nothing repeats it.
+            with self.assertRaises(ValueError):
+                helper_query(url, "INSERT ?", ("a",))
 
     def test_cloud_objects(self):
         sdk = MagicMock()

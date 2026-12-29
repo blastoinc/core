@@ -662,8 +662,13 @@ localhost and self-hosted Core. Python writes files atomically under
 `<state_dir>/objects/` unless you set `directory`. Nested keys are allowed and
 path traversal is rejected. Authenticated clients upload and download through
 `PUT` and `GET /api/files/<key>`. The Worker `local` backend keeps objects in
-Durable Object storage. External adapters on standalone need the `storage`
-extra. The Docker image does not include it.
+Durable Object storage. The Core Docker
+image includes `blasto-storage`, a small helper written in Blasto. It keeps
+files in S3, R2 or Google Cloud Storage and records in MySQL without any Python
+package. These still need the `storage` extra, which the image does not include:
+Azure, PostgreSQL, a Google service account and single files above 16 MiB.
+Outside Docker, Core uses the helper if it is on the `PATH` and the extra
+otherwise. Set `BLASTO_NATIVE_STORAGE=0` to always use the Python packages.
 
 S3-compatible endpoints stay HTTPS unless you set `allow_http_endpoint` to
 `"true"`. Use that only for an internal MinIO or similar service, for example
@@ -697,7 +702,8 @@ Uncomment the bindings you use and substitute your resource IDs.
 * **Self-hosted MySQL** - Hyperdrive runs only on Cloudflare, so the standalone
   server connects directly. Set
   `MYSQL_URL=mysql://USER:PASSWORD@HOST:3306/core`. The Docker image includes
-  the driver. `HYPERDRIVE_URL` still works and takes priority.
+  the helper above and the Python driver. The driver handles addresses with
+  options, such as `?ssl_ca=`, and values above 512 KiB. `HYPERDRIVE_URL` still works and takes priority.
 * **Hyperdrive with PostgreSQL** - Existing setups keep working. Standalone reads
   `HYPERDRIVE_URL` with a `postgresql+psycopg://` URL and the `storage` extra.
 * **Existing Hyperdrive deployments** - `main` can stay on `hyperdrive/index.js`

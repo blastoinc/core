@@ -81,3 +81,5 @@ All Cloudflare Worker business logic MUST stay in the **Blasto programming langu
 - Give every operation a `test(...)` in `blasto/main.blasto`. The Node tests replay those against the committed `program.wasm`, and fail when an operation has none.
 - After a change, run `npm run test:blasto` and `npm run build:blasto` in that Worker and commit `program.wasm` and `SHA256SUMS` with the source. A program can use at most 32 `.blasto` files, and the main Worker already has 32.
 - Keep `sso-broker/blasto/facts.blasto` identical to `blasto/facts.blasto`.
+
+The Python runtime keeps files and MySQL records through `blasto-storage`, compiled from `blasto_node/blasto/storage/main.blasto` in `docker/core.Dockerfile`. Python checks the settings and names first and passes keys only in the helper's environment. Pin the compiler by commit in that Dockerfile. Keep the Python packages as the fallback for `BLASTO_NATIVE_STORAGE=0`, and never repeat a failed write with them.
