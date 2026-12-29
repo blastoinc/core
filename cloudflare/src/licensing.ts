@@ -69,37 +69,33 @@ async function manifest(signed: string, publicKey: string, tenant: string, now: 
   return { result, limit }
 }
 
-/** Ask Blasto Admin about a license. null means that Admin gave no usable answer, so a saved approval can still count. */
-async function checkin(env: Env, url: string, key: string, tenant: string, machine: string): Promise<Result | null> {
+type Answer = "unavailable" | "claim" | "malformed" | "approved" | "denied" | "refused"
+const judge = (evidence: { status: number, json: boolean, interrupted?: boolean, denied?: boolean, code?: unknown }) =>
+  decide("licenseAnswer", { ...evidence, status: String(evidence.status) }) as Answer
+
+/** Ask Blasto Admin about a license. null means that Admin gave no verdict, so a saved approval can still count. */
+async function checkin(env: Env, url: string, key: string, tenant: string, machine: string) {
   const reply = await callService("checkin", { url, tenant, machine, bound: !!env.ADMIN }, { LICENSE_KEY: key, ADMIN: env.ADMIN })
     .catch(error => {
       if (error instanceof ServiceError) return { status: 0, json: false, denied: false, code: "", signed: "" }
       throw error
     }) as { status: number, json: boolean, denied: boolean, code: string, signed: string }
-  const { status, code, signed } = reply
-  if (holds("licenseUnavailable", String(status))) return null
-  if (ask("licenseClaim", code)) return { ok: false, code }
-  const good = status >= 200 && status < 300
-  if (good && !reply.json) throw Error("malformed answer")
-  return good ? { ok: !reply.denied, signed } : status === 402 ? { ok: false, signed } : { valid: false }
+  const answer = judge({ status: reply.status, json: reply.json, denied: reply.denied, code: reply.code })
+  return answer === "unavailable" ? null : { answer, code: reply.code, signed: reply.signed }
 }
 
 // The request holds the invite code and the answer holds the license key. A Blasto program never receives either,
 // so this one call stays here.
-async function redeemCode(env: Env, url: string, code: string): Promise<Result | null> {
+async function redeemCode(env: Env, url: string, code: string): Promise<{ answer: Answer, key?: string }> {
   const init: RequestInit = { method: "POST", redirect: "manual", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ code }), signal: AbortSignal.timeout(5000) }
   const path = url + "/api/licenses/redeem"
   const response = await (env.ADMIN ? env.ADMIN.fetch(path, init) : fetch(path, init)).catch(() => undefined)
-  if (!response || holds("licenseUnavailable", String(response.status))) return null
-  try {
-    const body = await response.json<Result>() ?? { valid: false }
-    if (ask("licenseClaim", String(body.code ?? ""))) return { ok: false, code: body.code }
-    return response.ok ? body : { valid: false }
-  } catch (error) {
-    if (isBlastoRuntimeError(error)) throw error
-    return holds("licenseUnavailable", error instanceof SyntaxError ? "malformed_json" : "read_error") ? null : { valid: false }
-  }
+  let body: Result | null = null, json = true, interrupted = false
+  try { body = response ? await response.json<Result>() : null }
+  catch (error) { json = false; interrupted = !(error instanceof SyntaxError) }
+  return { answer: judge({ status: response?.status ?? 0, json, interrupted, code: body?.code,
+    denied: body?.ok === false || body?.valid === false }), key: body?.license_key || body?.key }
 }
 
 const filled = (value: unknown) => typeof value === "string" && !!value.trim()
@@ -181,10 +177,9 @@ export class Licensing {
     const refused = decide("licenseInput", { kind: "redeem", url, given: filled(code) })
     if (refused) return state("online", refused)
     const data = await redeemCode(this.env, url, (code as string).trim())
-    if (!data) return state("online", "unavailable")
-    const key = data.license_key || data.key
-    if (data.ok === false || data.valid === false || !key) return state("online", "invalid_code")
-    return this.activate(url, key)
+    if (data.answer === "unavailable") return state("online", "unavailable")
+    if (data.answer !== "approved" || !data.key) return state("online", "invalid_code")
+    return this.activate(url, data.key)
   }
 
   private async check(url: string, candidate?: string, periodic = false) {
@@ -210,7 +205,7 @@ export class Licensing {
       const data = cache.recent ? null : await checkin(this.env, url, key, tenant,
         typeof machine === "string" && holds("machineHash", machine) ? machine : "")
       const current = Date.now()
-      if (data?.code && ask("licenseClaim", data.code)) {
+      if (data?.answer === "claim") {
         if (!candidate && saved?.checked !== undefined)
           await this.storage.put("blasto-license", { scope, activated })
         return this.failure(state("online", data.code === "machine_already_claimed" ?
@@ -222,9 +217,10 @@ export class Licensing {
         const end = Math.min(Number.MAX_SAFE_INTEGER, checked + window)
         if (!cache.usable || !holds("licenseTime", [checked, current, end].join(" "))) return invalid
       }
+      if (data?.answer === "malformed" || data?.answer === "refused") throw Error("no manifest")
       const signed = data ? data.signed : saved?.signed
       if (!signed) throw Error("missing manifest")
-      const { result, limit } = await manifest(signed, publicKey, tenant, current, data?.ok === false)
+      const { result, limit } = await manifest(signed, publicKey, tenant, current, data?.answer === "denied")
       if (!result.valid) {
         if (!data) return invalid
         invalid = this.failure(result).body

@@ -446,7 +446,7 @@ for worker in cloudflare cloudflare/sso-broker cloudflare/oauth-broker cloudflar
 done
 ```
 
-Core also has a second program, `cloudflare/blasto/services`. It sends mail through Cloudflare, Gmail, Microsoft 365, iCloud or your own SMTP server, and asks Turnstile about a completed challenge. The commands above build and test it too. The compiled host beside it opens each connection and adds the password, key or token, so the program never sees one. It does see the text of a message, which can hold a one-time code. It never prints or logs that text.
+Core also has a second program, `cloudflare/blasto/services`. It sends mail through Cloudflare, Gmail, Microsoft 365, iCloud or your own SMTP server, asks Turnstile about a completed challenge and asks Blasto Admin whether the license still holds. The commands above build and test it too. The compiled host beside it opens each connection and adds the password, key or token, so the program never sees one. It does see the text of a message, which can hold a one-time code. It never prints or logs that text.
 
 The SSO broker has a second program too, `cloudflare/sso-broker/blasto/services`. It reads provider settings, public keys and profiles, checks that an app owns its domain, fetches SAML metadata, sends sign-out notices and asks Turnstile. TypeScript still exchanges a sign-in code for tokens and passes SAML responses to the SAML Worker, because a Blasto program never receives a credential.
 

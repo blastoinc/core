@@ -485,6 +485,22 @@ test("one app that cannot be told about a sign-out does not stop the others",asy
   assert.deepEqual(told,["https://one.example.com/logout","https://two.example.com/logout"])
   const audits=JSON.stringify([...db.rows].filter(([key])=>key.startsWith("audit:")))
   assert.match(audits,/logout_failed/)
+  // A program that stops is a server error, but the session still ends.
+  t.mock.method(console,"error",()=>{})
+  db.put("session:s",{clients:["one","two"],sid:"sid"})
+  const Original=WebAssembly.Instance, services=new WebAssembly.Module(readFileSync(new URL("../generated/blasto/services/services.wasm",import.meta.url)))
+  const sizes=WebAssembly.Module.imports(services).length
+  let tried=0
+  WebAssembly.Instance=class extends Original {
+    constructor(program,imports) {
+      if (WebAssembly.Module.imports(program).length===sizes) { tried++; throw new WebAssembly.RuntimeError("boom") }
+      super(program,imports)
+    }
+  }
+  t.after(()=>{ WebAssembly.Instance=Original })
+  await assert.rejects(api.logout(db,"session:s"),api.isBlastoRuntimeError)
+  assert.equal(tried,2)
+  assert.equal(db.get("session:s"),undefined)
 })
 
 test("a Blasto runtime failure returns 503 instead of a client error", async t => {

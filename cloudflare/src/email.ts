@@ -204,21 +204,15 @@ function payloadFor(env: MailEnv, to: string, kind: keyof typeof subjects, messa
     text: subject + "\n\n" + message, html: '<h2 style="color:#4255ce">' + subject + "</h2><p>" + safe + "</p>" }
 }
 
-/** Where a mail provider answers and how Core signs in there. Only the compiled host of blasto/services reads these values. */
-function connection(config: Record<string, any>, payload: Payload): { provider: string, secrets: Record<string, string> } {
-  const operation = (provider: string, fallback: string) => new URL(catalogEntry(provider)?.operations?.["mail/send"] || fallback).origin
-  if (config.provider === "cloudflare")
-    return { provider: "cloudflare", secrets: { MAIL_TOKEN: config.api_token || config.token } }
-  if (config.provider === "gmail" && config.transport !== "smtp" && config.token)
-    return { provider: "gmail", secrets: { MAIL_URL: operation("google", "https://www.googleapis.com"), MAIL_TOKEN: config.token } }
-  if (config.provider === "microsoft" && config.transport !== "smtp" && config.token)
-    return { provider: "microsoft", secrets: { MAIL_URL: operation("microsoft", "https://graph.microsoft.com"), MAIL_TOKEN: config.token } }
-  const server = config.provider === "apple" ? catalogEntry("apple")?.endpoints?.smtp || "smtp.mail.me.com:587" :
-    config.provider === "gmail" ? catalogEntry("google")?.endpoints?.smtp || "smtp.gmail.com:587" :
-    config.provider === "microsoft" ? catalogEntry("microsoft")?.endpoints?.smtp || "smtp.office365.com:587" :
-    String(config.smtp_host) + ":" + String(config.smtp_port || 587)
-  return { provider: "smtp", secrets: { SMTP_URL: "smtp://" + server,
-    SMTP_USER: config.username || config.from || payload.from.email, SMTP_PASSWORD: config.password || config.app_password } }
+const catalogName: Record<string, string> = { gmail: "google", microsoft: "microsoft", apple: "apple" }
+
+/** What the compiled host of blasto/services needs to sign in. Only that host reads these values. */
+function access(config: Record<string, any>, payload: Payload, way: string, server?: string): Record<string, string> {
+  if (server) return { SMTP_URL: "smtp://" + server, SMTP_USER: config.username || config.from || payload.from.email,
+    SMTP_PASSWORD: config.password || config.app_password }
+  if (way === "cloudflare") return { MAIL_TOKEN: config.api_token || config.token }
+  const url = catalogEntry(catalogName[way])?.operations?.["mail/send"]
+  return { MAIL_TOKEN: config.token, ...(url && { MAIL_URL: new URL(url).origin }) }
 }
 
 export async function send(env: MailEnv, to: string, kind: keyof typeof subjects, message: string,
@@ -235,14 +229,16 @@ export async function deliver(env: MailEnv, config: Record<string, any>, to: str
     return true
   }
   try {
+    const [way, server] = decide("mailDelivery", { provider: config.provider, transport: config.transport, token: !!config.token,
+      binding: bound(env), smtp_host: config.smtp_host, smtp_port: String(config.smtp_port || ""),
+      listed: catalogEntry(catalogName[config.provider])?.endpoints?.smtp }).split(" ")
     // GAP-03: no Blasto module can use the send_email binding yet, so this one call stays here.
-    if (config.provider === "cloudflare" && bound(env)) {
+    if (way === "binding") {
       await env.EMAIL!.send(payload)
       return true
     }
-    const { provider, secrets } = connection(config, payload)
-    await callService("mail", { provider, account: String(config.account_id ?? ""), to, from: payload.from.email, name: payload.from.name,
-      replyTo: payload.replyTo, subject: payload.subject, text: payload.text, html: payload.html }, secrets)
+    await callService("mail", { provider: way, account: String(config.account_id ?? ""), to, from: payload.from.email, name: payload.from.name,
+      replyTo: payload.replyTo, subject: payload.subject, text: payload.text, html: payload.html }, access(config, payload, way, server))
     return true
   } catch (error) {
     if (isBlastoRuntimeError(error)) throw error

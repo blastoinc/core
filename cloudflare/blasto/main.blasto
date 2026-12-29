@@ -6,7 +6,7 @@ import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 import { assetCache, assetSeen, authorize, accessHandles, chatSetting, theme, themeCookie } from "./access.blasto";
 import { roleCatalog, appAccess, permissions, accessChange, credentialChange, keepsOwner, appId, userId, appGrant, userRecord, nodeAccess, projectRoles } from "./rbac.blasto";
 import { mfaPolicy, mfaDecision, mfaFlags, mfaCounter, mfaAttempt } from "./mfa.blasto";
-import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseRoute, licenseInput, licenseReady, licenseCache, licenseManifest } from "./licensing.blasto";
+import { licenseAnswer, licenseClear, licenseFailure, licenseTime, licenseRoute, licenseInput, licenseReady, licenseCache, licenseManifest } from "./licensing.blasto";
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
@@ -27,7 +27,7 @@ import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport
 import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubRepoPaging, githubMatch, githubCacheRecords, githubCacheWindow, githubCacheState, githubCacheFailure, githubRoute, githubAppId, githubCreate, githubCreateStatus, githubRepoPageLink, githubRepoPageResult, providerHttpSuccess } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
-import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute } from "./mail.blasto";
+import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute, mailDelivery } from "./mail.blasto";
 import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, githubPullLinkAccept, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorProviderDispatch, connectorProviderWrite, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, connectionCallback, callbackCompany, connectionProjects, connectionLabel, connectionName, clientField, databasePlan, databaseSignIn, databaseStep, databaseOutcome } from "./connectors.blasto";
 import { idpRoute, idpManages, indexedIntrospectionUser, indexedIntrospectionService, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
@@ -262,16 +262,24 @@ test(withdrawOwnerApps("viewer\ntrue\n\nadmin\tadmin\ttrue\ttrue\nbots\tviewer\t
 test(withdrawOwnerApps("viewer\ntrue\nadmin\nadmin\tadmin\ttrue\ttrue") === "[\"admin\"]");
 
 // Policy decisions. test/blasto_policy.test.mjs asks the shipped program the same questions.
-test(licenseUnavailable("read_error") === true);
-test(licenseUnavailable("malformed_json") === false);
-test(licenseUnavailable("0") === true);
-test(licenseUnavailable("399") === true);
-test(licenseUnavailable("400") === false);
-test(licenseUnavailable("402") === false);
-test(licenseUnavailable("500") === true);
-test(licenseUnavailable("300") === true);
-test(licenseUnavailable("408") === true);
-test(licenseUnavailable("429") === true);
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s1:0\",\"/json\":\"t\"}") === "unavailable");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:300\",\"/json\":\"t\"}") === "unavailable");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:399\",\"/json\":\"t\"}") === "unavailable");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:408\",\"/json\":\"t\"}") === "unavailable");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:429\",\"/json\":\"t\"}") === "unavailable");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:500\",\"/json\":\"t\"}") === "unavailable");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:503\",\"/json\":\"t\"}") === "unavailable");
+test(licenseAnswer("{\"\":\"o3\",\"/status\":\"s3:200\",\"/json\":\"f\",\"/interrupted\":\"t\"}") === "unavailable");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:200\",\"/json\":\"f\"}") === "malformed");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:200\",\"/json\":\"t\"}") === "approved");
+test(licenseAnswer("{\"\":\"o3\",\"/status\":\"s3:200\",\"/json\":\"t\",\"/denied\":\"t\"}") === "denied");
+test(licenseAnswer("{\"\":\"o3\",\"/status\":\"s3:200\",\"/json\":\"t\",\"/code\":\"s23:machine_already_claimed\"}") === "claim");
+test(licenseAnswer("{\"\":\"o3\",\"/status\":\"s3:402\",\"/json\":\"t\",\"/code\":\"s17:transfer_cooldown\"}") === "claim");
+test(licenseAnswer("{\"\":\"o3\",\"/status\":\"s3:503\",\"/json\":\"t\",\"/code\":\"s17:transfer_cooldown\"}") === "unavailable");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:402\",\"/json\":\"t\"}") === "denied");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:402\",\"/json\":\"f\"}") === "denied");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:400\",\"/json\":\"t\"}") === "refused");
+test(licenseAnswer("{\"\":\"o2\",\"/status\":\"s3:403\",\"/json\":\"f\"}") === "refused");
 test(licenseTime("300000 0 1") === true);
 test(licenseTime("300001 0 1") === false);
 test(licenseTime("0 1 1") === false);
@@ -1910,6 +1918,18 @@ test(remoteAdmission("{\"\":\"o3\",\"/source\":\"s2:ai\",\"/controller\":\"s2:ai
 test(mailTransport("{\"\":\"o3\",\"/provider\":\"s5:gmail\",\"/password\":\"f\",\"/token\":\"t\"}") === "api");
 test(mailTransport("{\"\":\"o3\",\"/provider\":\"s5:gmail\",\"/password\":\"t\",\"/token\":\"f\"}") === "smtp");
 test(mailTransport("{\"\":\"o3\",\"/provider\":\"s9:microsoft\",\"/password\":\"f\",\"/token\":\"t\"}") === "graph");
+test(mailDelivery("{\"\":\"o2\",\"/provider\":\"s10:cloudflare\",\"/binding\":\"t\"}") === "binding");
+test(mailDelivery("{\"\":\"o2\",\"/provider\":\"s10:cloudflare\",\"/binding\":\"f\"}") === "cloudflare");
+test(mailDelivery("{\"\":\"o3\",\"/provider\":\"s5:gmail\",\"/transport\":\"s3:api\",\"/token\":\"t\"}") === "gmail");
+test(mailDelivery("{\"\":\"o3\",\"/provider\":\"s9:microsoft\",\"/transport\":\"s5:graph\",\"/token\":\"t\"}") === "microsoft");
+test(mailDelivery("{\"\":\"o3\",\"/provider\":\"s5:gmail\",\"/transport\":\"s4:smtp\",\"/token\":\"t\"}") === "smtp smtp.gmail.com:587");
+test(mailDelivery("{\"\":\"o4\",\"/provider\":\"s5:gmail\",\"/transport\":\"s4:smtp\",\"/token\":\"t\",\"/listed\":\"s20:mail.example.org:587\"}") === "smtp mail.example.org:587");
+test(mailDelivery("{\"\":\"o3\",\"/provider\":\"s9:microsoft\",\"/transport\":\"s4:smtp\",\"/token\":\"f\"}") === "smtp smtp.office365.com:587");
+test(mailDelivery("{\"\":\"o3\",\"/provider\":\"s9:microsoft\",\"/transport\":\"s5:graph\",\"/token\":\"f\"}") === "smtp smtp.office365.com:587");
+test(mailDelivery("{\"\":\"o3\",\"/provider\":\"s5:apple\",\"/transport\":\"s0:\",\"/token\":\"t\"}") === "smtp smtp.mail.me.com:587");
+test(mailDelivery("{\"\":\"o3\",\"/provider\":\"s4:smtp\",\"/smtp_host\":\"s16:mail.example.org\",\"/smtp_port\":\"s4:2525\"}") === "smtp mail.example.org:2525");
+test(mailDelivery("{\"\":\"o3\",\"/provider\":\"s4:smtp\",\"/smtp_host\":\"s16:mail.example.org\",\"/smtp_port\":\"s0:\"}") === "smtp mail.example.org:587");
+test(mailDelivery("{\"\":\"o1\",\"/provider\":\"s5:other\"}") === "");
 test(mailProvider("smtp") === true);
 test(mailProvider("") === false);
 test(mailProvider("cloudflare") === true);
@@ -3007,7 +3027,7 @@ function main(op: string, value: string): void {
     if (op === "mfaFlags") { console.log(mfaFlags(value)); }
     if (op === "mfaCounter") { console.log(mfaCounter(value)); }
     if (op === "mfaAttempt") { console.log(mfaAttempt(value)); }
-    if (op === "licenseUnavailable") { console.log(licenseUnavailable(value)); }
+    if (op === "licenseAnswer") { console.log(licenseAnswer(value)); }
     if (op === "licenseClear") { console.log(licenseClear(value)); }
     if (op === "licenseFailure") { console.log(licenseFailure(value)); }
     if (op === "licenseRoute") { console.log(licenseRoute(value)); }
@@ -3223,6 +3243,7 @@ function main(op: string, value: string): void {
     if (op === "mailTransport") { console.log(mailTransport(value)); }
     if (op === "mailHost") { console.log(mailHost(value)); }
     if (op === "mailPort") { console.log(mailPort(value)); }
+    if (op === "mailDelivery") { console.log(mailDelivery(value)); }
     if (op === "mailProvider") { console.log(mailProvider(value)); }
     if (op === "mailRoute") { console.log(mailRoute(value)); }
     if (op === "publicUrl") { console.log(publicUrl(value)); }
