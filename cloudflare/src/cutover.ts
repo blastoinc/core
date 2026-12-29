@@ -1,5 +1,5 @@
 import { equal } from "./auth"
-import { decide } from "./blasto-policy"
+import { allows, decide } from "./blasto-policy"
 import { MOVED } from "./db/serve"
 import { importCheckpoints } from "./db/checkpoint_import"
 import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown, sha256, type Legacy, type Row, limits } from "./db/legacy"
@@ -134,11 +134,14 @@ export class Cutover {
       const { expected, freeze, backend } = reverse
       const confirm = async () => {
         const current = this.moved()
-        if (!current.frozen || current.frozen_at !== expected.frozen_at)
+        if (!allows("reverseTransportInput", { kind: "frozen-target", phase: current.frozen ? "frozen" : "open",
+          same_object: this.ctx.id.toString() === expected.object_id, same_time: current.frozen_at === expected.frozen_at }))
           throw new ReverseTransportError(409, "reverse_freeze_changed")
         await this.stored(async store => {
           if (store.dialect !== backend) throw new ReverseTransportError(409, "reverse_database_changed")
-          if ((await checkFrozenReverse(store, freeze)).forwardFrozenAt !== expected.frozen_at)
+          const held = await checkFrozenReverse(store, freeze)
+          if (!allows("reverseTransportInput", { kind: "target", same_object: freeze.object_id === expected.object_id,
+            same_time: held.forwardFrozenAt === expected.frozen_at }))
             throw new ReverseTransportError(409, "reverse_freeze_changed")
         })
       }

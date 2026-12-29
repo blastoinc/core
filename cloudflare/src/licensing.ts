@@ -1,4 +1,5 @@
 import { isBlastoRuntimeError } from "./blasto-runtime"
+import { callService, ServiceError } from "./services"
 import type { Env } from "./index"
 import { hash } from "./auth"
 import { allows, ask, decide, holds, verdict } from "./blasto-policy"
@@ -68,45 +69,41 @@ async function manifest(signed: string, publicKey: string, tenant: string, now: 
   return { result, limit }
 }
 
-async function post(env: Env, url: string, action: string, body: object): Promise<Result | null> {
-  let response: Response | undefined
-  try {
-    const path = action === "checkin" ? "/api/v1/licenses/checkin" : "/api/licenses/" + action
-    const init: RequestInit = { method: "POST", redirect: "manual",
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(5000) }
-    response = await (env.ADMIN ? env.ADMIN.fetch(url + path, init) : fetch(url + path, init))
-  } catch {
-    response = undefined
-  }
-  if (holds("licenseUnavailable", String(response?.status ?? 0))) return null
-  if (!response) throw Error("missing response")
-  if (!response.ok) {
-    try {
-      const body = await response.json<Result>() ?? { valid: false }
-      if (ask("licenseClaim", String(body.code ?? ""))) return { ok: false, code: body.code }
-      if (response.status === 402 && action === "checkin") return { ok: false, signed: body.signed }
-    } catch (error) {
-      if (isBlastoRuntimeError(error)) throw error
-      if (response.status === 402 && action === "checkin") return { valid: false }
-      const reason = error instanceof SyntaxError ? "malformed_json" : "read_error"
-      if (holds("licenseUnavailable", reason)) return null
+type Answer = "unavailable" | "claim" | "malformed" | "approved" | "denied" | "refused"
+const judge = (evidence: { status: number, json: boolean, interrupted?: boolean, denied?: boolean, code?: unknown }) =>
+  decide("licenseAnswer", { ...evidence, status: String(evidence.status) }) as Answer
+
+/** Ask Blasto Admin about a license. null means that Admin gave no verdict, so a saved approval can still count. */
+async function checkin(env: Env, url: string, key: string, tenant: string, machine: string) {
+  const reply = await callService("checkin", { url, tenant, machine, bound: !!env.ADMIN }, { LICENSE_KEY: key, ADMIN: env.ADMIN })
+    .catch(error => {
+      if (error instanceof ServiceError) return { status: 0, json: false, denied: false, code: "", signed: "" }
       throw error
-    }
-    return { valid: false }
-  }
-  try {
-    const body = await response.json<Result>() ?? { valid: false }
-    if (ask("licenseClaim", String(body.code ?? ""))) return { ok: false, code: body.code }
-    return body
-  } catch (error) {
-    if (isBlastoRuntimeError(error)) throw error
-    const reason = error instanceof SyntaxError ? "malformed_json" : "read_error"
-    if (holds("licenseUnavailable", reason)) return null
-    throw error
-  }
+    }) as { status: number, json: boolean, denied: boolean, code: string, signed: string }
+  const answer = judge({ status: reply.status, json: reply.json, denied: reply.denied, code: reply.code })
+  return answer === "unavailable" ? null : { answer, code: reply.code, signed: reply.signed }
+}
+
+// The request holds the invite code and the answer holds the license key. A Blasto program never receives either,
+// so this one call stays here.
+async function redeemCode(env: Env, url: string, code: string): Promise<{ answer: Answer, key?: string }> {
+  const init: RequestInit = { method: "POST", redirect: "manual", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code }), signal: AbortSignal.timeout(5000) }
+  const path = url + "/api/licenses/redeem"
+  const response = await (env.ADMIN ? env.ADMIN.fetch(path, init) : fetch(path, init)).catch(() => undefined)
+  let body: Result | null = null, json = true, interrupted = false
+  try { body = response ? await response.json<Result>() : null }
+  catch (error) { json = false; interrupted = !(error instanceof SyntaxError) }
+  return { answer: judge({ status: response?.status ?? 0, json, interrupted, code: body?.code,
+    denied: body?.ok === false || body?.valid === false }), key: body?.license_key || body?.key }
 }
 
 const filled = (value: unknown) => typeof value === "string" && !!value.trim()
+
+interface LicenseKeys {
+  get<T>(key: string): Promise<T | undefined>
+  put(key: string, value: unknown): Promise<void>
+}
 
 export class Licensing {
   private pending = Promise.resolve()
@@ -115,7 +112,7 @@ export class Licensing {
    * `once` is for an instance that lives for one request: the first periodic check is its verdict
    * for the rest of that request, so running the request again does not ask Blasto Admin again.
    */
-  constructor(private env: Env, private storage: DurableObjectStorage, private once = false) {}
+  constructor(private env: Env, private storage: LicenseKeys, private once = false) {}
 
   private get url() {
     return (this.env.ADMIN_PUBLIC_URL || this.env.BLASTO_ADMIN_URL || "https://admin.blasto.dev").replace(/\/+$/, "")
@@ -184,14 +181,10 @@ export class Licensing {
   private async redeem(url: string, code: unknown) {
     const refused = decide("licenseInput", { kind: "redeem", url, given: filled(code) })
     if (refused) return state("online", refused)
-    const data = await post(this.env, url, "redeem", { code: (code as string).trim() }).catch((error): Result => {
-      if (isBlastoRuntimeError(error)) throw error
-      return { valid: false }
-    })
-    if (!data) return state("online", "unavailable")
-    const key = data.license_key || data.key
-    if (data.ok === false || data.valid === false || !key) return state("online", "invalid_code")
-    return this.activate(url, key)
+    const data = await redeemCode(this.env, url, (code as string).trim())
+    if (data.answer === "unavailable") return state("online", "unavailable")
+    if (data.answer !== "approved" || !data.key) return state("online", "invalid_code")
+    return this.activate(url, data.key)
   }
 
   private async check(url: string, candidate?: string, periodic = false) {
@@ -214,12 +207,10 @@ export class Licensing {
         now, checked, hours, candidate: !!candidate, signed: !!saved?.signed, periodic
       })
       const machine = await this.storage.get<string>("machine-hash")
-      const checkin: Record<string, string> = { license_key: key }
-      if (tenant) checkin.tenant_id = tenant
-      if (typeof machine === "string" && holds("machineHash", machine)) checkin.machine_hash = machine
-      const data = cache.recent ? null : await post(this.env, url, "checkin", checkin)
+      const data = cache.recent ? null : await checkin(this.env, url, key, tenant,
+        typeof machine === "string" && holds("machineHash", machine) ? machine : "")
       const current = Date.now()
-      if (data?.code && ask("licenseClaim", data.code)) {
+      if (data?.answer === "claim") {
         if (!candidate && saved?.checked !== undefined)
           await this.storage.put("blasto-license", { scope, activated })
         return this.failure(state("online", data.code === "machine_already_claimed" ?
@@ -231,9 +222,10 @@ export class Licensing {
         const end = Math.min(Number.MAX_SAFE_INTEGER, checked + window)
         if (!cache.usable || !holds("licenseTime", [checked, current, end].join(" "))) return invalid
       }
+      if (data?.answer === "malformed" || data?.answer === "refused") throw Error("no manifest")
       const signed = data ? data.signed : saved?.signed
       if (!signed) throw Error("missing manifest")
-      const { result, limit } = await manifest(signed, publicKey, tenant, current, data?.ok === false)
+      const { result, limit } = await manifest(signed, publicKey, tenant, current, data?.answer === "denied")
       if (!result.valid) {
         if (!data) return invalid
         invalid = this.failure(result).body

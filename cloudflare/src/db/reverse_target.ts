@@ -111,7 +111,8 @@ export class ReverseImportTarget {
     envelope = { id: envelope.id, salt: envelope.salt.slice(), manifest: envelope.manifest.slice() }
     ciphertext = ciphertext.slice()
     const plan = await openReverseImport(envelope, secret, expected)
-    if (plan.manifest.forward_frozen_at !== frozenAt) throw absent()
+    if (!allows("reverseTransportInput", { kind: "target", same_object: plan.manifest.freeze.object_id === expected.object_id,
+      same_time: plan.manifest.forward_frozen_at === frozenAt })) throw absent()
     const page = await plan.page(index, ciphertext, saved)
     if (page.action === "apply") keysFor(page.target.table, page.from, page.rows, new Set())
     await confirm?.()
@@ -174,7 +175,8 @@ export class ReverseImportTarget {
       if (collect && replay !== "applied" && page.target.kind === "legacy") collect({ table: page.target.table, rows: page.rows })
       receipt = page.receipt
     }
-    if (!receipt || !same(receipt, saved)) throw absent()
+    if (!receipt || decide("reverseTargetStep", { kind: "receipt", present: !!saved,
+      same_receipt: same(receipt, saved) }) !== "ready") throw absent()
     return { frozenAt, receipt }
   }
 
@@ -196,7 +198,8 @@ export class ReverseImportTarget {
       throw absent()
     const pages: LegacyImportPage[] = []
     const { frozenAt, receipt } = await this.checked(expected, secret, page => pages.push(page))
-    if (!same(ready, receipt)) throw absent()
+    if (decide("reverseTargetStep", { kind: "receipt", present: !!ready, same_receipt: same(ready, receipt) }) !== "ready")
+      throw absent()
     await confirm?.()
     return this.storage.transactionSync(() => {
       const current = this.saved()

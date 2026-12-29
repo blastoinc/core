@@ -1,4 +1,4 @@
-import { decide } from "../blasto-policy"
+import { allows, decide } from "../blasto-policy"
 import { MOVED, REVERSE_FREEZE } from "./serve"
 import { Conflict, retrying, StorageUnavailable, type Statement, type Store } from "./store"
 
@@ -15,8 +15,6 @@ type Gate = Scope & (
 type Marker = { revision: number; raw: string; value: unknown }
 
 const unavailable = (reason: string) => new StorageUnavailable("reverse freeze " + reason)
-const timestamp = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) > 0
-const named = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 191
 const width = (value: unknown) => typeof value === "string" ? value.length : -1
 const clock = (value: unknown) => typeof value === "number" ? value : undefined
 const label = (value: unknown) => typeof value === "string" ? value.slice(0, 16) : undefined
@@ -24,8 +22,8 @@ const label = (value: unknown) => typeof value === "string" ? value.slice(0, 16)
 // Gate evidence changes only when a marker changes. Cache one typed verdict and check each storage read.
 let checkedGate: { key: string; phase: string } | undefined
 
-async function readGate(store: Store, expected?: ForwardIdentity) {
-  const rows = await store.query("SELECT k,v,revision FROM core_meta WHERE k IN (?,?,?)", [MOVED, LEGACY_OBJECT, REVERSE_FREEZE])
+export async function readGate(store: Store, expected?: ForwardIdentity) {
+  const rows = await store.query("SELECT k,v,revision FROM core_meta WHERE k IN (?,?,?) ORDER BY k", [MOVED, LEGACY_OBJECT, REVERSE_FREEZE])
   const markers = new Map<string, Marker>()
   for (const row of rows) {
     const raw = String(row.v), revision = Number(row.revision)
@@ -54,7 +52,7 @@ async function readGate(store: Store, expected?: ForwardIdentity) {
   if (!["open", "draining", "frozen"].includes(phase)) throw unavailable("has a gate for a different or invalid move")
   const { object_id, frozen_at } = verified as ForwardIdentity
   const scope: Scope = { object_id, forward_frozen_at: frozen_at, dialect: store.dialect }
-  return { scope, gate, phase, raw: saved?.raw, moved, legacy }
+  return { scope, gate, phase, rows, raw: saved?.raw, moved, legacy }
 }
 
 type ReadGate = Awaited<ReturnType<typeof readGate>>
@@ -78,7 +76,7 @@ export function acquireDirectActivity(store: Store, kind: DirectActivity, expect
   const ticket: Statement = { sql: insert + "VALUES (?,?,?)", params }
   return retrying(async () => {
     const before = await readGate(store, expected)
-    if (before.phase !== "open") throw unavailable("is no longer accepting direct activity")
+    if (decide("reverseFreezeStep", { intent: "admit", phase: before.phase }) !== "admit") throw unavailable("is no longer accepting direct activity")
     if (before.raw === undefined) {
       await store.atomic([...fenceForward(before), writeGate(undefined, { ...before.scope, state: "open" }), ticket])
     } else if (store.dialect === "d1") {
@@ -127,8 +125,9 @@ export async function inspectDirectFreeze(store: Store, expected: ForwardIdentit
 
 /** The first step closes admission. Poll with the same ID to obtain the frozen marker once drained. */
 export function freezeDirect(store: Store, expected: ForwardIdentity, id: string, now = Date.now()) {
-  if (!named(expected?.object_id) || !timestamp(expected.frozen_at)) throw unavailable("needs the exact verified forward identity")
-  if (!named(id) || !timestamp(now)) throw unavailable("needs a valid attempt ID and time")
+  if (!allows("reverseTransportInput", { kind: "freeze-input", object_width: width(expected?.object_id),
+    forward_at: clock(expected?.frozen_at), attempt_width: width(id), now: clock(now) }))
+    throw unavailable("needs the exact verified forward identity, attempt ID and time")
   return retrying(async () => {
     const before = await readGate(store, expected)
     const gate = before.gate

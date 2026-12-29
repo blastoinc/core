@@ -72,10 +72,6 @@ export async function reverseSource(request: Request, env: Env) {
     configured: secret.length, match: !!secret && equal(request.headers.get("X-Blasto-Migration-Secret") ?? "", secret) })
   if (step === "denied") return reply({ error: "forbidden" }, 403)
   if (step !== "reverse-freeze" && step !== "reverse-plan" && step !== "reverse-page") return reply({ error: "not_found" }, 404)
-  // Queue deliveries must participate in the same admission gate before this build can drain them.
-  if (Reflect.get(env, "CORE_JOBS") || Reflect.get(env, "CORE_TELEMETRY"))
-    throw new StorageUnavailable("queue consumers do not participate in this rollback build")
-
   const data = await selectors(request, url), expected = data?.expected as ForwardIdentity
   const backend = data?.backend
   if (!data || !allows("reverseProof", reverseProofEvidence("source-freeze", backend, expected, undefined))) return invalid()

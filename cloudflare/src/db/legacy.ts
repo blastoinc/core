@@ -102,6 +102,19 @@ type Sizes = { part: number, rows: number, chars: number, step: number, file: nu
 let sizes: Sizes | undefined
 export const limits = () => sizes ??= verdict<Sizes>("storeParts", {})
 
+/** Split a large JSON value on the same boundaries used by the move and by request writes. */
+export function splitStoredText(value: string, part = limits().part): string[] {
+  const parts: string[] = []
+  for (let start = 0; start < value.length;) {
+    let end = Math.min(value.length, start + part)
+    // A character outside the basic plane is two code units. Both stay in one part.
+    if (end < value.length && (value.charCodeAt(end - 1) & 0xFC00) === 0xD800) end--
+    parts.push(value.slice(start, end))
+    start = end
+  }
+  return parts
+}
+
 /**
  * Tables that hold a list in its order. `group` names one list and `order` sorts it. Their rows are
  * matched by content, never by key: a commit drops rows from the front and adds rows at the end.
@@ -518,15 +531,10 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
         whose = like + ":" + alike.get(like)
       }
       const object_hash = await sha256(whose)
-      let count = 0
-      for (let start = 0; start < value.length; count++) {
-        let end = Math.min(value.length, start + part)
-        // A character outside the basic plane is two code units. Both stay in one part.
-        if (end < value.length && (value.charCodeAt(end - 1) & 0xFC00) === 0xD800) end--
-        fitted.push({ table: "core_object_chunks", section: item.section, parent: item, row: { object_hash, part: count, data: value.slice(start, end) } })
-        start = end
-      }
-      item.row[column] = CHUNKS + object_hash + ":" + count
+      const parts = splitStoredText(value, part)
+      parts.forEach((data, part) => fitted.push({ table: "core_object_chunks", section: item.section, parent: item,
+        row: { object_hash, part, data } }))
+      item.row[column] = CHUNKS + object_hash + ":" + parts.length
     }
   }
 

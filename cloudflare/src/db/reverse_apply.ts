@@ -1,4 +1,4 @@
-import { ask } from "../blasto-policy"
+import { allows, ask } from "../blasto-policy"
 import { limits } from "./legacy"
 import type { ImportRow, ReverseDestination } from "./reverse_plan"
 import { StorageUnavailable } from "./store"
@@ -33,7 +33,8 @@ export function replaceLegacy({ sql, kv }: DurableObjectStorage, pages: LegacyIm
   const previous = sql.exec<{ data: string }>("SELECT data FROM credentials WHERE id='cutover'").toArray()[0]
   const stopped = (value: string) => {
     const proof = readObject(value)
-    return proof.frozen === true && proof.frozen_at === frozenAt
+    return allows("reverseTransportInput", { kind: "frozen-target", phase: proof.frozen === true ? "frozen" : "open",
+      same_object: true, same_time: proof.frozen_at === frozenAt })
   }
   if (!previous || !stopped(previous.data) || !freeze || typeof freeze.data !== "string" || !stopped(freeze.data))
     throw invalid()

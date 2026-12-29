@@ -1,4 +1,4 @@
-import { ask, decide } from "../blasto-policy"
+import { allows, ask, decide } from "../blasto-policy"
 import { chunks } from "../fleet_state"
 import { limits, sha256 } from "./legacy"
 import { readFrozenLegacySnapshot, reverseAuxiliaryTables, type ReverseFreeze, type ReverseSnapshot } from "./reverse"
@@ -112,7 +112,8 @@ export async function planFrozenReverse(store: Store, freeze: ReverseFreeze, too
 export async function sealReverseSnapshot(snapshot: ReverseSnapshot, freeze: ReverseFreeze, secret: string,
     salt = crypto.getRandomValues(new Uint8Array(16))) {
   const forward = snapshot.source.credentials.cutover
-  if (forward?.frozen !== true || forward.frozen_at !== snapshot.forwardFrozenAt) throw invalid()
+  if (!allows("reverseTransportInput", { kind: "frozen-target", phase: forward?.frozen === true ? "frozen" : "open",
+    same_object: snapshot.source.object_id === freeze.object_id, same_time: forward?.frozen_at === snapshot.forwardFrozenAt })) throw invalid()
   const key = await keyFor(secret, salt)
   const pages: Page[] = []
   for (const { span, bytes } of plaintext(snapshot)) pages.push({ ...span, sha256: await sha256(bytes) })
@@ -132,7 +133,7 @@ export async function sealReverseSnapshot(snapshot: ReverseSnapshot, freeze: Rev
     if (index !== pages.length) throw invalid()
   }
   async function page(index: number) {
-    if (!Number.isSafeInteger(index) || index < 0 || index >= pages.length) throw invalid()
+    if (!allows("reverseTransportInput", { kind: "page", index, count: pages.length, same_plan: true })) throw invalid()
     let at = 0
     for (const { bytes } of plaintext(snapshot)) if (at++ === index) return sealPage(index, bytes)
     throw invalid()

@@ -1,0 +1,40 @@
+import { get, postForm } from "blasto:http";
+import { minify } from "blasto:json";
+import { answered, failed, quote } from "./answers.blasto";
+
+// Calls to sign-in providers and to the apps that use this broker. src/instances.ts has already checked each
+// address with the upstreamUrl rule. A redirect is a failure, so a call only reaches the address that was checked.
+export interface Address { url: string; }
+
+export function data(reply: string): string {
+    const json = minify(reply) ?? "";
+    return json.startsWith("{") || json.startsWith("[") ? answered(json) : failed("the reply is not a JSON object or list");
+}
+
+// A provider's settings or its public keys.
+export function readDocument(address: Address): string {
+    if (const reply = get(address.url, { timeoutMs: 10000 })) { return data(reply); } else (const reason) { return failed(reason); }
+}
+
+// Who signed in. The host adds the access token.
+export function readProfile(address: Address): string {
+    if (const reply = get(address.url, { bearerEnv: "ACCESS_TOKEN", headers: { "User-Agent": "Blasto" }, timeoutMs: 10000 })) {
+        return data(reply);
+    } else (const reason) {
+        return failed(reason);
+    }
+}
+
+// Text that is not JSON: an app's proof that it owns its domain, or SAML metadata.
+export function readPage(address: Address): string {
+    if (const reply = get(address.url, { timeoutMs: 10000 })) { return answered(quote(reply)); } else (const reason) { return failed(reason); }
+}
+
+// Tells an app that a person signed out. The host adds the signed logout token.
+export function sendLogout(address: Address): string {
+    if (const reply = postForm(address.url, "{}", { bodyEnv: { logout_token: "LOGOUT_TOKEN" }, timeoutMs: 5000 })) {
+        return answered("true");
+    } else (const reason) {
+        return failed(reason);
+    }
+}

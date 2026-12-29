@@ -1,5 +1,5 @@
 import { userKey } from "./tenants"
-import { Storage, type Config } from "./storage"
+import { Storage, type Config, type LocalObjects } from "./storage"
 import { WORKER_STORAGE_RULES } from "./storage_policy"
 import type { Env } from "./index"
 
@@ -32,7 +32,7 @@ export function checkpointKey(uid: string, scope: string) {
 
 export const scopeId = (job: Record<string, unknown>) => (job.project ?? "default") + ":" + job.task_id
 
-export async function saveCheckpoint(storage: Storage, data: Checkpoint): Promise<Pointer> {
+export async function saveCheckpoint(storage: Storage, data: Checkpoint, databaseMode = false): Promise<Pointer> {
   const scope = data.scope_id
   if (typeof scope !== "string" || !/^[\w.:-]{1,256}$/.test(scope) || scope in Object.prototype)
     throw Error("invalid scope")
@@ -48,12 +48,12 @@ export async function saveCheckpoint(storage: Storage, data: Checkpoint): Promis
     await storage.object(id, "PUT", raw)
     record.object_key = id
   } else record.payload = payload
-  await storage.save("checkpoints", id, record)
-  return { id, storage: storage.config, record: storage.config.database === "durable_object" ? record : undefined }
+  if (!databaseMode) await storage.save("checkpoints", id, record)
+  return { id, storage: storage.config, record: databaseMode || storage.config.database === "durable_object" ? record : undefined }
 }
 
-export async function latestCheckpoint(env: Env, local: DurableObjectStorage, pointer: Pointer) {
-  const storage = new Storage(env, local, pointer.storage)
+export async function latestCheckpoint(env: Env, local: DurableObjectStorage, pointer: Pointer, databaseLocal?: LocalObjects) {
+  const storage = new Storage(env, local, pointer.storage, undefined, undefined, undefined, databaseLocal)
   const record: Saved = pointer.record ?? JSON.parse((await storage.query(
     "SELECT data FROM foreman_checkpoints WHERE id=?", [pointer.id]))[0].data)
   const { payload, ...metadata } = record

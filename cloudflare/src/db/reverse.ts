@@ -1,3 +1,4 @@
+import { readGate } from "./reverse_freeze"
 import { allows, holds } from "../blasto-policy"
 import { CHUNKS, KEYS, legacyRows, limits, LISTS, localCheckpointObjectKey, sha256, type Legacy, type LegacyCheckpoint, type Row } from "./legacy"
 import { MOVED, REVERSE_FREEZE } from "./serve"
@@ -46,20 +47,17 @@ function json(value: unknown): any {
 }
 
 export async function checkFrozenReverse(store: Store, expected: ReverseFreeze) {
-  const rows = await store.query("SELECT k,v,revision FROM core_meta WHERE k IN (?,?,?) ORDER BY k",
-    [REVERSE_FREEZE, MOVED, "legacy_object_id"])
-  const markers = new Map(rows.map(row => [row.k, json(row.v)]))
-  const freeze = markers.get(REVERSE_FREEZE), moved = markers.get(MOVED)
-  if (!text(expected.id) || !text(expected.object_id) || !Number.isSafeInteger(expected.frozen_at) ||
-      freeze?.state !== "frozen" || freeze.id !== expected.id || freeze.object_id !== expected.object_id ||
-      freeze.frozen_at !== expected.frozen_at || freeze.in_flight !== 0 || freeze.dialect !== store.dialect ||
-      moved?.state !== "verified" || moved.object_id !== expected.object_id || !Number.isSafeInteger(moved.frozen_at) ||
-      freeze.forward_frozen_at !== moved.frozen_at || !(moved.frozen_at > 0 && moved.frozen_at <= expected.frozen_at) ||
-      markers.get("legacy_object_id") !== expected.object_id)
-    throw refuse("requires a drained direct freeze for the verified destination")
+  const invalid = () => refuse("requires a drained direct freeze for the verified destination")
+  const { rows, scope, gate, phase } = await readGate(store).catch(error => {
+    if (error instanceof StorageUnavailable) throw invalid()
+    throw error
+  })
+  if (!allows("reverseTransportInput", { kind: "frozen-target", phase,
+    same_object: scope.object_id === expected.object_id && gate?.state === "frozen" && gate.id === expected.id,
+    same_time: gate?.state === "frozen" && gate.frozen_at === expected.frozen_at })) throw invalid()
   if ((await store.query("SELECT 1 FROM core_auth_flows WHERE kind='reverse_activity' LIMIT 1")).length)
     throw refuse("still has active database operations")
-  return { evidence: JSON.stringify(rows), forwardFrozenAt: Number(moved.frozen_at) }
+  return { evidence: JSON.stringify(rows), forwardFrozenAt: scope.forward_frozen_at }
 }
 
 async function inspectSchema(store: Store, preserveHistory: boolean) {
