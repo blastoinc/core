@@ -53,6 +53,23 @@ export function mailTransport(value: string): string {
     return provider === "gmail" ? "api" : "graph";
 }
 
+/// How one message leaves: "binding" for Cloudflare's own link, the name of a provider's API, "smtp" and the server to use,
+/// or nothing. Gmail and Microsoft 365 use their API when there is a token, unless the settings ask for SMTP.
+export function mailDelivery(value: string): string {
+    const m = parsed(value);
+    const provider = text(m, "/provider");
+    if (provider === "cloudflare") { return yes(m, "/binding") ? "binding" : provider; }
+    if (provider === "smtp") {
+        const port = text(m, "/smtp_port");
+        return "smtp " + text(m, "/smtp_host") + ":" + (port === "" ? "587" : port);
+    }
+    if (provider !== "gmail" && provider !== "microsoft" && provider !== "apple") { return ""; }
+    if (provider !== "apple" && text(m, "/transport") !== "smtp" && yes(m, "/token")) { return provider; }
+    const listed = text(m, "/listed");
+    if (listed !== "") { return "smtp " + listed; }
+    return provider === "gmail" ? "smtp smtp.gmail.com:587" : provider === "microsoft" ? "smtp smtp.office365.com:587" : "smtp smtp.mail.me.com:587";
+}
+
 /// A mail server outside this machine and its private network.
 export function mailHost(value: string): boolean {
     const name = trimmed(value).toLowerCase().stripSuffix(".");

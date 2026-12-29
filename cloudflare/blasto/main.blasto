@@ -27,7 +27,7 @@ import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport
 import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubRepoPaging, githubMatch, githubCacheRecords, githubCacheWindow, githubCacheState, githubCacheFailure, githubRoute, githubAppId, githubCreate, githubCreateStatus, githubRepoPageLink, githubRepoPageResult, providerHttpSuccess } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
-import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute } from "./mail.blasto";
+import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute, mailDelivery } from "./mail.blasto";
 import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, githubPullLinkAccept, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorProviderDispatch, connectorProviderWrite, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, connectionCallback, callbackCompany, connectionProjects, connectionLabel, connectionName, clientField, databasePlan, databaseSignIn, databaseStep, databaseOutcome } from "./connectors.blasto";
 import { idpRoute, idpManages, indexedIntrospectionUser, indexedIntrospectionService, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
@@ -1910,6 +1910,18 @@ test(remoteAdmission("{\"\":\"o3\",\"/source\":\"s2:ai\",\"/controller\":\"s2:ai
 test(mailTransport("{\"\":\"o3\",\"/provider\":\"s5:gmail\",\"/password\":\"f\",\"/token\":\"t\"}") === "api");
 test(mailTransport("{\"\":\"o3\",\"/provider\":\"s5:gmail\",\"/password\":\"t\",\"/token\":\"f\"}") === "smtp");
 test(mailTransport("{\"\":\"o3\",\"/provider\":\"s9:microsoft\",\"/password\":\"f\",\"/token\":\"t\"}") === "graph");
+test(mailDelivery("{\"\":\"o2\",\"/provider\":\"s10:cloudflare\",\"/binding\":\"t\"}") === "binding");
+test(mailDelivery("{\"\":\"o2\",\"/provider\":\"s10:cloudflare\",\"/binding\":\"f\"}") === "cloudflare");
+test(mailDelivery("{\"\":\"o3\",\"/provider\":\"s5:gmail\",\"/transport\":\"s3:api\",\"/token\":\"t\"}") === "gmail");
+test(mailDelivery("{\"\":\"o3\",\"/provider\":\"s9:microsoft\",\"/transport\":\"s5:graph\",\"/token\":\"t\"}") === "microsoft");
+test(mailDelivery("{\"\":\"o3\",\"/provider\":\"s5:gmail\",\"/transport\":\"s4:smtp\",\"/token\":\"t\"}") === "smtp smtp.gmail.com:587");
+test(mailDelivery("{\"\":\"o4\",\"/provider\":\"s5:gmail\",\"/transport\":\"s4:smtp\",\"/token\":\"t\",\"/listed\":\"s20:mail.example.org:587\"}") === "smtp mail.example.org:587");
+test(mailDelivery("{\"\":\"o3\",\"/provider\":\"s9:microsoft\",\"/transport\":\"s4:smtp\",\"/token\":\"f\"}") === "smtp smtp.office365.com:587");
+test(mailDelivery("{\"\":\"o3\",\"/provider\":\"s9:microsoft\",\"/transport\":\"s5:graph\",\"/token\":\"f\"}") === "smtp smtp.office365.com:587");
+test(mailDelivery("{\"\":\"o3\",\"/provider\":\"s5:apple\",\"/transport\":\"s0:\",\"/token\":\"t\"}") === "smtp smtp.mail.me.com:587");
+test(mailDelivery("{\"\":\"o3\",\"/provider\":\"s4:smtp\",\"/smtp_host\":\"s16:mail.example.org\",\"/smtp_port\":\"s4:2525\"}") === "smtp mail.example.org:2525");
+test(mailDelivery("{\"\":\"o3\",\"/provider\":\"s4:smtp\",\"/smtp_host\":\"s16:mail.example.org\",\"/smtp_port\":\"s0:\"}") === "smtp mail.example.org:587");
+test(mailDelivery("{\"\":\"o1\",\"/provider\":\"s5:other\"}") === "");
 test(mailProvider("smtp") === true);
 test(mailProvider("") === false);
 test(mailProvider("cloudflare") === true);
@@ -3223,6 +3235,7 @@ function main(op: string, value: string): void {
     if (op === "mailTransport") { console.log(mailTransport(value)); }
     if (op === "mailHost") { console.log(mailHost(value)); }
     if (op === "mailPort") { console.log(mailPort(value)); }
+    if (op === "mailDelivery") { console.log(mailDelivery(value)); }
     if (op === "mailProvider") { console.log(mailProvider(value)); }
     if (op === "mailRoute") { console.log(mailRoute(value)); }
     if (op === "publicUrl") { console.log(publicUrl(value)); }
