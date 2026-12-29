@@ -511,8 +511,9 @@ task gets its own clone, which is deleted when the task ends. Other tasks that
 need a repository are blocked with an error that says how to fix it.
 
 Each provider starts in its own detached worktree. A `code` job saves `change.patch` if
-anything changed. A `research` job asks for findings, evidence, risks and recommendations
-in `report.md`, falling back to stdout. A `plan` job returns a JSON task array on stdout.
+anything changed. Chat, voice and bot turns also save the model's reply as `report.md`.
+A `research` job asks for findings, evidence, risks and recommendations in `report.md`,
+falling back to stdout. A `plan` job returns a JSON task array on stdout.
 The runner checks the schema, IDs and kinds, then saves `tasks.json` in the job directory.
 Only code and research children are allowed. Coordination picks them up automatically.
 Plain `run` leaves them for inspection. Give every task a distinct ID across plans.

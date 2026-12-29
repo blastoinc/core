@@ -162,7 +162,8 @@ class ChatProvider(CodingProvider):
         return result
 
     def _complete(self, kind, prompt, root, timeout, cancel, emit):
-        instruction = {"code": _EDIT, "research": "Return the Markdown report directly.",
+        instruction = {"code": _EDIT, "chat": "Reply to the user directly.",
+                       "research": "Return the Markdown report directly.",
                        "plan": "Return the requested JSON task array."}.get(kind, "Review the diff.")
         if kind == "review":
             diff = subprocess.check_output(["git", "diff", "--cached"], cwd=root)

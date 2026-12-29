@@ -23,6 +23,7 @@ from .licensing import LicenseManager
 from .models import HELD, JobRecord, ProviderConfig, ProviderResult, QueueConfig, Task, _check_name, transition, with_additions
 from .providers import CodingProvider, ProviderRegistry
 from .providers.base import TaskSecrets, credential_values, execution_env
+from .providers.http import ChatProvider
 from .router import QuotaGate, TaskRouter
 from .system_context import record_job
 
@@ -530,6 +531,10 @@ class QueueRunner:
             emit("status", route.reason)
         prompt = with_additions(task.prompt, record.additions)
         chat = bool(task.bot_id) or task.kind == "chat" or task.work_type == "chat"
+        talk = task.work_type in ("chat", "voice")
+        turn = task.kind == "code" and (chat or talk)  # the reply is the result, with or without a patch
+        # HTTP providers answer code tasks with file edits in JSON, which is no reply to a person.
+        asked = "chat" if turn and (talk or not sha) else task.kind
         if task.kind == "plan":
             prompt = planner.planning_prompt(prompt)
         elif task.kind == "research" and not chat:
@@ -540,7 +545,7 @@ class QueueRunner:
             provider = copy.copy(provider)
             provider.git_workspace = False
         with self._worktree(sha) if sha else self._scratch() as worktree:
-            result = self.run_provider(provider, task.kind, prompt, worktree, emit, secrets, cancel)
+            result = self.run_provider(provider, asked, prompt, worktree, emit, secrets, cancel)
             if fleet:
                 fleet.policy_transaction("owner", "worker", lambda p: p.audit(
                     "jobs.run", result.outcome, job, outputs={"stdout": result.stdout, "error": result.error}))
@@ -579,6 +584,9 @@ class QueueRunner:
                 record.human_question = secrets.clean(question)
                 record.human_answer = record.error = None
             elif result.ok:
+                if turn and (asked == "chat" or not isinstance(provider, ChatProvider)):
+                    (job_dir / "report.md").write_text(output, encoding="utf-8")
+                    record.report_path = str(job_dir / "report.md")
                 if task.kind == "research":
                     src, dst = worktree / "report.md", job_dir / "report.md"
                     if not chat and src.is_file() and not src.is_symlink():
