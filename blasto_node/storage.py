@@ -45,6 +45,20 @@ def run_helper(helper, service, method, place, key, env, body=None):
         return path.read_bytes() if method in ("GET", "query") else True
 
 
+def helper_object(service, method, place, key, env, body):
+    """Move one file through the helper. None means that Python must do it."""
+    helper = native_helper()
+    if not helper or len(body or b"") > HELPER_BYTES:
+        return None
+    try:
+        return run_helper(helper, service, method, place, key, env, body)
+    except ValueError:
+        # The file may be too large for the helper. Reading again is safe, so let Python try.
+        if method == "GET":
+            return None
+        raise
+
+
 def helper_query(url, sql, params):
     """Run one MySQL statement through the helper. None means that Python must run it."""
     helper = native_helper()
@@ -306,11 +320,10 @@ class Storage:
             secret = os.environ[cfg["hmac_secret_env"] if google else "S3_SECRET_ACCESS_KEY"]
             region = "auto" if google else cfg["region"]
             session = None if google else os.getenv("S3_SESSION_TOKEN") or None
-            helper = native_helper()
-            if helper and len(body or b"") <= HELPER_BYTES:
-                return run_helper(helper, "s3", method, cfg["bucket"], key, dict(
-                    AWS_REGION=region, S3_ENDPOINT_URL=cfg["endpoint"].rstrip("/"), AWS_ACCESS_KEY_ID=access,
-                    AWS_SECRET_ACCESS_KEY=secret, AWS_SESSION_TOKEN=session), body)
+            env = dict(AWS_REGION=region, S3_ENDPOINT_URL=cfg["endpoint"].rstrip("/"), AWS_ACCESS_KEY_ID=access,
+                       AWS_SECRET_ACCESS_KEY=secret, AWS_SESSION_TOKEN=session)
+            if (result := helper_object("s3", method, cfg["bucket"], key, env, body)) is not None:
+                return result
             import boto3
             from botocore.config import Config
             client = boto3.client("s3", endpoint_url=cfg["endpoint"], region_name=region, aws_access_key_id=access,
@@ -497,9 +510,8 @@ class Storage:
             credentials.refresh(Request())
             token = credentials.token
         place = f"{cfg['endpoint']}/{cfg['bucket']}"
-        helper = native_helper()
-        if helper and len(body or b"") <= HELPER_BYTES:
-            return run_helper(helper, "gcs", method, place, key, dict(STORAGE_TOKEN=token), body)
+        if (result := helper_object("gcs", method, place, key, dict(STORAGE_TOKEN=token), body)) is not None:
+            return result
         req = urllib.request.Request(f"{place}/{key}", body,
                                      {"Authorization": "Bearer " + token}, method=method)
         with urllib.request.urlopen(req, timeout=10) as response:

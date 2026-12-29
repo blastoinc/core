@@ -386,7 +386,22 @@ class ResilienceTests(unittest.TestCase):
                     Storage(self.root, S3).object("small", b"ok")
                 found.assert_not_called()
             self.assertEqual(calls, [])
-            self.assertEqual(boto.client.return_value.put_object.call_count, 2)
+            client = boto.client.return_value
+            self.assertEqual(client.put_object.call_count, 2)
+            # Python reads a file that is too large for the helper, but never repeats a failed write.
+            client.get_object.return_value = dict(Body=MagicMock(read=lambda: b"large"))
+            failed = MagicMock(returncode=1, stdout="")
+            with patch.dict("sys.modules", {"boto3": boto, "botocore.config": MagicMock()}), \
+                    patch("subprocess.run", return_value=failed), \
+                    patch("urllib.request.urlopen", side_effect=lambda *a, **kw: io.BytesIO(b"large")) as send:
+                for cfg in (S3, bearer):
+                    self.assertEqual(Storage(self.root, cfg).object("large"), b"large")
+                    for call in (dict(body=b"ok"), dict(method="DELETE")):
+                        with self.assertRaisesRegex(ValueError, "object store unavailable"):
+                            Storage(self.root, cfg).object("small", **call)
+                send.assert_called_once()
+                self.assertEqual(client.put_object.call_count, 2)
+                client.delete_object.assert_not_called()
 
     def test_native_mysql(self):
         seen = []

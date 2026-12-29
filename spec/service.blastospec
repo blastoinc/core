@@ -291,7 +291,7 @@
     },
     {
       "id": "native-storage-helper",
-      "rule": "The Python runtime uses the blasto-storage helper, compiled from blasto_node/blasto/storage, when it is on the PATH. The Core Docker image includes it. It keeps objects in S3, R2 and GCS (HMAC keys or a bearer token) and runs one MySQL statement at a time. Python checks the configuration, endpoint and key first and passes credentials only in the environment of the helper, never as an argument. Azure, PostgreSQL, objects above 16 MiB, MySQL addresses with options and values above 512 KiB use the Python packages, and so does everything when BLASTO_NATIVE_STORAGE is 0. A failed write is never repeated through the other path.",
+      "rule": "The Python runtime uses the blasto-storage helper, compiled from blasto_node/blasto/storage, when it is on the PATH. The Core Docker image includes it. It keeps objects in S3, R2 and GCS (HMAC keys or a bearer token) and runs one MySQL statement at a time. Python checks the configuration, endpoint and key first and passes credentials only in the environment of the helper, never as an argument. Azure, PostgreSQL, objects above 16 MiB, MySQL addresses with options and values above 512 KiB use the Python packages, and so does everything when BLASTO_NATIVE_STORAGE is 0. A read that the helper cannot finish goes to the Python packages. A failed write is never repeated.",
       "severity": "must"
     },
     {
