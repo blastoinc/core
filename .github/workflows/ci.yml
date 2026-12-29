@@ -221,14 +221,19 @@ jobs:
       - name: Verify OAuth callbacks and provider access on D1 and MySQL
         working-directory: cloudflare
         env:
+          CORE_TEST_MINIFLARE_JULY: "1"
           MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core_connectors
         run: |
           for backend in d1 mysql; do
-            node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-name-pattern " on ${backend}$" test/connector_oauth_direct.test.mjs
+            test_database="$MYSQL_TEST_URL"
+            if [[ "$backend" == d1 ]]; then test_database=""; fi
+            MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 210s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
+              --test-name-pattern " on ${backend}$" test/connector_oauth_direct.test.mjs
           done
       - name: Verify connector settings in fresh Workers on D1 and MySQL
         working-directory: cloudflare
         env:
+          CORE_TEST_MINIFLARE_JULY: "1"
           MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core_connectors
         run: |
           for backend in d1 mysql; do
@@ -246,7 +251,10 @@ jobs:
           MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core_connectors
         run: |
           for backend in d1 mysql; do
-            node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-name-pattern " on ${backend}$" test/github_service_direct.test.mjs
+            test_database="$MYSQL_TEST_URL"
+            if [[ "$backend" == d1 ]]; then test_database=""; fi
+            MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 150s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
+              --test-name-pattern " on ${backend}$" test/github_service_direct.test.mjs
           done
       - name: Verify GitHub repository caching on D1 and MySQL
         working-directory: cloudflare
