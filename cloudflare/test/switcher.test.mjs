@@ -120,8 +120,9 @@ test("every app has a plain description in English and Spanish", () => {
 })
 
 // The dashboard's own switcher code, with a stand-in for the drawing that the kit does. CI also runs it on a page.
-function dashboard(source, hostname, reply) {
-  const code = source.match(/function appSwitcher\(\)\{[\s\S]*?\nconst switcherUI=appSwitcher\(\)/)[0]
+const dashboardSource = readFileSync("../blasto_node/dashboard.js", "utf8")
+function dashboard(hostname, reply) {
+  const code = dashboardSource.match(/function appSwitcher\(\)\{[\s\S]*?\nconst switcherUI=appSwitcher\(\)/)[0]
   const element = () => ({ addEventListener() {}, setAttribute() {}, removeAttribute() {}, closest: () => null, scrollIntoView() {} })
   const elements = {}, $ = id => elements[id] ??= element()
   const switcher = { apps: kit.getDefaultApps({ hostname }), close() {},
@@ -135,17 +136,15 @@ function dashboard(source, hostname, reply) {
 
 test("the coding link opens Blasto Vibe, and hides without that app", async () => {
   const answer = apps => () => ({ ok: true, status: 200, json: async () => ({ switcher: { entitled_apps: apps } }) })
-  for (const source of [readFileSync("src/ui.ts", "utf8"), readFileSync("../blasto_node/ui.py", "utf8")]) {
-    const core = { id: "core", web_url: "https://core.test" }
-    const reply = { next: answer([core, { id: "vibe", web_url: "https://vibe.test" }]) }
-    const { ui, link } = dashboard(source, "core.blasto.dev", reply)
-    await ui.refresh(true)
-    assert.equal(link.hidden, false)
-    assert.equal(link.href, "https://vibe.test/vibe/")
-    reply.next = answer([core])
-    await ui.refresh(true)
-    assert.equal(link.hidden, true)
-  }
+  const core = { id: "core", web_url: "https://core.test" }
+  const reply = { next: answer([core, { id: "vibe", web_url: "https://vibe.test" }]) }
+  const { ui, link } = dashboard("core.blasto.dev", reply)
+  await ui.refresh(true)
+  assert.equal(link.hidden, false)
+  assert.equal(link.href, "https://vibe.test/vibe/")
+  reply.next = answer([core])
+  await ui.refresh(true)
+  assert.equal(link.hidden, true)
 })
 
 test("signed out, refused, failed and empty answers never collapse to Core", async () => {
@@ -153,30 +152,29 @@ test("signed out, refused, failed and empty answers never collapse to Core", asy
   const status = status => () => ({ ok: false, status })
   const offline = () => { throw TypeError("Failed to fetch") }
   const app = id => ({ id, web_url: "https://" + id + ".test" })
-  for (const source of [readFileSync("src/ui.ts", "utf8"), readFileSync("../blasto_node/ui.py", "utf8")])
-    for (const [hostname, domain] of Object.entries(hosts)) {
-      for (const next of [status(401), status(500), status(503), offline, answer([])]) {
-        const { ui, shown, urls } = dashboard(source, hostname, { next })
-        await ui.refresh(true)
-        assert.deepEqual(shown(), ids)
-        assert.ok(urls().every(url => url.endsWith(domain)))
-      }
-      const reply = { next: answer([app("vibe"), app("core")]) }, { ui, shown } = dashboard(source, hostname, reply)
-      await ui.refresh(true)
-      assert.deepEqual(shown(), ["core", "vibe"])
-      reply.next = status(503) // keeps the last list
-      await ui.refresh(true)
-      assert.deepEqual(shown(), ["core", "vibe"])
-      reply.next = answer([app("vibe")]) // the page's own app is always listed
-      await ui.refresh(true)
-      assert.deepEqual(shown(), ["core", "vibe"])
-      reply.next = status(401) // the session ended
+  for (const [hostname, domain] of Object.entries(hosts)) {
+    for (const next of [status(401), status(500), status(503), offline, answer([])]) {
+      const { ui, shown, urls } = dashboard(hostname, { next })
       await ui.refresh(true)
       assert.deepEqual(shown(), ids)
-      reply.next = status(402) // a suspended license lists nothing else
-      await ui.refresh(true)
-      assert.deepEqual(shown(), ["core"])
-      ui.logout()
-      assert.deepEqual(shown(), ids)
+      assert.ok(urls().every(url => url.endsWith(domain)))
     }
+    const reply = { next: answer([app("vibe"), app("core")]) }, { ui, shown } = dashboard(hostname, reply)
+    await ui.refresh(true)
+    assert.deepEqual(shown(), ["core", "vibe"])
+    reply.next = status(503) // keeps the last list
+    await ui.refresh(true)
+    assert.deepEqual(shown(), ["core", "vibe"])
+    reply.next = answer([app("vibe")]) // the page's own app is always listed
+    await ui.refresh(true)
+    assert.deepEqual(shown(), ["core", "vibe"])
+    reply.next = status(401) // the session ended
+    await ui.refresh(true)
+    assert.deepEqual(shown(), ids)
+    reply.next = status(402) // a suspended license lists nothing else
+    await ui.refresh(true)
+    assert.deepEqual(shown(), ["core"])
+    ui.logout()
+    assert.deepEqual(shown(), ids)
+  }
 })

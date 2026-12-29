@@ -214,5 +214,5 @@ jobs:
               test ! -e /build
               cd /usr/local/lib/python3.12/site-packages
               test -f blasto_node/cli.pyc
-              test -z "$(find blasto_node agent_foreman -name "*.py" -o -name "*.py[ix]" -o -name "*.blasto")"'
+              test -z "$(find blasto_node agent_foreman -name "*.py" -o -name "*.py[ix]" -o -name "*.js" -o -name "*.blasto")"'
           done

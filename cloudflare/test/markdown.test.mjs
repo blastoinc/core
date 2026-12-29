@@ -4,7 +4,7 @@ import test from "node:test"
 import { runInNewContext } from "node:vm"
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8")
-const [worker, python] = [read("../src/ui.ts"), read("../../blasto_node/ui.py")]
+const page = read("../../blasto_node/dashboard.js")
 const kit = JSON.parse(read("../../blasto_node/blasto_ui.json"))
 const cut = (source, start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)))
 const kitModule = { exports: {} }
@@ -17,17 +17,15 @@ const markdown = source => {
 }
 const cases = rows => { for (const [source, html] of rows) assert.equal(markdown(source), html, source) }
 
-test("both runtimes render Markdown with the shared kit and keep no copy of their own", () => {
+test("the dashboard renders Markdown with the shared kit and keeps no copy of their own", () => {
   assert.match(kit.css, /\.blasto-md \{/)
-  for (const source of [worker, python]) {
-    assert.equal(source.split("BlastoUI.renderMarkdown(").length, 2)
-    assert.doesNotMatch(source, /function markdown\(|\.blasto-md[^{}\n]*\{[^}]*(?:color|border|padding|line-height)/)
-    // Dashboard rules that would otherwise beat the kit inside an answer.
-    assert.match(source, /#helpPanel p:not\(\.blasto-md p\)\{white-space:pre-wrap/)
-    assert.match(source, /^strong:not\(\.blasto-md strong\)\{/m)
-    // A single line break in an answer stays visible.
-    assert.match(source, /\.blasto-md :is\(p,li\)\{white-space:pre-line\}/)
-  }
+  assert.equal(page.split("BlastoUI.renderMarkdown(").length, 2)
+  assert.doesNotMatch(page, /function markdown\(|\.blasto-md[^{}\n]*\{[^}]*(?:color|border|padding|line-height)/)
+  // Dashboard rules that would otherwise beat the kit inside an answer.
+  assert.match(page, /#helpPanel p:not\(\.blasto-md p\)\{white-space:pre-wrap/)
+  assert.match(page, /^strong:not\(\.blasto-md strong\)\{/m)
+  // A single line break in an answer stays visible.
+  assert.match(page, /\.blasto-md :is\(p,li\)\{white-space:pre-line\}/)
 })
 
 test("answers keep headings, emphasis, lists, code, tables and links", () => cases([
@@ -68,14 +66,12 @@ test("untrusted answers cannot add markup, attributes or unsafe links", () => {
 })
 
 test("only assistant replies render Markdown", () => {
-  for (const source of [worker, python]) {
-    const rows = []
-    const add = (parent, tag, text) => { const item = { tag, textContent: text }; rows.push(item); return item }
-    runInNewContext(cut(source, "  function renderChat(){", "  onAction($('helpOpen')") + "\nrenderChat()", {
-      add, BlastoUI: { renderMarkdown }, log: { replaceChildren() {} }, history: [{ role: "user", content: "**hi** <b>" }, { role: "assistant", content: "**hi** <b>" }],
-    })
-    assert.deepEqual(rows.map(row => [row.tag, row.className, row.textContent, row.innerHTML]), [
-      ["article", "question", "", undefined], ["p", undefined, "**hi** <b>", undefined],
-      ["article", undefined, "", undefined], ["div", undefined, "", '<div class="blasto-md"><p><strong>hi</strong> &lt;b&gt;</p></div>']])
-  }
+  const rows = []
+  const add = (parent, tag, text) => { const item = { tag, textContent: text }; rows.push(item); return item }
+  runInNewContext(cut(page, "  function renderChat(){", "  onAction($('helpOpen')") + "\nrenderChat()", {
+    add, BlastoUI: { renderMarkdown }, log: { replaceChildren() {} }, history: [{ role: "user", content: "**hi** <b>" }, { role: "assistant", content: "**hi** <b>" }],
+  })
+  assert.deepEqual(rows.map(row => [row.tag, row.className, row.textContent, row.innerHTML]), [
+    ["article", "question", "", undefined], ["p", undefined, "**hi** <b>", undefined],
+    ["article", undefined, "", undefined], ["div", undefined, "", '<div class="blasto-md"><p><strong>hi</strong> &lt;b&gt;</p></div>']])
 })

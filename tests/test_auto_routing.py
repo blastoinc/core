@@ -334,12 +334,10 @@ class PresetTests(unittest.TestCase):
                 if p["category"] != "self_hosted":
                     self.assertEqual(TaskRouter(queue).route(HARD, p["id"]).config.model, p["models"]["high"])
 
-    def test_dashboards_embed_the_catalog(self):
-        ts = (Path(__file__).parents[1] / "cloudflare/src/ui.ts").read_text()
-        for html in (HTML, ts):
-            data = html.split("const presets=", 1)[1]
-            self.assertEqual(json.JSONDecoder().raw_decode(data)[0], json.loads(presets.ui_json()))
-            self.assertIn('id="autoPick"', html)
+    def test_dashboard_embeds_the_catalog(self):
+        data = HTML.split("const presets=", 1)[1]
+        self.assertEqual(json.JSONDecoder().raw_decode(data)[0], json.loads(presets.ui_json()))
+        self.assertIn('id="autoPick"', HTML)
 
 
 class AutoFleetTests(RepoTestCase):

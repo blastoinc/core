@@ -30,5 +30,9 @@ include = ["blasto_node*", "agent_foreman*"]
 [project.urls]
 Repository = "https://github.com/blastoinc/core"
 
+[tool.setuptools.exclude-package-data]
+# setup.py compiles the pages. MANIFEST.in keeps their source only in source distributions.
+blasto_node = ["*.js"]
+
 [tool.setuptools.package-data]
 blasto_node = ["blasto_ui.json", "fonts/*.txt", "switcher.json", "repo-icons/*.svg", "catalog.json", "provider_logos.json", "share_actions.json", "share_fields.json", "ai_keys.json", "ai_route.json", "ai_models.json", "trust.json", "intake.json", "toolchains.json", "locales/*.json"]

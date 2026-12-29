@@ -5,6 +5,7 @@
 !agent_foreman/**
 !LICENSE
 !pyproject.toml
+!setup.py
 !README.md
 **/__pycache__/
 **/*.pyc
