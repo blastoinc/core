@@ -141,10 +141,13 @@ async function shape(name: string, scope: WorkScope = {}): Promise<Shape> {
   const unknown = () => new RangeError("no such state: " + name)
 
   const trust = (appendFor?: string): Shape => ({
-    // Intake only appends audit records. Unit.commit preserves list rows it did not load.
-    reads: appendFor === undefined
-      ? [all("core_trust"), all("core_trust_leases"), one("core_audit", "kind=?", ["trust"], "id")]
-      : [one("core_trust", "user_id=?", [appendFor]), one("core_trust_leases", "user_id=?", [appendFor])],
+    // Intake and scoped heartbeats append to the audit. Neither reads history,
+    // which can contain megabytes of old job inputs. The list writer only
+    // replaces rows it loaded. Keep the policies, leases and revision guards.
+    reads: appendFor !== undefined
+      ? [one("core_trust", "user_id=?", [appendFor]), one("core_trust_leases", "user_id=?", [appendFor])]
+      : [all("core_trust"), all("core_trust_leases"),
+        ...heartbeat ? [] : [one("core_audit", "kind=?", ["trust"], "id")]],
     build: ([users, leases, audit = []], state) => {
       const trust: Record<string, any> = {}
       for (const row of users) trust["u:" + row.user_id] = parse(row.data)

@@ -176,13 +176,32 @@ for (const [backend, skip] of backends) test("intake integration attachment on "
 })
 
 for (const [backend, skip] of backends) test("intake integration checkpoints on " + backend, { skip, timeout: 120_000 }, async t => {
-  const { run, database } = await intakeFixture(t, backend)
+  const { run, database, sql } = await intakeFixture(t, backend)
   await verifyIntakeMove(run)
   const token = (await database("/api/nodes/tokens", { method: "POST", body: {} })).body.token
   assert.equal((await database("/api/nodes/register", { method: "POST", token, body: { node_id: "checkpoint-node", providers: ["codex"] } })).status, 200)
   assert.equal((await database("/api/tasks/submit", { method: "POST", body: { id: "checkpoint-fixture", prompt: "Save progress" } })).status, 200)
   const claimed = await database("/api/nodes/checkpoint-node/claim", { method: "POST", token, body: {} })
   assert.equal(claimed.body.task.task_id, "checkpoint-fixture")
+  // An unavailable chunk of historical audit data must not stall reporting.
+  // An overlapping stream must still add exactly one new audit entry.
+  const pointer = "chunks:" + "a".repeat(64) + ":1"
+  const audit = () => sql("SELECT id,data FROM core_audit WHERE kind='trust' AND user_id='owner' ORDER BY id")
+  await sql("INSERT INTO core_audit (user_id,kind,created_at,data) VALUES ('owner','trust',?,?)", [Date.now(), pointer])
+  try {
+    const before = await audit(), lease = claimed.body.lease_id
+    const body = { lease_ids: [lease], streams: { [lease]: [{ type: "tool_call", name: "fixture" }] } }
+    for (let report = 0; report < 2; report++) {
+      const heartbeat = await database("/api/nodes/checkpoint-node/heartbeat", { method: "POST", token, body })
+      assert.equal(heartbeat.status, 200, JSON.stringify(heartbeat.body))
+      assert.deepEqual(heartbeat.body.lease_ids, [lease])
+    }
+    const after = await audit()
+    assert.deepEqual(after.slice(0, -1), before)
+    assert.equal(JSON.parse(after.at(-1).data).action, "tool.call")
+  } finally {
+    await sql("DELETE FROM core_audit WHERE kind='trust' AND user_id='owner' AND data=?", [pointer])
+  }
   const scope_id = "default:checkpoint-fixture", checkpoint = "/api/state/checkpoints"
   const data = { scope_id, lease_id: claimed.body.lease_id, diff: "Progress survives a retry." }
   assert.equal((await database(checkpoint, { method: "POST", token, body: { ...data, lease_id: "incorrect" } })).status, 401)
