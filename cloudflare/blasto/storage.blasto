@@ -570,7 +570,7 @@ export function storeRoute(value: string): string {
     if (call === "GET /api/app-switcher" || call === "GET /api/preferences" || call === "POST /api/preferences" ||
         path === "/api/profile/theme" || path === "/api/profile/chat") { return "profile"; }
     if ((method === "GET" || method === "POST") && path === "/api/github/repos") { return "github-repos"; }
-    if ((method === "GET" && path === "/api/github/pulls") ||
+    if ((method === "GET" && ["/api/github/pulls", "/api/github/files"].includes(path)) ||
         (method === "POST" && ["/api/github/pulls/link", "/api/github/pulls/merge"].includes(path))) { return "github-pulls"; }
     if (method === "POST" && path === "/api/v1/ai/route") { return "ai-app"; }
     if (method === "POST" && ["/api/nodes/ai-chat", "/api/nodes/workers-ai"].includes(path)) { return "ai-worker"; }

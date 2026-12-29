@@ -24,7 +24,7 @@ import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordE
 import { stackRoute, stackAllowed, stackVersion, stackReport, stackConnected, stackAction, stackPending, stackAutomatic, releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, deployDispatchOutcome, deployAcknowledgment, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
 import { workerNeeds, workerReport, syncJobStatus, syncReview, syncStorageJobs, syncSnapshotUnchanged, syncEventLimit, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
-import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubRepoPaging, githubMatch, githubCacheRecords, githubCacheWindow, githubCacheState, githubCacheFailure, githubRoute, githubAppId, githubCreate, githubCreateStatus, githubRepoPageLink, githubRepoPageResult, providerHttpSuccess } from "./vcs.blasto";
+import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubFiles, githubRepoName, githubOrg, githubQuery, githubRepoPaging, githubMatch, githubCacheRecords, githubCacheWindow, githubCacheState, githubCacheFailure, githubRoute, githubAppId, githubCreate, githubCreateStatus, githubRepoPageLink, githubRepoPageResult, providerHttpSuccess } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspaceCommandUpdate, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFrameLifetime, remoteFrameDeadline, remoteFramePointer, remoteFrameFresh, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute, mailDelivery } from "./mail.blasto";
@@ -1342,6 +1342,7 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/jobs/t
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/jobs/t1\",\"/waits\":\"t\"}") === "job-wait");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/github/repos\",\"/waits\":\"f\"}") === "github-repos");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/github/pulls\",\"/waits\":\"f\"}") === "github-pulls");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/github/files\",\"/waits\":\"f\"}") === "github-pulls");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/github/pulls/link\",\"/waits\":\"f\"}") === "github-pulls");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s23:/api/github/pulls/merge\",\"/waits\":\"f\"}") === "github-pulls");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s29:/api/github/pulls/merge/extra\",\"/waits\":\"f\"}") === "later");
@@ -2101,6 +2102,18 @@ test(githubAppId("{\"\":\"o1\",\"/own\":\"o2\",\"/own/id\":\"s3:own\",\"/own/sec
 test(githubAppId("{\"\":\"o2\",\"/own\":\"o2\",\"/own/id\":\"s3:own\",\"/own/secret\":\"f\",\"/saved\":\"o2\",\"/saved/id\":\"s5:saved\",\"/saved/secret\":\"t\"}") === "saved");
 test(githubAppId("{\"\":\"o2\",\"/own\":\"o2\",\"/own/id\":\"s3:own\",\"/own/secret\":\"t\",\"/shared\":\"o2\",\"/shared/id\":\"s6:shared\",\"/shared/secret\":\"t\"}") === "own");
 test(githubRoute("{\"\":\"o2\",\"/method\":\"s4:POST\",\"/action\":\"s11:pulls/merge\"}") === "merge");
+test(githubRoute("{\"\":\"o2\",\"/method\":\"s3:GET\",\"/action\":\"s5:files\"}") === "files");
+test(githubRoute("{\"\":\"o2\",\"/method\":\"s4:POST\",\"/action\":\"s5:files\"}") === "");
+test(githubFiles("{\"\":\"o2\",\"/listed\":\"t\",\"/sha\":\"z\"}") === "{\"shas\":[]}");
+test(githubFiles("{\"\":\"o2\",\"/listed\":\"f\",\"/sha\":\"z\"}") === "null");
+test(githubFiles("{\"\":\"o2\",\"/listed\":\"t\",\"/sha\":\"s40:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}") === "{\"shas\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]}");
+test(githubFiles("{\"\":\"o2\",\"/listed\":\"t\",\"/sha\":\"s105:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}") === "{\"shas\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"]}");
+test(githubFiles("{\"\":\"o2\",\"/listed\":\"t\",\"/sha\":\"s0:\"}") === "null");
+test(githubFiles("{\"\":\"o2\",\"/listed\":\"t\",\"/sha\":\"s40:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}") === "null");
+test(githubFiles("{\"\":\"o2\",\"/listed\":\"t\",\"/sha\":\"s4:HEAD\"}") === "null");
+test(githubFiles("{\"\":\"o2\",\"/listed\":\"t\",\"/sha\":\"s41:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,\"}") === "null");
+test(githubFiles("{\"\":\"o2\",\"/listed\":\"t\",\"/sha\":\"i1\"}") === "null");
+test(githubFiles("{\"\":\"o2\",\"/listed\":\"t\",\"/sha\":\"s1680:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}") === "null");
 test(githubCreate("{\"\":\"o1\",\"/name\":\"s4:core\"}") === "{\"ok\":true,\"name\":\"core\",\"org\":\"\",\"description\":\"\",\"private\":true,\"auto_init\":true}");
 test(githubCreate("{\"\":\"o4\",\"/name\":\"s4:core\",\"/org\":\"s9:blastoinc\",\"/private\":\"f\",\"/auto_init\":\"f\"}") === "{\"ok\":true,\"name\":\"core\",\"org\":\"blastoinc\",\"description\":\"\",\"private\":false,\"auto_init\":false}");
 test(githubCreate("{\"\":\"o1\",\"/name\":\"s8:bad name\"}") === "{\"ok\":false,\"error\":\"name\"}");
@@ -3584,6 +3597,7 @@ function main(op: string, value: string): void {
     if (op === "githubCacheRecords") { console.log(githubCacheRecords(value).toString()); }
     if (op === "githubCacheState") { console.log(githubCacheState(value)); }
     if (op === "githubCacheFailure") { console.log(githubCacheFailure(value)); }
+    if (op === "githubFiles") { console.log(githubFiles(value)); }
     if (op === "githubRoute") { console.log(githubRoute(value)); }
     if (op === "githubAppId") { console.log(githubAppId(value)); }
     if (op === "githubCreate") { console.log(githubCreate(value)); }
