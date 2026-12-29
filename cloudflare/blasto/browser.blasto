@@ -3,21 +3,31 @@ import {
     parsed, text, yes, unset, isNull, isNumber, isText, units, choice, plainId, within, nonEmpty, alnum, quoted
 } from "./facts.blasto";
 
-/// {"known":true,"id":"...","route":"POST action"} for a path under /api/browser/sessions.
-export function browserRoute(request: string): string {
+export function browserRouteFields(request: string): Map<string,string> {
     const at = i64(request.indexOf(" ") ?? 0);
     const method = request.slice(0, at);
     const path = request.slice(at + 1, request.chars());
     const base = "/api/browser/sessions";
-    const missing = "{\"known\":false,\"id\":\"\",\"route\":" + quoted(method + " ") + "}";
-    if (path === base) { return "{\"known\":true,\"id\":\"\",\"route\":" + quoted(method + " ") + "}"; }
-    if (!path.startsWith(base + "/")) { return missing; }
+    const result = new Map<string,string>();
+    result.set("known", "false");
+    result.set("route", method + " ");
+    if (path === base) { result.set("known", "true"); return result; }
+    if (!path.startsWith(base + "/")) { return result; }
     const parts: string[] = path.stripPrefix(base + "/").slice(0, 1000).split("/");
     const id = parts[0] ?? "";
     const verb = parts[1] ?? "session";
-    if (!alnum(id, "_-") || parts.length > 2) { return missing; }
-    if (parts.length === 2 && verb !== "control" && verb !== "action" && verb !== "stream") { return missing; }
-    return "{\"known\":true,\"id\":" + quoted(id) + ",\"route\":" + quoted(method + " " + verb) + "}";
+    if (!alnum(id, "_-") || parts.length > 2) { return result; }
+    if (parts.length === 2 && verb !== "control" && verb !== "action" && verb !== "stream") { return result; }
+    result.set("known", "true");
+    result.set("id", id);
+    result.set("route", method + " " + verb);
+    return result;
+}
+
+/// {"known":true,"id":"...","route":"POST action"} for a path under /api/browser/sessions.
+export function browserRoute(request: string): string {
+    const result = browserRouteFields(request);
+    return "{\"known\":" + (result.get("known") ?? "false") + ",\"id\":" + quoted(result.get("id") ?? "") + ",\"route\":" + quoted(result.get("route") ?? "") + "}";
 }
 
 /// A blank page, or an HTTP address without credentials. The host parses the address.
