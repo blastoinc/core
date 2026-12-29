@@ -10,6 +10,10 @@ export type JobDetail =
   | { source: "sync"; id: string; job: Data; revision: string }
   | { source: "tombstone"; tombstone: Data }
 
+// Only text from the current running lease is visible. A freeze can precede the next cleanup pass.
+export const currentLiveJob = "EXISTS (SELECT 1 FROM core_jobs j WHERE j.project_id=core_job_live.project_id " +
+  "AND j.task_id=core_job_live.task_id AND j.lease_id=core_job_live.lease_id AND j.status='running')"
+
 // Each branch names the one record it can return. Choose precedence from one snapshot, including
 // when the job moves between the queue and the archive.
 const DETAIL = `SELECT 0 AS rank_hint, j.data, j.owner_user_id, j.revision, j.node_id, j.lease_id, l.partial, NULL AS expires_at, j.created_at

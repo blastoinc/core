@@ -7,6 +7,7 @@ import { recoverWorkers } from "./db/recovery"
 import { serves } from "./db/serve"
 import { openStore, retrying, StorageUnavailable, type Store } from "./db/store"
 import { Unit } from "./db/unit"
+import { currentLiveJob } from "./db/job_detail"
 import { archiveJobs } from "./db/job_archive"
 import { expireAuthRecords } from "./db/auth_maintenance"
 import { expireAuthAttempts } from "./db/auth_rate"
@@ -57,8 +58,7 @@ async function runScheduled(event: ScheduledController, env: Env) {
     await expireRemoteFrames(store)
     if (env.STORAGE_BUCKET) now = await frameClock(store)
     // The text an agent was writing goes with its lease.
-    await store.run("DELETE FROM core_job_live WHERE NOT EXISTS (SELECT 1 FROM core_jobs j WHERE j.project_id=core_job_live.project_id " +
-      "AND j.task_id=core_job_live.task_id AND j.lease_id=core_job_live.lease_id AND j.status='running')", [])
+    await store.run("DELETE FROM core_job_live WHERE NOT " + currentLiveJob, [])
     await runDueSchedules(store, env)
   } finally {
     await store.close()

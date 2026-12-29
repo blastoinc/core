@@ -1,3 +1,4 @@
+import { currentLiveJob } from "./job_detail"
 import { readGate } from "./reverse_freeze"
 import { allows, holds } from "../blasto-policy"
 import { CHUNKS, KEYS, legacyRows, limits, LISTS, localCheckpointObjectKey, sha256, type Legacy, type LegacyCheckpoint, type Row } from "./legacy"
@@ -213,7 +214,7 @@ async function legacyExtras(store: Store, source: Legacy, frozenAt: number, even
     if (!row.node_id.startsWith("sync:")) throw refuse("has an unsupported live worker record")
     synced[row.node_id.slice(5)] = json(await payload(row))
   }
-  for await (const row of ordered(store, "core_job_live", KEYS.core_job_live)) {
+  for await (const row of ordered(store, "core_job_live", KEYS.core_job_live, currentLiveJob)) {
     const job = source.doc.queues?.[row.project_id]?.[row.task_id]
     if (!job || job.status !== "running" || job.lease_id !== row.lease_id || !text(job.node_id))
       throw refuse("has an unmatched live job record")
@@ -295,7 +296,7 @@ const directColumns: Record<string, string[]> = {
 
 async function* tableRows(store: Store, table: string, order: string[], archive: boolean) {
   if (table === "core_jobs") yield* jobsInOrder(store, archive)
-  else for await (const record of ordered(store, table, order)) yield { record, archived: false }
+  else for await (const record of ordered(store, table, order, table === "core_job_live" ? currentLiveJob : "")) yield { record, archived: false }
 }
 
 const rowEvidence = (row: Data) => JSON.stringify(Object.keys(row).sort().map(name => [name, row[name]]))

@@ -7,9 +7,9 @@ import { source, TABLES } from "./fixtures/legacy_source.mjs"
 for (const [backend, skip] of backends) test("verified frozen reverse projection round-trips legacy state on " + backend, { skip }, async t => {
   const { ok, call } = await start(t, backend)
   const run = (text, params = []) => ok("run", [text, params])
-  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_job_archive", "core_outbox", "core_telemetry",
-    "core_rate_limits", "core_remote_frames", "core_containers"])
-    await run("DELETE FROM " + table)
+  const tables = [...TABLES, "core_node_live", "core_job_live", "core_job_archive", "core_outbox", "core_telemetry",
+    "core_rate_limits", "core_remote_frames", "core_containers"]
+  for (const table of tables) await run("DELETE FROM " + table)
   await run("DROP TABLE IF EXISTS foreman_checkpoints")
   const saved = source(), payload = "x".repeat(550_000)
   saved.doc.queues.default.t1.prompt = payload
@@ -78,7 +78,12 @@ for (const [backend, skip] of backends) test("verified frozen reverse projection
   assert.equal(counts.core_jobs, 6 + Object.keys(history).length)
   assert.ok(counts.core_object_chunks >= 8)
   assert.ok(result.checks.every(check => /^[a-f0-9]{64}$/.test(check.sha256)))
+  // The freeze can overtake cron after a terminal transition, a requeue or a deletion.
+  for (const task of ["archive-large", "t2", "deleted"])
+    await run("INSERT INTO core_job_live (project_id,task_id,lease_id,partial,updated_at) VALUES ('default',?,'stale','discard',1)", [task])
+  assert.equal(counts.core_job_live, 1)
   assert.deepEqual((await ok("reverseSnapshot", { freeze })).checks, result.checks)
+  assert.equal((await ok("query", ["SELECT task_id FROM core_job_live WHERE lease_id='stale'", []])).length, 3)
 
   // A row that still parses but no longer matches its indexed content must block the projection.
   await run("UPDATE core_nodes SET drained=0 WHERE id='n1'")
@@ -150,8 +155,7 @@ for (const [backend, skip] of backends) test("verified frozen reverse projection
   assert.equal(plan.receipt.next_page, plan.count)
   assert.match(plan.receipt.last_sha256, /^[a-f0-9]{64}$/)
 
-  await run("DELETE FROM foreman_checkpoints WHERE id='checkpoint-history'")
-  await run("DELETE FROM core_checkpoints WHERE id='history-only'")
-  await run("DELETE FROM core_objects WHERE object_key=?", [name])
-  await run("DELETE FROM core_object_chunks WHERE object_hash IN (?,?,?)", [objectHash, frameHash, localHash])
+  // Leave no mock-sealed values behind for Worker suites that use a real vault.
+  for (const table of tables) await run("DELETE FROM " + table)
+  await run("DROP TABLE foreman_checkpoints")
 })
