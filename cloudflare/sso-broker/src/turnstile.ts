@@ -2,6 +2,7 @@
 
 import { allows, decide } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
+import { callService } from "./services"
 
 export interface TurnstileEnv {
   TURNSTILE_SITE_KEY?: string
@@ -37,11 +38,8 @@ export async function verifyTurnstile(token: unknown, env: TurnstileEnv, ip: str
   if (state === "misconfigured") return 503
   if (typeof token !== "string" || !token.trim()) return 400
   try {
-    const body = new URLSearchParams({ secret: secretKey(env), response: token.trim() })
-    if (ip) body.set("remoteip", ip)
-    const response = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify",
-      { method: "POST", body, redirect: "manual" })
-    const result = await response.json<{ success?: boolean; hostname?: string; action?: string }>()
+    const result = await callService("turnstile", { ip }, { TURNSTILE_SECRET: secretKey(env), TURNSTILE_RESPONSE: token.trim() }) as
+      { success?: boolean; hostname?: string; action?: string }
     return allows("challengeVerdict", { success: result.success, hostname, expected_action: expectedAction,
       result_hostname: result.hostname, result_action: result.action }) ? null : 403
   } catch (error) {

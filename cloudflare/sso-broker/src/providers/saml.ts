@@ -2,6 +2,7 @@ import { issuer } from "../keys"
 import { https } from "../instances"
 import { check, required, type Data } from "../store"
 import { identity } from "../policy"
+import { callService } from "../services"
 import type { Env } from "./index"
 
 const protocol = "urn:oasis:names:tc:SAML:2.0:protocol"
@@ -13,6 +14,8 @@ export const metadata = (base: string) =>
   '<SPSSODescriptor protocolSupportEnumeration="'+protocol+'" WantAssertionsSigned="true">'+
   '<AssertionConsumerService Binding="'+post+'" Location="'+base+'/acs" index="0"/></SPSSODescriptor></EntityDescriptor>'
 
+// GAP-08: Blasto cannot check a SAML signature yet, so the SAML Worker does. A signed response is a sign-in
+// credential, which a Blasto program never receives.
 async function companion(env: Env, payload: Data) {
   check(env.SAML)
   const result = await env.SAML.fetch("https://saml.internal/verify",{
@@ -24,11 +27,7 @@ async function companion(env: Env, payload: Data) {
 
 export async function config(env: Env, app: Data) {
   let xml = app.metadata_xml
-  if (app.metadata_url) {
-    const result = await fetch(https(app.metadata_url).href,{ redirect:"error" })
-    check(result.ok)
-    xml = await result.text()
-  }
+  if (app.metadata_url) xml = await callService("page",{ url:https(app.metadata_url).href })
   if (!xml) return app
   const data = await companion(env,{ metadata:xml })
   check(!app.entity_id || app.entity_id === data.entity_id)
