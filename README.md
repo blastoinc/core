@@ -671,8 +671,10 @@ path traversal is rejected. Authenticated clients upload and download through
 Durable Object storage. The Core Docker
 image includes `blasto-storage`, a small helper written in Blasto. It keeps
 files in S3, R2 or Google Cloud Storage and records in MySQL without any Python
-package. These still need the `storage` extra, which the image does not include:
-Azure, PostgreSQL, a Google service account and single files above 16 MiB.
+package. For a file above 16 MiB in S3 or R2, the helper signs a link that works
+for one minute and Core sends the file directly. One upload can hold up to 5 GB.
+These still need the `storage` extra, which the image does not include: Azure,
+PostgreSQL and a Google service account.
 Outside Docker, Core uses the helper if it is on the `PATH` and the extra
 otherwise. Set `BLASTO_NATIVE_STORAGE=0` to always use the Python packages.
 
