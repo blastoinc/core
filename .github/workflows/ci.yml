@@ -9,6 +9,7 @@ jobs:
       fail-fast: false
       matrix:
         transport: [socket, warm]
+        binding: [session, direct]
     env:
       WRANGLER_SEND_METRICS: "false"
     steps:
@@ -22,6 +23,7 @@ jobs:
         working-directory: cloudflare
         env:
           ATTACHMENT_DIAGNOSTIC: ${{ matrix.transport }}
+          D1_DIAGNOSTIC_BINDING: ${{ matrix.binding }}
         run: |
           timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
             --test-name-pattern '^intake integration attachment on d1$' test/direct_service.test.mjs

@@ -37,13 +37,20 @@ const result = (answer: D1Result<Record<string, any>>): Result =>
 
 /** A store on a D1 binding. Reads start on the primary, so a read that precedes a write is current. */
 export function d1Store(binding: D1Database): Store {
-  const db = typeof binding.withSession === "function" ? binding.withSession("first-primary") : binding
+  const direct = (globalThis as { CORE_D1_DIAGNOSTIC_BINDING?: string }).CORE_D1_DIAGNOSTIC_BINDING === "direct"
+  const db = !direct && typeof binding.withSession === "function" ? binding.withSession("first-primary") : binding
   return {
     dialect: "d1",
     async query(sql, params) {
+      const traced = sql.includes("core_licenses")
+      if (traced) console.log("INTAKE_DIAGNOSTIC D1 license query using " + (direct ? "direct" : "session"))
       admit(1, params?.length ?? 0)
       try {
-        return (await bind(db, sql, params).all<Record<string, any>>()).results ?? []
+        const query = bind(db, sql, params)
+        if (traced) console.log("INTAKE_DIAGNOSTIC D1 license statement bound")
+        const answer = await query.all<Record<string, any>>()
+        if (traced) console.log("INTAKE_DIAGNOSTIC D1 license query returned")
+        return answer.results ?? []
       } catch (error) {
         throw fault(error)
       }

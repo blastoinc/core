@@ -176,6 +176,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     const stateKind = connectionList ? "route:connections-list" : "route:" + kind
     const modelCalls = kind === "ai-app" || kind === "ai-worker" ? databaseModelCalls(store, env, request.signal) : undefined
     const run = () => workOn(store, env, stateKind, async (fleet, unit) => {
+      if (attachmentTrace) console.log("INTAKE_DIAGNOSTIC loaded the request Unit")
       refusal.error = undefined
       github.refresh = undefined
       const projects = new Set<string>(), staged = new Map<string, unknown>(), waiting: string[] = []

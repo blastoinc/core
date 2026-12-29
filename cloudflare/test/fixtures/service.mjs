@@ -48,6 +48,7 @@ export function providerGate(t) {
 const workerEntry = (mysql, host) => `
   import worker, { ForemanState as Base } from "./index.js"
   export * from "./index.js"
+  globalThis.CORE_D1_DIAGNOSTIC_BINDING = ${JSON.stringify(process.env.D1_DIAGNOSTIC_BINDING ?? "session")}
   ${mysql ? `
   const known = new WeakMap()
   const named = env => {
