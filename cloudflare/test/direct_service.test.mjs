@@ -79,8 +79,10 @@ for (const [backend, skip] of backends) test("intake integration files on " + ba
 })
 
 for (const [backend, skip] of backends) test("intake integration attachment on " + backend, { skip, timeout: 120_000 }, async t => {
-  const { run, database, late, getObject } = await intakeFixture(t, backend)
+  const progress = stage => { if (process.env.CI === "true") console.log(backend + " intake attachment " + stage) }
+  const { run, database, late, request } = await intakeFixture(t, backend)
   await verifyIntakeMove(run)
+  progress("uploading through the database Worker")
   const fixtureImage = Buffer.alloc(5 * 1024 * 1024, 241)
   Buffer.from("89504e470d0a1a0a", "hex").copy(fixtureImage)
   const feature = await database("/v1/intake/features", { method: "POST", body: { description: "Preserve a fixture attachment",
@@ -88,16 +90,22 @@ for (const [backend, skip] of backends) test("intake integration attachment on "
   assert.equal(feature.status, 200, JSON.stringify(feature.body))
   const attachment = feature.body.item.attachments[0]
   assert.match(attachment.key, /^intake\//)
+  progress("verifying the object written by the outbox")
+  const read = await request("database")
   let image
   for (let attempt = 0; !image && attempt < 200; attempt++) {
-    image = await getObject(attachment.key)
-    if (!image) await sleep(50)
+    const result = await read("/__core-fixture/intake-object?key=" + encodeURIComponent(attachment.key))
+    if (result.status === 200) image = await result.json()
+    else {
+      assert.equal(result.status, 404)
+      await sleep(50)
+    }
   }
-  assert.equal(image?.httpMetadata.contentType, "image/png")
-  assert.equal(image.size, fixtureImage.length)
-  assert.equal(createHash("sha256").update(new Uint8Array(await image.arrayBuffer())).digest("hex"),
-    createHash("sha256").update(fixtureImage).digest("hex"))
-  assert.equal((await late("/api/intake/feature-requests")).body.items[0].id, feature.body.item.id)
+  assert.deepEqual(image, { contentType: "image/png", size: fixtureImage.length, digest: createHash("sha256").update(fixtureImage).digest("hex") })
+  progress("reading the feature from a fresh Worker")
+  const stored = await late("/api/intake/feature-requests")
+  assert.equal(stored.status, 200)
+  assert.equal(stored.body.items[0].id, feature.body.item.id)
 })
 
 for (const [backend, skip] of backends) test("intake integration checkpoints on " + backend, { skip, timeout: 120_000 }, async t => {

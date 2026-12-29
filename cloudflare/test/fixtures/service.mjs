@@ -64,6 +64,15 @@ const workerEntry = (mysql, host) => `
       const url = new URL(request.url)
       if (url.hostname === ${JSON.stringify(host)}) request = new Request(${JSON.stringify(origin)} + url.pathname + url.search, request)
       ` : ""}
+      const fixtureUrl = new URL(request.url)
+      if (request.method === "GET" && fixtureUrl.pathname === "/__core-fixture/intake-object") {
+        const key = fixtureUrl.searchParams.get("key")
+        const object = key && await env.STORAGE_BUCKET.get(key)
+        if (!object) return new Response(null, { status: 404 })
+        const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", await object.arrayBuffer()))
+        const digest = Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("")
+        return Response.json({ contentType: object.httpMetadata?.contentType, size: object.size, digest })
+      }
       const probe = request.headers.has("X-Fixture-Telemetry-Stream")
       let read = false
       if (probe) {
