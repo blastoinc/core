@@ -8,7 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runtime: [latest, no-isolation, binding-loop]
+        runtime: [miniflare-4, miniflare-5]
     env:
       WRANGLER_SEND_METRICS: "false"
     steps:
@@ -21,21 +21,21 @@ jobs:
       - run: npm ci --ignore-scripts
         if: matrix.runtime != 'debian'
         working-directory: cloudflare
-      - run: npm install --no-save --package-lock=false --ignore-scripts miniflare@latest
-        if: matrix.runtime == 'latest'
+      - name: Install alternate Miniflare for this diagnostic
+        env:
+          EMULATOR_MAJOR: ${{ matrix.runtime == 'miniflare-5' && '5' || '4' }}
         working-directory: cloudflare
+        run: npm install --no-save --package-lock=false --ignore-scripts "miniflare@$EMULATOR_MAJOR"
       - name: Verify the D1 attachment in fresh Workers
         if: matrix.runtime != 'debian'
         working-directory: cloudflare
         env:
-          ATTACHMENT_DIAGNOSTIC: ${{ matrix.runtime == 'binding-loop' && 'binding-loop' || 'socket' }}
+          ATTACHMENT_DIAGNOSTIC: socket
           D1_DIAGNOSTIC_BINDING: session
-          TEST_RUNTIME: ${{ matrix.runtime }}
         run: |
-          npm ls miniflare workerd
-          isolation=process
-          if [[ "$TEST_RUNTIME" == no-isolation ]]; then isolation=none; fi
-          timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --experimental-test-isolation="$isolation" \
+          node -p "require('./node_modules/miniflare/package.json').version"
+          node -p "require('./node_modules/workerd/package.json').version"
+          timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
             --test-name-pattern '^intake integration attachment on d1$' test/direct_service.test.mjs
       - name: Verify the D1 attachment in Debian Workers
         if: matrix.runtime == 'debian'
