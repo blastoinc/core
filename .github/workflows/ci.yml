@@ -227,8 +227,10 @@ jobs:
           for backend in d1 mysql; do
             test_database="$MYSQL_TEST_URL"
             if [[ "$backend" == d1 ]]; then test_database=""; fi
-            MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 210s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
-              --test-name-pattern " on ${backend}$" test/connector_oauth_direct.test.mjs
+            for scenario in 'Connections OAuth spends' 'Hub OAuth spends' 'Hub dispatch commits' 'shared connector grants'; do
+              MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 150s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
+                --test-name-pattern "^${scenario} .* on ${backend}$" test/connector_oauth_direct.test.mjs
+            done
           done
       - name: Verify connector settings in fresh Workers on D1 and MySQL
         working-directory: cloudflare
@@ -239,7 +241,7 @@ jobs:
           for backend in d1 mysql; do
             test_database="$MYSQL_TEST_URL"
             if [[ "$backend" == d1 ]]; then test_database=""; fi
-            for scenario in catalog credentials device-bridge vcs-and-keys voice-and-workers-ai unsupported; do
+            for scenario in catalog credentials device-bridge vcs-and-keys voice workers-ai unsupported; do
               MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs \
                 --test --test-force-exit --test-name-pattern "^connector settings use the selected database for ${scenario} on ${backend}$" \
                 test/connector_settings_direct.test.mjs
