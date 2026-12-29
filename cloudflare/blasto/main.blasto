@@ -31,7 +31,7 @@ import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, 
 import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, githubPullLinkAccept, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, callbackCompany, connectionProjects, connectionLabel, connectionName, clientField, databasePlan, databaseSignIn, databaseStep, databaseOutcome } from "./connectors.blasto";
 import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
-import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
+import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, signalCount, leaseTerm, auditLimit, auditMatch, auditUndo } from "./trust.blasto";
 
 function sized(m: Map<string,string>, key: string, limit: i64): boolean {
     return filled(m, key) && trimmedSize(m, key) <= limit;
@@ -2245,6 +2245,18 @@ test(trustRoute("PUT approvals//approve") === "{\"route\":\"PUT approvals\\/\\/a
 test(auditLimit("1") === true);
 test(auditLimit("") === false);
 test(auditLimit("1000") === true);
+test(auditMatch("{\"\":\"o4\",\"/self\":\"t\",\"/names\":\"f\",\"/action\":\"s11:task.cancel\",\"/decision\":\"s5:allow\"}") === "target");
+test(auditMatch("{\"\":\"o4\",\"/self\":\"f\",\"/names\":\"t\",\"/action\":\"s10:audit.undo\",\"/decision\":\"s6:undone\"}") === "undone");
+test(auditMatch("{\"\":\"o4\",\"/self\":\"f\",\"/names\":\"t\",\"/action\":\"s10:audit.undo\",\"/decision\":\"s6:denied\"}") === "other");
+test(auditMatch("{\"\":\"o4\",\"/self\":\"f\",\"/names\":\"t\",\"/action\":\"s11:task.submit\",\"/decision\":\"s6:undone\"}") === "other");
+test(auditMatch("{\"\":\"o4\",\"/self\":\"f\",\"/names\":\"f\",\"/action\":\"s10:audit.undo\",\"/decision\":\"s6:undone\"}") === "other");
+test(auditMatch("{}") === "other");
+test(auditUndo("{\"\":\"o4\",\"/found\":\"t\",\"/tier\":\"s16:write_reversible\",\"/hook\":\"t\",\"/undone\":\"f\"}") === "undo");
+test(auditUndo("{\"\":\"o4\",\"/found\":\"t\",\"/tier\":\"s16:write_reversible\",\"/hook\":\"t\",\"/undone\":\"t\"}") === "undone");
+test(auditUndo("{\"\":\"o4\",\"/found\":\"t\",\"/tier\":\"s16:write_reversible\",\"/hook\":\"f\",\"/undone\":\"f\"}") === "undo_unavailable");
+test(auditUndo("{\"\":\"o4\",\"/found\":\"t\",\"/tier\":\"s9:high_risk\",\"/hook\":\"t\",\"/undone\":\"f\"}") === "undo_unavailable");
+test(auditUndo("{\"\":\"o4\",\"/found\":\"f\",\"/tier\":\"s0:\",\"/hook\":\"f\",\"/undone\":\"f\"}") === "not_found");
+test(auditUndo("{}") === "not_found");
 test(trustName("b") === true);
 test(trustName("") === false);
 test(trustName("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx") === true);
@@ -2782,6 +2794,8 @@ function main(op: string, value: string): void {
     if (op === "signalCount") { console.log(signalCount(value)); }
     if (op === "leaseTerm") { console.log(leaseTerm(value)); }
     if (op === "auditLimit") { console.log(auditLimit(value)); }
+    if (op === "auditMatch") { console.log(auditMatch(value)); }
+    if (op === "auditUndo") { console.log(auditUndo(value)); }
     if (op === "voiceSettings") { console.log(voiceSettings(value)); }
     if (op === "voiceModel") { console.log(voiceModel(value)); }
     if (op === "voiceChoice") { console.log(voiceChoice(value)); }

@@ -349,14 +349,17 @@ export class Trust {
   private undo(key: string, reason: string) {
     let row: Data | undefined, previous: Data | undefined
     for (const r of this.audits()) {
-      if (r.action === "audit.undo" && r.inputs?.audit_id === key && r.decision === "undone") previous = r
-      if (r.id !== key) continue
+      const self = r.id === key, names = r.inputs?.audit_id === key
+      if (!self && !names) continue
+      const part = decide("auditMatch", { self, names, action: r.action, decision: r.decision })
+      if (part === "undone") previous = r
+      if (part !== "target") continue
       row = r // an undo always follows its row, so every one of them has been seen
       break
     }
-    check(row, "not_found")
-    check(row.risk_tier === "write_reversible" && row.undo, "undo_unavailable")
-    if (previous) return { undone: true, audit_id: previous.id }
+    const step = decide("auditUndo", { found: !!row, tier: row?.risk_tier ?? "", hook: !!row?.undo, undone: !!previous })
+    if (step === "undone" && previous) return { undone: true, audit_id: previous.id }
+    if (step !== "undo" || !row) throw new Reject(step === "not_found" ? step : "undo_unavailable")
     const hook = row.undo
     if (hook.kind === "revoke_lease") find(this.rows("leases"), hook.id)!.revoked = true
     else if (hook.kind === "cancel_queued") {

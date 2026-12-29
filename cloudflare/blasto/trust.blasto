@@ -1,7 +1,7 @@
 // Trust and guardrails, kept the same as blasto_node/trust.py. src/trust.ts applies each decision in one transaction.
 import {
     parsed, text, given, isNull, unset, isText, isNumber, isRecord, amount, whole, within, units, choice, item, alnum,
-    isAlnum, trimmed, numeric, methodOf, pathOf, quoted
+    isAlnum, trimmed, numeric, methodOf, pathOf, quoted, yes
 } from "./facts.blasto";
 
 /// A bot, store or service name of up to 128 characters.
@@ -147,4 +147,19 @@ export function leaseTerm(value: string): boolean {
 /// Audit searches return 1 to 1,000 rows.
 export function auditLimit(value: string): boolean {
     return numeric(value) && value.chars() <= 4 && i64(value) >= 1 && i64(value) <= 1000;
+}
+
+/// What an audit row means for an undo request: the "target" itself, a record that it was already "undone", or "other".
+export function auditMatch(value: string): string {
+    const m = parsed(value);
+    if (yes(m, "/self")) { return "target"; }
+    return yes(m, "/names") && text(m, "/action") === "audit.undo" && text(m, "/decision") === "undone" ? "undone" : "other";
+}
+
+/// Only a reversible action that saved how to undo it can be undone. Asking again answers with the first undo.
+export function auditUndo(value: string): string {
+    const m = parsed(value);
+    if (!yes(m, "/found")) { return "not_found"; }
+    if (text(m, "/tier") !== "write_reversible" || !yes(m, "/hook")) { return "undo_unavailable"; }
+    return yes(m, "/undone") ? "undone" : "undo";
 }
