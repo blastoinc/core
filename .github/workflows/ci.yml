@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  CORE_WORKSPACE_DB_TESTS: 'Core update commits|Core update reconciles|component updates commit|trust stops scope commands|browser sessions and viewers|remote session frames|large remote frames|database 1Password writes|workspace execution commits'
+  CORE_WORKSPACE_DB_TESTS: 'Core update commits|Core update reconciles|component updates commit|trust stops scope commands|browser sessions and viewers|remote session frames|large remote frames|1Password reads use|database 1Password writes|workspace execution commits'
 
 jobs:
   test:

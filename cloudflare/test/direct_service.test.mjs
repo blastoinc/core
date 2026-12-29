@@ -1021,16 +1021,17 @@ for (const [backend, skip] of backends) test("VCS dispatches authorized provider
   assert.deepEqual(upstream, [["POST", "/2.0/repositories/octo/source/pipelines/%7Brun%7D/steps/%7Bstep%7D/start"]])
 })
 
-for (const [backend, skip] of backends) test("1Password reads use the migrated private workspace on " + backend, { skip }, async t => {
+for (const [backend, skip] of backends) test("1Password reads use the migrated private workspace on " + backend, { skip, timeout: 120_000 }, async t => {
+  const provider = providerGate(t)
   const base = "/api/connectors/1password/", workspace = "?workspace=fixture-workspace"
   const calls = [], connectorToken = "fixture-connector-bearer", password = "fixture-password", seed = "fixture-otp-seed"
-  let removeConfig
   const { object, database, late, run, sql } = await pair(t, backend, {
+    httpDispatch: true,
     outbound: async request => {
       const url = new URL(request.url)
       if (url.origin !== "https://vault-connect.test") return
       calls.push([request.method, url.pathname, request.headers.get("Authorization")])
-      await removeConfig?.()
+      await provider.arrive()
       const item = { id: "login", title: "Workspace login", urls: [{ href: "https://login.test" }] }
       return Response.json({
         "/v1/vaults": [{ id: "team", name: "Team" }],
@@ -1070,11 +1071,8 @@ for (const [backend, skip] of backends) test("1Password reads use the migrated p
   assert.deepEqual(calls, ["/v1/vaults", "/v1/vaults", "/v1/vaults/team/items", "/v1/vaults/team/items/login"]
     .map(path => ["GET", path, "Bearer " + connectorToken]))
 
-  removeConfig = async () => {
-    removeConfig = undefined
-    await sql("DELETE FROM core_secrets WHERE original_key LIKE ?", ["remote:%:fixture-workspace"])
-  }
-  const after = await expect(database, base + "status" + workspace)
+  const after = await provider.during(() => expect(database, base + "status" + workspace),
+    () => sql("DELETE FROM core_secrets WHERE original_key LIKE ?", ["remote:%:fixture-workspace"]))
   assert.equal(after.configured, false)
   assert.equal(calls.length, 5)
   assert.equal((await expect(database, base + "configure" + workspace, post({ mode: "mock" }))).configured, true)
