@@ -71,7 +71,10 @@ const leaseWrite = storeQueue()
 // Keep short requests from opening a connection each while a hot project
 // revision is contended. Separate readers from writers so a retrying write
 // cannot hold up the next read. Never queue waits, streams or provider calls.
-const reads = storeQueue(4), reports = storeQueue(4)
+const reads = storeQueue(4), heartbeats = storeQueue(4)
+// Telemetry can submit jobs to the same default project for unrelated users.
+// Order those writes locally without blocking worker lease renewals.
+const telemetryWrites = storeQueue()
 
 // Only static sections. Caller-specific records must be discovered from the
 // authenticated identity for this transaction, never from another request.
@@ -532,7 +535,7 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
     // Keep admission, the handler and release alive on a dropped client. Without
     // waitUntil the runtime can cancel the request after the ticket was committed.
     const queue = kind === "introspect" || kind === "job" ? reads :
-      kind === "heartbeat" || kind === "telemetry" ? reports : undefined
+      kind === "heartbeat" ? heartbeats : kind === "telemetry" ? telemetryWrites : undefined
     const run = () => directRequest(request, env, exec, kind, url, !!queue)
     const work = queue ? queue(env, run) : run()
     exec.waitUntil(work.then(() => {}, () => {}))

@@ -44,7 +44,7 @@ export interface FleetState {
   holdNode?(id: string): void
   /** Confirm the token, worker and any live job still authorize a model reservation. */
   holdModelWorker?(worker: WorkerModelScope): void
-  useIntake?(owner: string): void
+  useIntake?(owner: string): Promise<void>
   useIntakeTrust?(owner: string): void
   /**
    * Only for a state that holds part of the document: wrap it so that a field that was not loaded

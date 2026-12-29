@@ -476,13 +476,20 @@ export class Unit {
     return this.archives.get(jobKey(project, task))
   }
 
-  useIntake(owner: string) {
-    if (!this.intakeOwners.has(owner)) {
-      // A batch that triggers a task needs the same owner's trust settings.
-      // Load the two scopes in the same pass, after caller authorization.
-      if (!this.intakeTrustOwners.has(owner)) this.miss("intake-trust:" + owner)
+  /** The caller is known only after authorization. Extend this request with
+   * just that owner's intake and trust rows, including the original revisions
+   * and the intake lock. The outer unit still commits all changes atomically. */
+  async useIntake(owner: string) {
+    if (this.intakeOwners.has(owner)) return
+    if (!this.tools.scope?.intake || this.has("doc:intake") || this.has("doc:trust"))
       throw this.miss("intake:" + owner)
-    }
+    const name = "intake:" + owner
+    const scoped = await Unit.open(this.store, [name, "intake-trust:" + owner], { ...this.tools, locks: [] })
+    this.current = JSON.stringify({ ...JSON.parse(this.current), ...JSON.parse(scoped.doc) })
+    for (const [section, rows] of scoped.stored) this.stored.set(section, rows)
+    this.locks.set(name, scoped.locks.get(name)!)
+    this.intakeOwners.add(owner)
+    this.intakeTrustOwners.add(owner)
   }
 
   useIntakeTrust(owner: string) {
