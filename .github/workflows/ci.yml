@@ -6,6 +6,9 @@ on:
 permissions:
   contents: read
 
+env:
+  CORE_WORKSPACE_DB_TESTS: 'Core update commits|Core update reconciles|component updates commit|trust stops scope commands|browser sessions and viewers|remote session frames|large remote frames|1Password reads use|database 1Password writes|workspace execution commits'
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -80,7 +83,7 @@ jobs:
         # The database job runs these integrations separately on each engine.
         run: >-
           npm test -- --test-concurrency=2
-          --test-skip-pattern '^(sign-in and account state stay consistent|intake integration|connector settings use the selected database|Connections OAuth spends|Hub OAuth spends|Hub dispatch commits|shared connector grants|GitHub repository responses reuse|GitHub pulls preserve) '
+          --test-skip-pattern "^(sign-in and account state stay consistent|intake integration|connector settings use the selected database|Connections OAuth spends|Hub OAuth spends|Hub dispatch commits|shared connector grants|GitHub repository responses reuse|GitHub pulls preserve|${CORE_WORKSPACE_DB_TESTS}) "
         working-directory: cloudflare
       - if: matrix.directory != 'cloudflare'
         run: npm test -- --test-concurrency=2
@@ -173,15 +176,17 @@ jobs:
       - name: Run API calls on the direct store on D1 and MySQL
         working-directory: cloudflare
         run: node --test test/route_direct.test.mjs
-      - name: Create isolated MySQL schemas for intake and connector integration
+      - name: Create isolated MySQL schemas for intake, connector and workspace integration
         env:
           CI_MYSQL_CONTAINER: ${{ job.services.mysql.id }}
         run: |
           docker exec -i --env MYSQL_PWD=ci-root-placeholder "$CI_MYSQL_CONTAINER" mysql --user=root <<'SQL'
           CREATE DATABASE core_intake;
           CREATE DATABASE core_connectors;
+          CREATE DATABASE core_workspaces;
           GRANT ALL PRIVILEGES ON core_intake.* TO 'blasto'@'%';
           GRANT ALL PRIVILEGES ON core_connectors.* TO 'blasto'@'%';
+          GRANT ALL PRIVILEGES ON core_workspaces.* TO 'blasto'@'%';
           SQL
       # The local Hyperdrive proxy can keep Node open after these suites finish their cleanup hooks.
       - name: Verify intake and files in fresh Workers on D1 and MySQL
@@ -200,7 +205,38 @@ jobs:
           done
       - name: Run the Worker on the database, on D1 and MySQL
         working-directory: cloudflare
-        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-skip-pattern '^(sign-in and account state stay consistent|parallel model reservations respect server capacity|intake integration)' test/direct_service.test.mjs
+        run: |
+          failed=0
+          skipped="^(sign-in and account state stay consistent|parallel model reservations respect server capacity|intake integration|${CORE_WORKSPACE_DB_TESTS})"
+          for backend in d1 mysql; do
+            test_database="$MYSQL_TEST_URL"
+            other=d1
+            if [[ "$backend" == d1 ]]; then test_database=""; other=mysql; fi
+            printf 'Checking the database Worker on %s\n' "$backend"
+            MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 240s node --import ./test/fixtures/miniflare_hyperdrive.mjs \
+              --test --test-force-exit --test-skip-pattern "$skipped| on ${other}$" test/direct_service.test.mjs || failed=1
+          done
+          exit "$failed"
+      - name: Verify Trust, updates, browser, remote sessions and workspaces on D1 and MySQL
+        working-directory: cloudflare
+        env:
+          MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core_workspaces
+        run: |
+          failed=0
+          IFS='|' read -r -a scenarios <<< "$CORE_WORKSPACE_DB_TESTS"
+          for backend in d1 mysql; do
+            test_database="$MYSQL_TEST_URL"
+            if [[ "$backend" == d1 ]]; then test_database=""; fi
+            for scenario in "${scenarios[@]}"; do
+              test_july=0
+              # Keep all D1 workspace integrations on the same fixture runtime.
+              if [[ "$backend" == d1 ]]; then test_july=1; fi
+              printf 'Checking %s on %s\n' "$scenario" "$backend"
+              CORE_TEST_MINIFLARE_JULY="$test_july" MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 150s node --import ./test/fixtures/miniflare_hyperdrive.mjs \
+                --test --test-force-exit --test-name-pattern "^${scenario} .* on ${backend}$" test/direct_service.test.mjs || failed=1
+            done
+          done
+          exit "$failed"
       - name: Verify concurrent model reservations on D1 and MySQL
         working-directory: cloudflare
         run: |

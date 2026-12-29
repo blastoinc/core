@@ -207,6 +207,451 @@ for (const [backend, skip] of backends) test("intake integration telemetry on " 
   assert.equal(denied.headers.get("X-Fixture-Body-Read"), "false")
 })
 
+for (const [backend, skip] of backends) test("Core update commits its deployment record before dispatch on " + backend, { skip, timeout: 120_000 }, async t => {
+  const provider = providerGate(t)
+  const note = stage => { if (process.env.CI === "true") console.log(backend + " Core update fixture " + stage) }
+  let launches = 0
+  const outbound = async request => {
+    if (request.url.endsWith("/releases/latest")) {
+      note("release read")
+      return Response.json({ tag_name: "v999.0.0" })
+    }
+    if (request.url !== "https://deploy.test/fixture") return
+    launches++
+    note("deployment request received")
+    await provider.arrive(request.method)
+    note("deployment response released")
+    return Response.json({ ok: true })
+  }
+  const { database, late, run, sql } = await pair(t, backend, { outbound, httpDispatch: true,
+    extraBindings: { CORE_RELEASES_TOKEN: "fixture-releases-token", CORE_DEPLOY_HOOK_URL: "https://deploy.test/fixture" } })
+  for (const table of TABLES) await sql("DELETE FROM " + table)
+  assert.equal((await run("--skip-backup")).code, 0)
+  const start = send => send("/api/update", { method: "POST", body: {} })
+  const launched = await provider.during(() => start(database), async method => {
+    const [row] = await sql("SELECT data FROM core_components WHERE id='update'")
+    assert.equal(JSON.parse(row.data).state, "running")
+    const audit = await sql("SELECT data FROM core_audit WHERE user_id='owner' AND kind='trust'")
+    assert.ok(audit.map(entry => JSON.parse(entry.data)).some(entry =>
+      entry.action === "deploy.prod" && entry.decision === "allow" && entry.outputs.committed === true))
+    assert.equal(method, "POST")
+    note("deployment and Trust records verified before the provider reply")
+    const second = await start(late)
+    assert.equal(second.status, 409, JSON.stringify(second.body))
+    note("another Worker refused the overlapping update")
+  })
+  assert.equal(launched.status, 200, JSON.stringify(launched.body))
+  assert.equal(launches, 1)
+  assert.equal((await database("/api/update/status")).body.state, "running")
+})
+
+for (const [backend, skip] of backends) test("Core update reconciles a workflow run observed during dispatch on " + backend, { skip, timeout: 120_000 }, async t => {
+  const provider = providerGate(t)
+  const note = stage => { if (process.env.CI === "true") console.log(backend + " workflow fixture " + stage) }
+  const repository = "fixture/core", workflow = "/repos/" + repository + "/actions/workflows/deploy-cloudflare.yml"
+  const runUrl = "https://github.com/" + repository + "/actions/runs/2"
+  let launches = 0, readable = false
+  const outbound = async request => {
+    const { pathname } = new URL(request.url)
+    if (pathname === "/repos/blastoinc/core/releases/latest") {
+      note("release read")
+      return Response.json({ tag_name: "v999.0.0" })
+    }
+    if (pathname === workflow + "/runs") {
+      note(readable ? "workflow list read" : "workflow list refused")
+      if (!readable) return new Response(null, { status: 403 })
+      return Response.json({ workflow_runs: launches ? [{ id: 2, status: "in_progress" }, { id: 1 }] : [{ id: 1 }] })
+    }
+    if (pathname !== workflow + "/dispatches") return
+    assert.equal(request.method, "POST")
+    assert.equal(request.headers.get("Authorization"), "Bearer fixture-workflow-token")
+    launches++
+    note("dispatch received")
+    await provider.arrive()
+    note("dispatch response released")
+    return new Response(null, { status: 204 })
+  }
+  const { database, late, run, sql } = await pair(t, backend, { outbound, httpDispatch: true,
+    extraBindings: { CORE_RELEASES_TOKEN: "fixture-releases-token", CORE_UPDATE_REPO: repository } })
+  for (const table of TABLES) await sql("DELETE FROM " + table)
+  assert.equal((await run("--skip-backup")).code, 0)
+  const connected = await database("/api/connections", { method: "POST", body: { provider: "github", token: "fixture-workflow-token" } })
+  assert.equal(connected.status, 200, JSON.stringify(connected.body))
+  note("workflow credential configured in the database Worker")
+  const start = () => database("/api/update", { method: "POST", body: {} })
+  const failed = await start()
+  assert.deepEqual([failed.status, failed.body.state, launches], [200, "failed", 0])
+  assert.equal((await late("/api/update/status")).body.state, "failed")
+  note("pre-dispatch failure recorded")
+  readable = true
+  const launched = await provider.during(start, async () => {
+    const reported = await late("/api/update/status")
+    assert.equal(reported.status, 200, JSON.stringify(reported.body))
+    assert.equal(reported.body.run_url, runUrl)
+    note("second Worker recorded the run")
+  })
+  assert.equal(launched.status, 200, JSON.stringify(launched.body))
+  assert.equal(launched.body.state, "running")
+  assert.equal(launched.body.run_url, runUrl)
+  assert.equal(launches, 1)
+  const [row] = await sql("SELECT data FROM core_components WHERE id='update'")
+  const job = JSON.parse(row.data)
+  assert.deepEqual([job.after, job.run_id, job.run_url], [1, 2, runUrl])
+})
+
+for (const [backend, skip] of backends) test("component updates commit their lease before contacting the adapter on " + backend, { skip, timeout: 120_000 }, async t => {
+  const provider = providerGate(t)
+  const note = stage => { if (process.env.CI === "true") console.log(backend + " component fixture " + stage) }
+  const calls = []
+  const outbound = async request => {
+    if (new URL(request.url).hostname !== "component.test") return
+    const action = new URL(request.url).pathname.split("/").at(-1)
+    const payload = await request.json()
+    calls.push(action)
+    note(action + " request received")
+    await provider.arrive({ action, payload })
+    return Response.json({ ok: true, snapshot_id: "fixture-backup", version: "1.0.0", schema_version: 0 })
+  }
+  const { database, late, run, sql, tick } = await pair(t, backend, { outbound, httpDispatch: true,
+    extraBindings: { BLASTO_UPDATE_ADAPTERS: JSON.stringify({ core: { url: "https://component.test", current_version: "1.0.0" } }) } })
+  const verifyLease = async ({ action, payload }) => {
+    const [row] = await sql("SELECT expires_at,data FROM core_components WHERE id='component-updates'")
+    assert.ok(Number(row.expires_at) > Date.now())
+    const stored = JSON.parse(row.data)
+    assert.equal(stored.active.component, "core")
+    assert.equal(payload.lease, stored.active.id)
+    if (action === "restore") {
+      assert.equal(payload.snapshot_id, "fixture-backup")
+      const audit = await sql("SELECT data FROM core_audit WHERE user_id='owner' AND kind='trust'")
+      assert.ok(audit.map(entry => JSON.parse(entry.data)).some(entry =>
+        entry.action === "deploy.prod" && entry.decision === "allow" && entry.outputs.committed === true))
+    }
+    note(action + " lease verified before the adapter reply")
+  }
+  for (const table of TABLES) await sql("DELETE FROM " + table)
+  assert.equal((await run("--skip-backup")).code, 0)
+  const endpoint = "/api/recovery/snapshots", settings = { method: "POST", body: { component: "core" } }
+  assert.equal((await database("/api/recovery/status")).body.active, null)
+  assert.equal((await database(endpoint, { ...settings, token: "invalid" })).status, 401)
+  const result = await provider.during(() => database(endpoint, settings), async call => {
+    assert.equal(call.action, "snapshot")
+    await verifyLease(call)
+    assert.equal((await late(endpoint, settings)).status, 409)
+  })
+  assert.equal(result.status, 200, JSON.stringify(result.body))
+  assert.equal(result.body.ok, true)
+  assert.deepEqual(calls, ["snapshot"])
+
+  const restored = await provider.during(() => database("/api/recovery/restore", { method: "POST", body: {
+    component: "core", snapshot_id: result.body.snapshot_id,
+  } }), async call => {
+    assert.equal(call.action, "restore")
+    await verifyLease(call)
+  })
+  assert.equal(restored.status, 200, JSON.stringify(restored.body))
+  assert.equal(restored.body.ok, true)
+  assert.deepEqual(calls, ["snapshot", "restore"])
+
+  const [row] = await sql("SELECT expires_at,data FROM core_components WHERE id='component-updates'")
+  assert.equal(row.expires_at, null)
+  const saved = JSON.parse(row.data)
+  assert.equal(saved.active, null)
+  const old = Date.now() - 10_000
+  saved.active = { id: "abandoned-update", component: null, touched: [], expires: old / 1000 }
+  await sql("UPDATE core_components SET expires_at=?,data=?,revision=revision+1 WHERE id='component-updates'", [old, JSON.stringify(saved)])
+  await tick()
+  const status = await database("/api/recovery/status")
+  assert.equal(status.body.active, null)
+  assert.equal(status.body.incidents.at(-1).rollout_id, "abandoned-update")
+})
+
+for (const [backend, skip] of backends) test("trust stops scope commands and updates read selected rows on " + backend, { skip, timeout: 120_000 }, async t => {
+  let requested = 0
+  const { database, late, run, sql } = await pair(t, backend, { ttl: "120", httpDispatch: true,
+    extraBindings: { CORE_RELEASES_TOKEN: "fixture-read-token" },
+    outbound: async request => {
+      if (request.url !== "https://api.github.com/repos/blastoinc/core/releases/latest") return
+      requested++
+      return Response.json({ tag_name: "v9.0.0" })
+    } })
+  for (const table of [...TABLES, "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  assert.equal((await run("--skip-backup")).code, 0)
+  const now = new Date().toISOString(), own = "trust-fixture/own", peer = "user_sync:member/trust-fixture/peer"
+  for (const [worker, user] of [[own, "owner"], [peer, "member"]]) {
+    await sql("INSERT INTO core_sync_workers (id,seen,data) VALUES (?,?,'{}')", [worker, now])
+    await sql("INSERT INTO core_sync_jobs (id,project_id,worker_id,owner_user_id,data) VALUES (?,?,?,?,?)",
+      [worker + "/fixture", "default", worker, user, JSON.stringify({ task_id: user + "-fixture", status: "running" })])
+    await sql("INSERT INTO core_worker_commands (id,worker_id,kind,data) VALUES (?,?,?,?)",
+      [worker + "-resume", worker, "control", JSON.stringify({ action: "resume" })])
+  }
+  const kill = "/api/trust/kill-switch", body = { scope: "user", reason: "Synthetic stop fixture" }
+  const stopped = await database(kill + "/pause", { method: "POST", body })
+  assert.equal(stopped.status, 200, JSON.stringify(stopped.body))
+  assert.equal((await late(kill)).body.paused, true)
+  const commands = await sql("SELECT worker_id,kind,data FROM core_worker_commands ORDER BY seq")
+  assert.deepEqual(commands.map(row => [row.worker_id, row.kind, JSON.parse(row.data).action]),
+    [[peer, "control", "resume"], [own, "control", "pause"], [own, "task", "stop"]])
+  assert.equal((await database(kill + "/resume", { method: "POST", body })).status, 200)
+  assert.equal((await late(kill)).body.paused, false)
+  assert.equal((await late("/api/updates/components")).status, 200)
+  assert.equal((await late("/api/update/stack")).body.known, false)
+  assert.equal((await late("/api/update/status")).body.state, "idle")
+  const release = await late("/api/update/check")
+  assert.deepEqual([release.status, release.body.latest_version, release.body.update_available], [200, "9.0.0", true])
+  assert.equal(requested, 1)
+  assert.deepEqual(await late("/api/update/check"), release)
+  assert.equal((await late("/api/update/check", { token: "wrong" })).status, 401)
+  assert.equal(requested, 1)
+  assert.deepEqual(await late("/api/update/check?refresh=1"), release)
+  assert.equal(requested, 2)
+  assert.deepEqual(await late("/api/update/check"), release)
+  assert.equal(requested, 2)
+})
+
+for (const [backend, skip] of backends) test("browser sessions and viewers reload saved changes on " + backend, { skip }, async t => {
+  const { object, database, late, run, sql, raw } = await pair(t, backend, { ttl: "120" })
+  for (const table of [...TABLES, "core_node_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const post = (send, path, body, token) => send(path, { method: "POST", body, token })
+  const minted = await post(object, "/api/nodes/tokens", {})
+  const node = { node_id: "browser-fixture", providers: ["codex"], capabilities: { os: "linux", arch: "x86_64", features: ["browser"] } }
+  assert.equal((await post(object, "/api/nodes/register", node, minted.body.token)).status, 200)
+  const created = await post(object, "/api/browser/sessions", { initial_url: "https://example.test/start" })
+  assert.equal(created.status, 200, JSON.stringify(created.body))
+  const path = "/api/browser/sessions/" + created.body.id
+  assert.equal((await run("--skip-backup")).code, 0)
+  const moved = await post(database, path + "/action", { action: "navigate", url: "https://example.test/moved" })
+  assert.equal(moved.status, 200, JSON.stringify(moved.body))
+  assert.equal((await late(path)).body.url, "https://example.test/moved")
+  assert.equal((await late(path, { headers: { "X-Blasto-User-Id": "browser-peer" } })).status, 404)
+  const view = await database(path + "/stream")
+  assert.equal(view.status, 200, JSON.stringify(view.body))
+  const response = await raw("late", path + "/stream?format=sse&view_token=" + encodeURIComponent(view.body.view_token))
+  assert.equal(response.headers.get("Content-Type"), "text/event-stream")
+  const reader = response.body.getReader(), decoder = new TextDecoder()
+  try {
+    assert.match(decoder.decode((await reader.read()).value), /example.test\/moved/)
+    assert.equal((await database(path, { method: "DELETE", body: {} })).status, 200)
+    assert.match(decoder.decode((await reader.read()).value), /"status":"closed"/)
+    assert.equal((await reader.read()).done, true)
+  } finally {
+    await reader.cancel()
+  }
+})
+
+for (const [backend, skip] of backends) test("remote session frames survive across Workers without R2 on " + backend, { skip }, async t => {
+  const { object, database, late, run, sql, tick } = await pair(t, backend, { r2: false })
+  for (const table of [...TABLES, "core_remote_frames", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const create = await object("/api/remote-sessions", { method: "POST", body: { workspace: "desktop-a", worker: "desktop-agent" } })
+  assert.equal(create.status, 200, JSON.stringify(create.body))
+  const { id } = create.body.session, path = "/api/remote-sessions/" + id
+  assert.equal((await run("--skip-backup")).code, 0)
+  assert.equal((await database(path + "?workspace=desktop-a")).body.session.worker, "desktop-agent")
+  assert.equal((await database(path + "/frame?workspace=desktop-b")).status, 404)
+  const frame = path + "/frame?workspace=desktop-a"
+  const put = (send, data) => send(frame, { method: "POST", body: { frame_data_url: "data:image/png;base64," + data } })
+  assert.equal((await put(database, "AA==")).body.seq, 1)
+  const frameData = "A".repeat(520_000)
+  const [one, two] = await Promise.all([put(database, frameData), put(late, frameData)])
+  assert.deepEqual([one.body.seq, two.body.seq].sort(), [2, 3])
+  assert.equal((await late(frame + "&compact=1")).body.frame.frame_data_url.length, frameData.length + 22)
+  const hash = createHash("sha256").update("remote-frame:" + id).digest("hex")
+  assert.equal((await sql("SELECT part FROM core_object_chunks WHERE object_hash=?", [hash])).length, 2)
+  await sql("UPDATE core_remote_frames SET updated_at=? WHERE session_id=?", [Date.now() - 65_000, id])
+  assert.equal((await late(frame)).body.frame.frame_data_url, undefined)
+  await tick()
+  assert.equal((await sql("SELECT part FROM core_object_chunks WHERE object_hash=?", [hash])).length, 0)
+  assert.equal((await put(database, "AAAA")).body.seq, 4)
+  assert.equal((await database(path + "?workspace=desktop-a", { method: "DELETE", body: {} })).status, 200)
+  assert.equal((await late(frame)).status, 404)
+  assert.equal((await sql("SELECT session_id FROM core_remote_frames WHERE session_id=?", [id])).length, 0)
+})
+
+for (const [backend, skip] of backends) test("large remote frames publish immutable R2 keys on " + backend, { skip }, async t => {
+  const { object, database, late, run, sql, tick, bucket } = await pair(t, backend)
+  for (const table of [...TABLES, "core_remote_frames", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const create = await object("/api/remote-sessions", { method: "POST", body: { workspace: "r2-frame-a" } })
+  assert.equal(create.status, 200, JSON.stringify(create.body))
+  assert.equal((await run("--skip-backup")).code, 0)
+  const id = create.body.session.id, path = "/api/remote-sessions/" + id
+  const frame = path + "/frame?workspace=r2-frame-a", store = await bucket()
+  const prefix = "@core/remote-frames/v1/"
+  const put = (send, value) => send(frame, { method: "POST", body: { frame_data_url: value } })
+  assert.equal((await put(database, "small")).body.seq, 1)
+  const values = ["A".repeat(510_000), "B".repeat(510_000)]
+  const [first, second] = await Promise.all([put(database, values[0]), put(late, values[1])])
+  assert.deepEqual([first.status, second.status], [200, 200])
+  assert.deepEqual([first.body.seq, second.body.seq].sort(), [2, 3])
+  const saved = (await sql("SELECT seq,data FROM core_remote_frames WHERE session_id=?", [id]))[0]
+  assert.equal(saved.data.startsWith("r2:"), true)
+  const stored = JSON.parse(saved.data.slice("r2:".length)), key = stored.key
+  const newest = values[first.body.seq === 3 ? 0 : 1]
+  assert.equal((await late(frame)).body.frame_data_url === newest, true)
+  assert.equal((await database(path + "/frame?workspace=r2-frame-b")).status, 404)
+  const objects = (await store.list({ prefix })).objects.map(row => row.key)
+  assert.equal(objects.length, 2)
+  assert.ok(objects.includes(key))
+  assert.equal((await sql("SELECT object_hash FROM core_object_chunks WHERE object_hash=?",
+    [createHash("sha256").update("remote-frame:" + id).digest("hex")])).length, 0)
+
+  const pointTo = data => sql("UPDATE core_remote_frames SET data=? WHERE session_id=?", ["r2:" + JSON.stringify(data), id])
+  await pointTo({ ...stored, sha: "invalid" })
+  assert.equal((await late(frame)).status, 503)
+  const past = String(Date.now() - 1000).padStart(16, "0")
+  await pointTo({ ...stored, key: prefix + past + "/" + key.split("/").at(-1) })
+  const expired = await late(frame)
+  assert.equal(expired.status, 200)
+  assert.equal(expired.body.seq, Number(saved.seq))
+  assert.equal(expired.body.frame_data_url, undefined)
+  await pointTo(stored)
+
+  // A put may have finished without publishing its SQL head. The clock can collect it later.
+  const orphan = prefix + String(Date.now() - 180_000).padStart(16, "0") + "/" + crypto.randomUUID()
+  await store.put(orphan, "abandoned")
+  await tick()
+  assert.equal(await store.head(orphan), null)
+  assert.ok(await store.head(key))
+  assert.equal((await database(path + "?workspace=r2-frame-a", { method: "DELETE" })).status, 200)
+  assert.equal((await late(frame)).status, 404)
+  assert.equal((await sql("SELECT seq FROM core_remote_frames WHERE session_id=?", [id])).length, 0)
+  assert.ok(await store.head(key))
+})
+
+for (const [backend, skip] of backends) test("database 1Password writes and fills use reauthorized provider effects on " + backend, { skip }, async t => {
+  const connector = "/api/connectors/1password", workspace = "password-a", worker = "desktop-agent"
+  const connect = "https://connect.fixture.test", adapter = "https://adapter.fixture.test"
+  const connectToken = "fixture-connect-token", serviceToken = "fixture-service-token", password = "fixture-password"
+  let vaultChecks = 0, resolves = 0, change, redirect = false, redirected = 0
+  const outbound = async request => {
+    const url = new URL(request.url)
+    if (url.origin === "https://redirect.fixture.test") {
+      redirected++
+      return Response.json([])
+    }
+    if (![connect, adapter].includes(url.origin)) return
+    assert.equal(request.headers.get("Authorization"), "Bearer " + (url.origin === connect ? connectToken : serviceToken))
+    if (url.pathname === "/v1/vaults") {
+      vaultChecks++
+      if (redirect) return new Response(null, { status: 302, headers: { Location: "https://redirect.fixture.test/" } })
+      return Response.json([{ id: "v", name: "Fixture" }])
+    }
+    assert.equal(url.pathname, "/v1/vaults/v/items/i")
+    resolves++
+    if (change) {
+      const apply = change
+      change = undefined
+      await apply()
+    }
+    return Response.json({ id: "i", title: "Fixture", urls: ["https://app.fixture.test"], username: "fixture", password })
+  }
+  const { object, database, late, run, sql } = await pair(t, backend, {
+    ttl: "120", outbound, extraBindings: { ONEPASSWORD_ADAPTER_URL: adapter,
+      BLASTO_MASTER_KEY: "local-remote-state-key", BLASTO_WORKER_KEY: "local-remote-worker-key" },
+  })
+  for (const table of [...TABLES, "core_remote_frames", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const create = await object("/api/remote-sessions", { method: "POST",
+    body: { workspace, worker, url: "https://app.fixture.test" } })
+  assert.equal(create.status, 200, JSON.stringify(create.body))
+  assert.equal((await run("--skip-backup")).code, 0)
+  const session = "/api/remote-sessions/" + create.body.session.id
+  const path = (base, name = workspace) => base + "?workspace=" + name
+  const configure = (body, token) => database(path(connector + "/configure"), { method: "POST", body, token })
+  const control = body => late(path(session), { method: "PATCH", body })
+  const remove = () => late(path(connector), { method: "DELETE" })
+  const fill = (name = workspace) => database(path(session + "/fill-credential", name), { method: "POST",
+    body: { provider: "1password", vault_id: "v", item_id: "i", fields: ["password"] } })
+  const pending = () => database(path(session + "/pending"), { method: "POST", body: { worker } })
+  const connectConfig = { mode: "connect", connect_url: connect, connect_token: connectToken }
+
+  const denied = await configure(connectConfig, "no-owner-bearer")
+  assert.equal(denied.status, 401, JSON.stringify(denied.body))
+  assert.equal(vaultChecks, 0)
+  const confirmed = await configure(connectConfig)
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body))
+  assert.equal(confirmed.body.configured, true)
+  assert.equal(confirmed.body.vault_count, 1)
+  assert.equal(vaultChecks, 1)
+  assert.equal((await fill("password-b")).status, 404)
+  assert.equal(resolves, 0)
+
+  const fetched = await fill()
+  assert.equal(fetched.status, 200, JSON.stringify(fetched.body))
+  assert.deepEqual(fetched.body, { ok: true, masked: true })
+  const sealedWorkspace = await sql("SELECT value FROM core_secrets WHERE kind='remote'")
+  assert.equal(sealedWorkspace.length, 1)
+  assert.equal(JSON.stringify(sealedWorkspace).includes(connectToken), false)
+  assert.equal(JSON.stringify(sealedWorkspace).includes(password), false)
+  const [command] = (await pending()).body.commands
+  assert.equal(command.masked, true)
+  assert.ok(command.sealed)
+  assert.equal(resolves, 1)
+  assert.equal("values" in command, false)
+
+  change = async () => {
+    assert.equal((await control({ url: "https://other.fixture.test" })).status, 200)
+  }
+  assert.equal((await fill()).status, 409)
+  assert.deepEqual((await pending()).body.commands, [])
+  assert.equal((await control({ url: "https://app.fixture.test" })).status, 200)
+
+  const service = await configure({ mode: "service_account", service_account_token: serviceToken })
+  assert.equal(service.status, 200, JSON.stringify(service.body))
+  assert.equal(vaultChecks, 2)
+  change = async () => assert.equal((await remove()).status, 200)
+  assert.equal((await fill()).status, 409)
+  assert.deepEqual((await pending()).body.commands, [])
+  assert.equal(resolves, 3)
+  assert.equal((await fill()).status, 400)
+  assert.equal(resolves, 3)
+  redirect = true
+  assert.equal((await configure(connectConfig)).status, 400)
+  assert.equal(vaultChecks, 3)
+  assert.equal(redirected, 0)
+  const secrets = await sql("SELECT value FROM core_secrets WHERE kind='remote'")
+  const exposed = JSON.stringify([confirmed.body, fetched.body, service.body, command, secrets])
+  for (const secret of [connectToken, serviceToken, password]) assert.equal(exposed.includes(secret), false)
+})
+
+for (const [backend, skip] of backends) test("workspace execution commits before dispatch on " + backend, { skip, timeout: 120_000 }, async t => {
+  let query, calls = 0
+  const workspaceExecutor = async request => {
+    const record = await request.json()
+    const [row] = await query("SELECT data FROM core_workspaces WHERE id=?", [record.workspace_id])
+    const workspace = JSON.parse(row.data)
+    const command = workspace.commands.find(command => command.id === record.id)
+    assert.equal(command.status, "running")
+    assert.equal("env" in command, false)
+    assert.deepEqual(record.env, { LANG: "C" })
+    calls++
+    if (calls === 2) return new Response(null, { status: 502 })
+    if (calls === 3) {
+      workspace.owner_user_id = "another-owner"
+      await query("UPDATE core_workspaces SET owner_user_id=?,data=?,revision=revision+1 WHERE id=?",
+        [workspace.owner_user_id, JSON.stringify(workspace), record.workspace_id])
+    }
+    return Response.json({ exit_code: 0, stdout: "fixture", stderr: "" })
+  }
+  const { database, run, sql } = await pair(t, backend, { workspaceExecutor, httpDispatch: true })
+  query = sql
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  assert.equal((await run("--skip-backup")).code, 0)
+  const created = await database("/api/workspaces", { method: "POST", body: { backend: "container", workspace_id: "fixture" } })
+  assert.equal(created.status, 200, JSON.stringify(created.body))
+  const path = "/api/workspaces/" + created.body.workspace_id
+  const request = { method: "POST", body: { command: ["echo", "fixture"], env: { LANG: "C", AWS_KEY: "fixture-secret" } } }
+  for (const status of ["completed", "failed"]) {
+    const execution = await database(path + "/exec", request)
+    assert.equal(execution.body.status, status)
+    assert.equal("env" in execution.body, false)
+  }
+  assert.deepEqual((await database(path)).body.commands.map(command => command.status), ["completed", "failed"])
+  assert.equal((await database(path + "/exec", request)).status, 409)
+  const [row] = await sql("SELECT data FROM core_workspaces WHERE id=?", [created.body.workspace_id])
+  const reowned = JSON.parse(row.data)
+  assert.equal(reowned.owner_user_id, "another-owner")
+  assert.deepEqual(reowned.commands.map(command => command.status), ["completed", "failed", "running"])
+  assert.equal(calls, 3)
+})
+
 for (const [backend, skip] of backends) test("only one database Worker redeems the first-owner invite, on " + backend, { skip, timeout: 120_000 }, async t => {
   let redemptions = 0
   const bindings = { ...licenseEnv, CORE_API_TOKEN: "admin-token", BLASTO_SERVE_FROM: "database",
@@ -576,16 +1021,17 @@ for (const [backend, skip] of backends) test("VCS dispatches authorized provider
   assert.deepEqual(upstream, [["POST", "/2.0/repositories/octo/source/pipelines/%7Brun%7D/steps/%7Bstep%7D/start"]])
 })
 
-for (const [backend, skip] of backends) test("1Password reads use the migrated private workspace on " + backend, { skip }, async t => {
+for (const [backend, skip] of backends) test("1Password reads use the migrated private workspace on " + backend, { skip, timeout: 120_000 }, async t => {
+  const provider = providerGate(t)
   const base = "/api/connectors/1password/", workspace = "?workspace=fixture-workspace"
   const calls = [], connectorToken = "fixture-connector-bearer", password = "fixture-password", seed = "fixture-otp-seed"
-  let removeConfig
   const { object, database, late, run, sql } = await pair(t, backend, {
+    httpDispatch: true,
     outbound: async request => {
       const url = new URL(request.url)
       if (url.origin !== "https://vault-connect.test") return
       calls.push([request.method, url.pathname, request.headers.get("Authorization")])
-      await removeConfig?.()
+      await provider.arrive()
       const item = { id: "login", title: "Workspace login", urls: [{ href: "https://login.test" }] }
       return Response.json({
         "/v1/vaults": [{ id: "team", name: "Team" }],
@@ -625,15 +1071,13 @@ for (const [backend, skip] of backends) test("1Password reads use the migrated p
   assert.deepEqual(calls, ["/v1/vaults", "/v1/vaults", "/v1/vaults/team/items", "/v1/vaults/team/items/login"]
     .map(path => ["GET", path, "Bearer " + connectorToken]))
 
-  removeConfig = async () => {
-    removeConfig = undefined
-    await sql("DELETE FROM core_secrets WHERE original_key LIKE ?", ["remote:%:fixture-workspace"])
-  }
-  const after = await expect(database, base + "status" + workspace)
+  const after = await provider.during(() => expect(database, base + "status" + workspace),
+    () => sql("DELETE FROM core_secrets WHERE original_key LIKE ?", ["remote:%:fixture-workspace"]))
   assert.equal(after.configured, false)
   assert.equal(calls.length, 5)
-  await expect(database, base + "configure" + workspace, post({ mode: "mock" }), 503)
-  await expect(late, base.slice(0, -1) + workspace, { method: "DELETE" }, 503)
+  assert.equal((await expect(database, base + "configure" + workspace, post({ mode: "mock" }))).configured, true)
+  await expect(late, base.slice(0, -1) + workspace, { method: "DELETE" })
+  assert.equal((await expect(database, base + "status" + workspace)).configured, false)
 })
 
 for (const [backend, skip] of backends) test("parallel model reservations respect server capacity on " + backend, { skip }, async t => {
