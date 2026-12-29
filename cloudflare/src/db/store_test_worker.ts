@@ -5,6 +5,7 @@ import { drain, outboxFor, renewFirst } from "./outbox"
 import { claimGitHubRepoRefresh, failGitHubRepoRefresh, invalidateGitHubRepoCache, publishGitHubRepoRefresh,
   readGitHubRepoCache } from "./github_cache"
 import { authorizeCheckpoint } from "./checkpoints"
+import { consumeOutbox, publishOutbox } from "./outbox_queue"
 import { ask, decide } from "../blasto-policy"
 import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown } from "./legacy"
 import {
@@ -29,6 +30,7 @@ import { syncHeartbeat } from "./sync_service"
 import { admitTelemetry, processedTelemetry } from "./telemetry"
 import { intakePlan, intakeReply, telemetryBusy } from "../intake-bridge"
 import { localObjects } from "./objects"
+import { recoverWorkers } from "./recovery"
 
 type Row = Record<string, SqlValue>
 // A statement as the tests write it: plain SQL, or one of the portable builders.
@@ -74,6 +76,7 @@ async function called(fleet: any, calls: [string, ...unknown[]][], swallow = fal
 }
 
 const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => Promise<unknown>> = {
+  recoverWorkers: (store, now, env) => recoverWorkers(store, env as Env, now),
   dueSchedules: (store, now) => dueSchedules(store, now),
   runScheduleSlot: (store, { slot, valid = true }, env) => runScheduleSlot(store, env as Env, slot, { valid }),
 
@@ -216,6 +219,26 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
     return id
   },
   outboxDrain: (_, { ids }, env) => drain(env as Env, ids),
+  async outboxDelivery(_, { queue, ids }, env) {
+    const acknowledged: string[] = [], retried: [string, number][] = [], dead: unknown[] = []
+    const input = { queue, messages: (ids as string[]).map(id => ({ body: { id },
+      ack: () => acknowledged.push(id), retry: ({ delaySeconds }: QueueRetryOptions) => retried.push([id, delaySeconds ?? 0]),
+    })), ackAll: () => acknowledged.push(...ids), retryAll: ({ delaySeconds }: QueueRetryOptions) => {
+      for (const id of ids) retried.push([id, delaySeconds ?? 0])
+    } }
+    const dlq = { send: async (value: unknown) => { dead.push(value) } }
+    const bindings = { ...env, CORE_JOBS_DLQ: dlq, CORE_TELEMETRY_DLQ: dlq } as unknown as Env
+    await consumeOutbox(input as unknown as MessageBatch<unknown>, bindings)
+    return { acknowledged, retried, dead }
+  },
+  async outboxPublish(_, { rows, minute = false }, env) {
+    const published = { jobs: [] as unknown[], telemetry: [] as unknown[] }
+    const queue = (lane: keyof typeof published) => ({ sendBatch: async (batch: Iterable<unknown>) => { published[lane].push(...batch) } })
+    const bindings = { ...env, CORE_JOBS: queue("jobs"), CORE_TELEMETRY: queue("telemetry") } as unknown as Env
+    if (minute) await scheduled({ cron: "* * * * *", scheduledTime: Date.now() } as ScheduledController, bindings)
+    else await publishOutbox(bindings, rows)
+    return published
+  },
   // What a request does before it reads a user's tokens.
   renewFirst: (_, { user = "owner", origin = "https://core.test" }, env) => renewFirst(env as Env, origin, () => user),
   // A GitHub sign-in saved in Connectors, and what is saved now.

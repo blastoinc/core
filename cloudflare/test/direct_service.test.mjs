@@ -752,7 +752,8 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
   })
 
   await t.test("a copy alone does not mark the database", async () => {
-    // The worker takes a job and is not heard from again. Core is frozen before its lease of five seconds runs out.
+    // The worker takes a job and is not heard from again. Its heartbeat keeps setup time out of the lease check.
+    assert.equal((await object("/api/nodes/d-old/heartbeat", { method: "POST", token: old, body: {} })).status, 200)
     const claimed = await object("/api/nodes/d-old/claim", { method: "POST", token: old, body: {} })
     leaseEnds = Date.now() + 5000
     assert.equal((await call("POST", "freeze")).status, 200)
@@ -815,6 +816,22 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
     // A token nobody issued is refused as it always was.
     assert.equal((await database("/api/nodes/d-new/heartbeat", { method: "POST", token: "bt_wrong", body: {} })).status, 401)
     assert.equal((await database("/api/tasks/submit", { method: "POST", token: "wrong", body: { id: "d-3", prompt: "x" } })).status, 401)
+  })
+
+  await t.test("a heartbeat reads its own node and active leases", async () => {
+    const id = "heartbeat-scope-fixture", now = Date.now()
+    const token = (await database("/api/nodes/tokens", { method: "POST", body: {} })).body.token
+    assert.equal((await database("/api/nodes/register", { method: "POST", token,
+      body: { node_id: "scope-worker", providers: ["codex"] } })).status, 200)
+    await sql("INSERT INTO core_jobs (project_id,task_id,tenant_id,owner_user_id,status,created_at,updated_at,data) " +
+      "VALUES ('default',?,'owner','owner','waiting',?,?,'unrelated payload')", [id, now, now])
+    try {
+      // The ordinary worker path has no reason to deserialize an unclaimed job or another node.
+      const result = await database("/api/nodes/scope-worker/heartbeat", { method: "POST", token, body: {} })
+      assert.equal(result.status, 200, JSON.stringify(result.body))
+    } finally {
+      await sql("DELETE FROM core_jobs WHERE project_id='default' AND task_id=?", [id])
+    }
   })
 
   await t.test("the event stream reports changes committed to its project", async () => {

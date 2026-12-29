@@ -453,6 +453,54 @@ export function storeRoute(value: string): string {
     return step === "heartbeat" || step === "claim" || step === "complete" ? step : "later";
 }
 
+export function outboxQueue(value: string): string {
+    if (value === "blasto-core-jobs") { return "jobs"; }
+    if (value === "blasto-core-telemetry") { return "telemetry"; }
+    return "";
+}
+
+export function outboxQueueLane(topic: string): string {
+    return topic === "telemetry" || topic === "intake-upload" ? "telemetry" : "jobs";
+}
+
+/// A delivery only acknowledges a terminal row after any requested dead-letter send succeeds.
+export function outboxDisposition(value: string): string {
+    const m = parsed(value);
+    if (isFlag(m, "/found") && !yes(m, "/found")) { return "ack"; }
+    if (yes(m, "/found") && text(m, "/status") === "dead" && yes(m, "/dlq")) { return "forward"; }
+    return "retry";
+}
+
+/// Reserve room for revision guards, split rows and the recovery log in each write.
+export function recoveryWindow(value: string): string {
+    const m = parsed(value);
+    const now = whole(m, "/now", 0);
+    const seconds = whole(m, "/ttl", 0);
+    const ttl = (seconds > 0 ? seconds : 120) * 1000;
+    return "{\"limit\":50,\"batch\":" + (mostStatements() / 12).toString() + ",\"offline\":" +
+        (now - ttl).toString() + ",\"degraded\":" + (now - ttl / 2).toString() + "}";
+}
+
+export function outboxBatch(): i64 { return 20; }
+
+export function outboxQueueId(value: string): boolean {
+    const parts: string[] = value.slice(0, 37).split("-");
+    const widths: i64[] = [8, 4, 4, 4, 12];
+    if (value.chars() !== 36 || parts.length !== widths.length) { return false; }
+    for (let i: u32 = 0; i < 5; i++) {
+        const part = parts[i] ?? "";
+        if (part.chars() !== widths[i] || !madeOf(part, "0123456789abcdef")) { return false; }
+    }
+    return true;
+}
+
+export function outboxQueueDelay(value: string): i64 {
+    const m = parsed(value);
+    const when = Math.max(whole(m, "/due", 0), whole(m, "/leased", 0));
+    const remaining = Math.min(43200000, when - whole(m, "/now", 0));
+    return Math.max(1, (remaining + 999) / 1000);
+}
+
 /// Timing of dashboard streams and job wait polls, in milliseconds.
 export function dashboardTiming(value: string): string {
     const m = parsed(value);
@@ -569,7 +617,7 @@ export function storeGitHubCacheChange(value: string): boolean {
 /// with missing facts, "skip".
 export function outboxTake(value: string): string {
     const m = parsed(value);
-    if (text(m, "/status") !== "pending" || !isWhole(m, "/attempts") || !isFlag(m, "/due") || !isFlag(m, "/leased")) { return "skip"; }
+    if (!["pending", "leased"].includes(text(m, "/status")) || !isWhole(m, "/attempts") || !isFlag(m, "/due") || !isFlag(m, "/leased")) { return "skip"; }
     const attempts = whole(m, "/attempts", 0 - 1);
     if (attempts < 0) { return "skip"; }
     if (!yes(m, "/due") || yes(m, "/leased")) { return "wait"; }

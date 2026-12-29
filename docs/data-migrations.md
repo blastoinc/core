@@ -126,7 +126,9 @@ The database telemetry repository gives each authenticated user 20 uploads per t
 
 Core keeps file and checkpoint data scoped to the authenticated account or the current worker lease. The storage settings API reports the selected database and can probe the selected object store. Binary intake attachments are staged with the intake record and delivered to the bound object store by the outbox. A transient object-store error leaves the same attachment available for retry.
 
-The Worker now has a cron trigger that runs every minute. While the Durable Object serves, it does nothing. When the database serves, it gives back the jobs of workers that stopped reporting, removes the live text of jobs nobody runs any more and does the outbox work that waits. The trigger is a change to the Worker configuration, so the next release needs a configuration review.
+Optional Cloudflare Queue bindings wake the outbox after commit by sending a row ID. Consumers use the database leases to handle repeated deliveries and send exhausted work to the matching dead-letter queue. Cron still finds pending rows when a publish fails or queues are absent. Create the queues and dead-letter queues before enabling their bindings.
+
+The Worker now has a cron trigger that runs every minute. While the Durable Object serves, it does nothing. When the database serves, it gives back the jobs of workers that stopped reporting, removes the live text of jobs nobody runs any more and republishes eligible outbox work. Optional Cloudflare Queues carry only outbox IDs. The telemetry queue takes intake attachment follow-up work after the response, and the jobs queue takes other work. Without a binding, Core processes that queue's rows through the database outbox.
 
 Scheduled task routes use the same API and permission checks on both stores. The minute trigger looks up due schedules by deadline when the verified database serves Core. Each run records its history, queues its job and advances the deadline in one commit.
 

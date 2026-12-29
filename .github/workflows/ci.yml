@@ -298,9 +298,12 @@ jobs:
         working-directory: cloudflare
         run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test test/github_cache.test.mjs
       # It reads the saved state while it works, so it runs alone as well.
+      - name: Recover workers and expired leases on D1 and MySQL
+        working-directory: cloudflare
+        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test test/worker_recovery_direct.test.mjs
       - name: Run the outbox on D1 and MySQL
         working-directory: cloudflare
-        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test test/outbox_direct.test.mjs
+        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-concurrency=1 test/outbox_direct.test.mjs test/outbox_queue.test.mjs
       - name: Run schedules and archive jobs on D1 and MySQL
         working-directory: cloudflare
         run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-concurrency=1 test/job_archive_cron_direct.test.mjs test/job_archive_direct.test.mjs test/schedules_direct.test.mjs

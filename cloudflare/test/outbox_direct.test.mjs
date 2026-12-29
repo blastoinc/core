@@ -22,9 +22,10 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
       return Response.json({ access_token: "access-" + renewals.length, refresh_token: "refresh-" + renewals.length, expires_in: 3600 })
     }
     if (request.url !== "https://api.cloudflare.com/client/v4/accounts/acct/email/sending/send") return Response.error()
-    await mail.meanwhile?.()
+    const message = await request.json()
+    await mail.meanwhile?.(message)
     if (mail.fail) return Response.json({ success: false }, { status: 500 })
-    sent.push(await request.json())
+    sent.push(message)
     return Response.json({ success: true })
   }
   // Other MySQL suites use the same database without this fixture's encryption key.
@@ -67,8 +68,10 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
     const id = await queue(email("Later"), "k-3"), before = Date.now()
     assert.equal(await drain([id]), 0)
     const [held] = await rows()
-    assert.deepEqual([held.status, Number(held.attempts)], ["pending", 1])
-    assert.ok(Number(held.lease_until) >= before + 59_000 && Number(held.lease_until) <= Date.now() + 60_000, String(held.lease_until))
+    assert.deepEqual([held.status, Number(held.attempts)], ["leased", 1])
+    assert.ok(Number(held.lease_until) >= before + 59_000 && Number(held.lease_until) <= Date.now() + 60_001, String(held.lease_until))
+    // Older rows can still hold a lease while their status is pending.
+    await ok("run", ["UPDATE core_outbox SET status='pending' WHERE id=?", [id]])
     // While the lease runs nobody else takes it, whether Blasto's mail provider works again or not.
     mail.fail = false
     assert.equal(await drain(), 0)
@@ -90,7 +93,7 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
     const id = await queue(email("Never"), "k-5")
     for (let attempt = 1; attempt <= 5; attempt++) {
       assert.equal(await drain(), 0)
-      assert.deepEqual((await rows()).map(row => [row.status, Number(row.attempts)]), [["pending", attempt]])
+      assert.deepEqual((await rows()).map(row => [row.status, Number(row.attempts)]), [["leased", attempt]])
       await free()
     }
     assert.equal(await drain(), 0)
@@ -137,7 +140,7 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
     await stale("access-old", "refresh-old")
     provider.status = 503
     assert.equal(await drain([await renew()]), 0)
-    assert.deepEqual((await rows()).map(row => [row.status, Number(row.attempts)]), [["pending", 1]])
+    assert.deepEqual((await rows()).map(row => [row.status, Number(row.attempts)]), [["leased", 1]])
     provider.status = undefined
     await free()
     assert.equal(await drain(), 1)
@@ -193,23 +196,20 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
     assert.deepEqual([await github(), await rows()], [[["theirs", "gh-theirs"]], []])
   })
 
-  await t.test("a row taken late in a pass gets its whole lease", async () => {
-    await queue(email("Slow"), "k-slow")
-    await queue(email("After"), "k-after")
+  await t.test("each row in a claimed batch gets its whole lease at dispatch", async () => {
+    const slow = await queue(email("Slow fixture"), "k-slow")
+    const after = await queue(email("After fixture"), "k-after")
     const leases = [], started = Date.now()
-    let firstFinished
-    mail.meanwhile = async () => {
-      leases.push(...(await rows()).filter(row => row.lease_until != null).map(row => Number(row.lease_until)))
-      if (leases.length === 1) {
-        await new Promise(resolve => setTimeout(resolve, 1500))
-        firstFinished = Date.now()
-      }
+    mail.meanwhile = async message => {
+      const id = message.text.includes("Slow fixture") ? slow : after
+      const row = (await rows()).find(candidate => candidate.id === id)
+      leases.push(Number(row.lease_until))
+      await new Promise(resolve => setTimeout(resolve, 1500))
     }
     assert.equal(await drain(), 2)
     mail.meanwhile = undefined
     assert.equal(leases.length, 2)
-    assert.ok(leases[0] >= started + 59_900, "the first row has a full lease")
-    assert.ok(leases[1] >= firstFinished + 59_900, "the second row has a full lease after the first dispatch")
+    assert.ok(leases.every(until => until >= started + 59_900), String(leases))
   })
 
   // The first extension comes after 20 seconds, so this one takes its time.

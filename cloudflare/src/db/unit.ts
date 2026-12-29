@@ -2,7 +2,7 @@ import { ask } from "../blasto-policy"
 import type { AuthFlowKind, OidcGrantKind } from "../fleet_state"
 import type { WorkerModelScope } from "../ai_provider"
 import { CHUNKS, EVENT_KEY, homeOf, KEYS, legacyRows, LISTS, sha256, SPLIT, type Row } from "./legacy"
-import { Conflict, lockGuard, retrying, type SqlValue, type Statement, type Store } from "./store"
+import { Conflict, lockGuard, marks, retrying, type SqlValue, type Statement, type Store } from "./store"
 
 // One request's view of Core's state. It loads the sections a route needs from the core_ tables,
 // hands them to the fleet logic in the shape that logic has always used, and on commit writes only
@@ -22,8 +22,10 @@ type Found = Record<string, any>
 type Read = { table: string, columns?: string, where?: string, params?: SqlValue[], order?: string, extra?: boolean }
 type Synced = { worker: string | null, data: string }
 type Loaded = { doc: Record<string, any>, credentials: Map<string, unknown>, jobs: Map<string, Synced>, latestJob?: number, archives: Map<string, string> }
-type Shape = { reads: Read[], build(found: Found[][], state: Loaded): void }
-export type WorkScope = { scheduleId?: string; intake?: boolean }
+type Shape = { reads: Read[], select?: (found: Found[][]) => Found[][], build(found: Found[][], state: Loaded): void }
+export type HeartbeatScope = { node: string, token: string }
+export type LeaseRecoveryScope = { nodes: string[], jobs: [project: string, task: string][] }
+export type WorkScope = { heartbeat?: HeartbeatScope; recovery?: LeaseRecoveryScope; scheduleId?: string; intake?: boolean }
 
 /** D1 batches reads in one call. At MySQL's READ COMMITTED isolation each SELECT gets its own snapshot. */
 async function readBatch(store: Store, selects: Statement[]): Promise<Found[][]> {
@@ -90,10 +92,16 @@ function intakeShape(read: Read): Shape {
 }
 
 /** How one section is read and how its rows become state again: the reverse of legacyRows. */
-async function shape(name: string, { intake, scheduleId }: WorkScope = {}): Promise<Shape> {
+async function shape(name: string, scope: WorkScope = {}): Promise<Shape> {
   const cut = name.indexOf(":"), kind = name.slice(0, cut), id = name.slice(cut + 1)
+  const { intake, scheduleId, heartbeat, recovery } = scope
   const all = (table: string, order?: string): Read => ({ table, order })
   const one = (table: string, where: string, params: SqlValue[], order?: string): Read => ({ table, where, params, order })
+  const leases = "node_id=? AND status='running'"
+  const leaseParents = "(project_id,task_id) IN (SELECT project_id,task_id FROM core_jobs WHERE " + leases + ")"
+  const membership = (column: string, values: string[]) => values.length ? column + " IN (" + marks(values.length) + ")" : "1=0"
+  const recoveryKeys = !recovery ? "" : recovery.jobs.length
+    ? "(project_id,task_id) IN (" + recovery.jobs.map(() => "(?,?)").join(",") + ")" : "1=0"
   const field = (key: string) => (value: unknown, state: Loaded) => { state.doc[key] = value }
   const saved = (value: unknown, state: Loaded) => { state.credentials.set(id, value) }
   const single = (read: Read, column: string, put: (value: unknown, state: Loaded) => void): Shape =>
@@ -125,8 +133,9 @@ async function shape(name: string, { intake, scheduleId }: WorkScope = {}): Prom
   if (kind === "intake-trust") return trust(id)
   if (kind === "intake") return intakeShape(one("core_intake", "owner_user_id=?", [id], "created_at, id"))
   if (kind === "doc") switch (id) {
-    case "nodes": return table(all("core_nodes"), "id", field(id), true)
-    case "tokens": return table(all("core_node_tokens"), "id", field(id), true)
+    case "nodes": return table(heartbeat ? one("core_nodes", "id=?", [heartbeat.node]) :
+      recovery ? one("core_nodes", membership("id", recovery.nodes), recovery.nodes) : all("core_nodes"), "id", field(id), true)
+    case "tokens": return table(heartbeat ? one("core_node_tokens", "id=?", [heartbeat.token]) : all("core_node_tokens"), "id", field(id), true)
     case "projects": return table(all("core_projects"), "id", field(id))
     case "reservations": return table(all("core_reservations"), "id", field(id))
     case "schedules": return table(scheduleId ? one("core_schedules", "id=?", [scheduleId]) : all("core_schedules"), "id", field(id))
@@ -168,6 +177,32 @@ async function shape(name: string, { intake, scheduleId }: WorkScope = {}): Prom
         state.doc.queues.default ??= {}
         state.latestJob = Number(newest?.newest ?? 0)
       } }
+      if (heartbeat || recovery) {
+        const condition = heartbeat ? leases : "status='running' AND " + recoveryKeys
+        const params = heartbeat ? [heartbeat.node] : recovery ? recovery.jobs.flat() : []
+        const parents = heartbeat ? leaseParents : recoveryKeys
+        const order = "project_id, created_at, task_id"
+        return {
+          reads: [
+            one("core_jobs", condition, params, order),
+            one("core_job_events", parents, params, "project_id, task_id, event_key"),
+            one("core_job_dependencies", parents, params),
+            { table: "core_projects", columns: "id", extra: true },
+          ],
+          select: ([jobs, events, dependencies, projects]) => {
+            const key = (row: Found) => JSON.stringify([row.project_id, row.task_id])
+            const selected = new Set(jobs.map(key))
+            const belongs = (row: Found) => selected.has(key(row))
+            return [jobs, events.filter(belongs), dependencies.filter(belongs), projects]
+          },
+          build: ([jobs, events, , projects], state) => {
+            const queues: Record<string, Record<string, any>> = Object.fromEntries(projects.map(row => [row.id, {}]))
+            for (const row of jobs) (queues[row.project_id] ??= {})[row.task_id] = parse(row.data)
+            for (const row of events) (queues[row.project_id][row.task_id].events ??= []).push(parse(row.data))
+            state.doc.queues = queues
+          },
+        }
+      }
       // Every project has a queue, even an empty one. The dependency rows only index what each job holds.
       const live = "(project_id, task_id) IN (SELECT project_id, task_id FROM core_jobs)"
       return {
@@ -351,7 +386,9 @@ export class Unit {
       if (under) unit.prefixes.add(name.slice(6))
       if (scoped) unit.intakeOwners.add(name.slice(7))
       if (scopedTrust) unit.intakeTrustOwners.add(name.slice("intake-trust:".length))
-      return item.reads.map(read => found[next++].map(row => {
+      const loaded = item.reads.map(() => found[next++])
+      const selected = item.select?.(loaded) ?? loaded
+      return item.reads.map((read, index) => selected[index].map(row => {
         // Under a prefix each key is a section of its own, as it is when loaded alone.
         const held = under ? unit.section("cred:" + row.original_key) : whole
         if (!read.extra) held.set(keyOf(read.table, row), { ...row })

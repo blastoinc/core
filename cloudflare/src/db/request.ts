@@ -76,6 +76,11 @@ export async function workOn<T>(store: Store, env: Env, kind: string, work: (fle
     scope?: WorkScope, locks: string[] = [], loadConnections = true, sections: string[] = []): Promise<T> {
   const names = new Set([...sections, ...(loadConnections ? ACCOUNTS : []), ...seen.get(kind) ?? []])
   const tools = { ...serviceTools(env, store), scope }
+  if (scope?.heartbeat) {
+    names.add("doc:nodes")
+    names.add("doc:worker_updates")
+  }
+  if (scope?.recovery) for (const name of ["doc:nodes", "doc:queues", "doc:recoveries"]) names.add(name)
   if (scope?.intake) names.add("doc:projects")
   if (locks.length) {
     tools.locks = [...new Set(locks)].sort()
@@ -93,7 +98,12 @@ function onStore<T>(store: Store, env: Env, tools: Tools, names: Set<string>, wo
     loadConnections = true): Promise<T> {
   return retrying(async () => {
     for (let round = 1; ; round++) {
-      const unit = await Unit.open(store, names, tools)
+      let unit = await Unit.open(store, names, tools)
+      if (tools.scope?.heartbeat) {
+        const state = JSON.parse(unit.doc), role = state.nodes[tools.scope.heartbeat.node]?.role
+        // Inventory rollouts and file replication need the other nodes as well.
+        if (state.worker_updates || role === "file_server") unit = await Unit.open(store, names, { ...tools, scope: undefined })
+      }
       let value: T | undefined, failed: { error: unknown } | undefined
       try {
         // The Durable Object reads the saved accounts and keys once, when it starts. Here each piece of work has

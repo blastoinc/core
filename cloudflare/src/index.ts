@@ -7,7 +7,8 @@ import type { MailEnv } from "./email"
 import { DurableObject } from "cloudflare:workers"
 import { ForemanState } from "./core_do"
 import { metadata } from "./contract"
-import { scheduled } from "./background"
+import { queue, scheduled } from "./background"
+import type { OutboxMessage } from "./db/outbox_queue"
 import { direct } from "./db/direct"
 import { serves } from "./db/serve"
 import { cloudMode } from "./db/managed"
@@ -15,6 +16,10 @@ import { StorageUnavailable, storageFailure } from "./db/store"
 export { ForemanState }
 
 export interface Env extends MailEnv, SignupEnv, TurnstileEnv {
+  CORE_JOBS?: Queue<OutboxMessage>
+  CORE_TELEMETRY?: Queue<OutboxMessage>
+  CORE_JOBS_DLQ?: Queue<OutboxMessage>
+  CORE_TELEMETRY_DLQ?: Queue<OutboxMessage>
   BLASTO_INTAKE_DEV?: string
   BLASTO_LICENSE_KEY?: string
   LICENSE_ED25519_PUBLIC_KEY?: string
@@ -147,6 +152,7 @@ const worker = {
 
 export default {
   scheduled,
+  queue,
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     try {
       return await worker.fetch(request, env, ctx)

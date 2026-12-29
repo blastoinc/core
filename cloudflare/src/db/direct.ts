@@ -20,8 +20,10 @@ import { databaseGithubBrowser } from "./github_browser"
 import { introspectFromStore } from "./identity"
 import { readJobDetail } from "./job_detail"
 import { DirectJobWaits } from "./job_waits"
-import { drain, outboxFor, renewFirst, type Effect } from "./outbox"
+import { outboxFor, renewFirst, type Effect } from "./outbox"
 import { licenseKeys } from "./license_keys"
+import { carriesUpdateReport } from "../worker_updates"
+import { publishOutbox, type QueuedOutbox } from "./outbox_queue"
 import { workOn } from "./request"
 import { databaseSso } from "./sso"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
@@ -137,6 +139,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       throw refusal.error ??= new StorageUnavailable(what + " is not answered from the database yet")
     }
     const keys = licenseKeys(store, env.LICENSE_TENANT_ID?.trim() || "owner", later), path = new URL(request.url).pathname
+    const heartbeat = kind === "heartbeat" ? heartbeatScope(path, request.headers.get("Authorization"), body) : undefined
     const storage = only<DurableObjectStorage>({ get: (key: string) => keys.get(key), put: (key: string, value: unknown) => keys.put(key, value) }, later, "storage")
     // One for the whole request, and one verdict: a second run does not ask Blasto Admin again.
     const licensing = deferred?.licensing ?? new Licensing(env, storage, true)
@@ -148,7 +151,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       return await licensing.gate(lang) ?? await introspectFromStore(withBody(body), env, store)
     }
     const outbox = outboxFor(env, store)
-    let last: Fleet | undefined, queue: string[] = [], subscription: string | undefined
+    let last: Fleet | undefined, queue: QueuedOutbox[] = [], subscription: string | undefined
     // Existing remote records without an explicit master key were sealed using the Durable Object ID.
     const mark = ["remote", "onepassword-read"].includes(kind) ? (await store.query("SELECT v FROM core_meta WHERE k=?", [MOVED]))[0] : undefined
     const remoteId = mark ? String(JSON.parse(String(mark.v)).object_id ?? "") : ""
@@ -166,7 +169,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       refusal.error = undefined
       github.refresh = undefined
       workspace.execution = undefined
-      const projects = new Set<string>(), staged = new Map<string, unknown>(), waiting: string[] = []
+      const projects = new Set<string>(), staged = new Map<string, unknown>(), waiting: QueuedOutbox[] = []
       const outboxEffects: { effect: Effect, key: string }[] = []
       let subscribed: string | undefined
       let admission = false, providerPause: unknown
@@ -417,14 +420,14 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       for (const { effect, key } of outboxEffects) {
         const { id, statement } = await outbox.queue(effect, key)
         unit.beside([statement])
-        waiting.push(id)
+        waiting.push({ id, topic: effect.topic })
       }
       unit.beside(changeMarkers(store.dialect, projects))
       queue = waiting
       subscription = subscribed
       last = fleet
       return answer
-    }, { scheduleId, intake: kind === "telemetry" || kind === "intake" }, signIn ? ["sso"] : [], !signIn, connectionList ? CONNECTION_LIST_SECTIONS : [])
+    }, { scheduleId, heartbeat, intake: kind === "telemetry" || kind === "intake" }, signIn ? ["sso"] : [], !signIn, connectionList ? CONNECTION_LIST_SECTIONS : [])
     const attempt = async () => {
       const answer = await run()
       if (!(answer instanceof Response)) {
@@ -436,7 +439,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     const execute = () => modelCalls ? modelCalls.respond(attempt) : attempt()
     const response = await auth.respond(() => broker ? broker.respond(execute) : execute())
     // Start on the queued work now. What does not get done here is found by the clock.
-    if (queue.length) exec.waitUntil(drain(env, queue).catch(error => console.error("outbox", String(error))))
+    if (queue.length) exec.waitUntil(publishOutbox(env, queue).catch(() => console.error("outbox could not start")))
     if (response.ok && github.refresh) exec.waitUntil(github.refresh().catch(() => {
       console.error("GitHub repository cache refresh failed")
     }))
@@ -451,6 +454,14 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     await broker?.release().catch(() => console.error("cannot release broker policy claim"))
     await store.close()
   }
+}
+
+function heartbeatScope(path: string, authorization: string | null, body?: ArrayBuffer) {
+  let report: unknown
+  try { report = JSON.parse(new TextDecoder().decode(body) || "{}") } catch { return }
+  if (!report || typeof report !== "object" || Array.isArray(report) || carriesUpdateReport(report)) return
+  const token = authorization?.startsWith("Bearer ") ? authorization.slice(7).split(".")[0] : ""
+  return { node: path.split("/")[3] ?? "", token }
 }
 
 /**

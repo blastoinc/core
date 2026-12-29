@@ -1,6 +1,6 @@
 import { aiCaller, aiRoute, aiFailure, aiChatSpeed, aiChatReply, aiOpportunity, aiTurn } from "./ai_route.blasto";
 import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryDatabaseWindow, telemetryEdge } from "./intake.blasto";
-import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, partialText, jobTombstone, tombstoneLive, jobArchiveTerminal, jobArchivePlan, jobDependencyStatuses, lateCompletion, lostLease, recoveryMode, submissionMaintenance, submissionIdAvailable, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
+import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, partialText, jobTombstone, tombstoneLive, jobArchiveTerminal, jobArchivePlan, jobDependencyStatuses, lateCompletion, lostLease, recoveryMode, recoveryContinues, submissionMaintenance, submissionIdAvailable, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 import { assetCache, assetSeen, authorize, accessHandles, chatSetting, theme, themeCookie } from "./access.blasto";
@@ -10,7 +10,7 @@ import { licenseAnswer, licenseClear, licenseFailure, licenseTime, licenseRoute,
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { cloudMode, cloudSetup, cloudSeats, cloudCheck, cloudStorage, storageTarget, storagePolicy, storageConfig, objectKey, plainScope, checkpointLookup, checkpointEligible, replicaCount, storeBackend, storeConfigSelection, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, storeGitHubCacheChange, storeAuthRuntime, storeProviderAdmission, dashboardTiming, dashboardPage, dashboardCursor, dashboardPageTail, dashboardNext, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
+import { cloudMode, cloudSetup, cloudSeats, cloudCheck, cloudStorage, storageTarget, storagePolicy, storageConfig, objectKey, plainScope, checkpointLookup, checkpointEligible, replicaCount, storeBackend, storeConfigSelection, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, storeGitHubCacheChange, storeAuthRuntime, storeProviderAdmission, dashboardTiming, dashboardPage, dashboardCursor, dashboardPageTail, dashboardNext, cutoverMark, recoveryWindow, outboxDisposition, outboxBatch, outboxQueue, outboxQueueLane, outboxQueueId, outboxQueueDelay, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileAttempt, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, githubBrowser, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -1122,6 +1122,8 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s14:/api/vcs/o
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i0\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i4\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i5\",\"/due\":\"t\",\"/leased\":\"f\"}") === "dead");
+test(outboxTake("{\"\":\"o4\",\"/status\":\"s6:leased\",\"/attempts\":\"i4\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
+test(outboxTake("{\"\":\"o4\",\"/status\":\"s6:leased\",\"/attempts\":\"i5\",\"/due\":\"t\",\"/leased\":\"t\"}") === "wait");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i9\",\"/due\":\"t\",\"/leased\":\"f\"}") === "dead");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i0\",\"/due\":\"f\",\"/leased\":\"f\"}") === "wait");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i0\",\"/due\":\"t\",\"/leased\":\"t\"}") === "wait");
@@ -1150,6 +1152,25 @@ test(outboxLease("intake-upload") === "60");
 test(outboxLease("") === "");
 test(outboxLease("Email") === "");
 test(outboxLease("telemetry") === "");
+test(outboxQueue("blasto-core-jobs") === "jobs");
+test(recoveryContinues("{\"\":\"o2\",\"/revoked\":\"f\",\"/more\":\"t\"}") === true);
+test(recoveryContinues("{\"\":\"o2\",\"/revoked\":\"t\",\"/more\":\"t\"}") === false);
+test(recoveryContinues("{\"\":\"o2\",\"/revoked\":\"f\",\"/more\":\"f\"}") === false);
+test(outboxDisposition("{\"\":\"o1\",\"/found\":\"f\"}") === "ack");
+test(outboxDisposition("{\"\":\"o3\",\"/found\":\"t\",\"/status\":\"s4:dead\",\"/dlq\":\"t\"}") === "forward");
+test(outboxDisposition("{\"\":\"o3\",\"/found\":\"t\",\"/status\":\"s4:dead\",\"/dlq\":\"f\"}") === "retry");
+test(outboxDisposition("{\"\":\"o3\",\"/found\":\"t\",\"/status\":\"s6:leased\",\"/dlq\":\"t\"}") === "retry");
+test(recoveryWindow("{\"\":\"o2\",\"/now\":\"i200000\",\"/ttl\":\"i10\"}") === "{\"limit\":50,\"batch\":8,\"offline\":190000,\"degraded\":195000}");
+test(outboxBatch() === 20);
+test(outboxQueue("blasto-core-telemetry") === "telemetry");
+test(outboxQueue("blasto-core-jobs-dlq") === "");
+test(outboxQueueLane("telemetry") === "telemetry");
+test(outboxQueueLane("intake-upload") === "telemetry");
+test(outboxQueueLane("container-stop") === "jobs");
+test(outboxQueueId("01234567-89ab-4def-8123-456789abcdef") === true);
+test(outboxQueueId("01234567-89ab-4def-8123-456789abcdef-x") === false);
+test(outboxQueueDelay("{\"\":\"o3\",\"/due\":\"i2000\",\"/leased\":\"i2501\",\"/now\":\"i1000\"}") === 2);
+test(outboxQueueDelay("{\"\":\"o2\",\"/due\":\"i1000\",\"/now\":\"i9000\"}") === 1);
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/state/checkpoints\",\"/waits\":\"f\"}") === "storage-io");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s42:/api/state/checkpoints/default:task/latest\",\"/waits\":\"f\"}") === "storage-io");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/storage/config\",\"/waits\":\"f\"}") === "storage-read");
@@ -3152,6 +3173,7 @@ function main(op: string, value: string): void {
     if (op === "lostLease") { console.log(lostLease(value)); }
     if (op === "ramHealth") { console.log(ramHealth(value)); }
     if (op === "recoveryMode") { console.log(recoveryMode(value)); }
+    if (op === "recoveryContinues") { console.log(recoveryContinues(value)); }
     if (op === "submissionMaintenance") { console.log(submissionMaintenance(value).toString()); }
     if (op === "submissionIdAvailable") { console.log(submissionIdAvailable(value).toString()); }
     if (op === "recoverLease") { console.log(recoverLease(value)); }
@@ -3250,6 +3272,13 @@ function main(op: string, value: string): void {
     if (op === "outboxAgain") { console.log(outboxAgain(value)); }
     if (op === "outboxWait") { console.log(outboxWait(value)); }
     if (op === "outboxLease") { console.log(outboxLease(value)); }
+    if (op === "outboxQueue") { console.log(outboxQueue(value)); }
+    if (op === "outboxDisposition") { console.log(outboxDisposition(value)); }
+    if (op === "recoveryWindow") { console.log(recoveryWindow(value)); }
+    if (op === "outboxBatch") { console.log(outboxBatch()); }
+    if (op === "outboxQueueLane") { console.log(outboxQueueLane(value)); }
+    if (op === "outboxQueueId") { console.log(outboxQueueId(value)); }
+    if (op === "outboxQueueDelay") { console.log(outboxQueueDelay(value)); }
     if (op === "cutoverMark") { console.log(cutoverMark(value)); }
     if (op === "cutoverFrom") { console.log(cutoverFrom(value)); }
     if (op === "turnstileMode") { console.log(turnstileMode(value)); }

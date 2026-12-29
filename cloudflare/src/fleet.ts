@@ -1552,7 +1552,7 @@ export class Fleet {
     return Number.isFinite(deadline) ? deadline : Infinity
   }
 
-  expireStaleLeases() {
+  expireStaleLeases(unfinished: string[] = []) {
     this.initialize()
     const execute = () => {
       const { before, s } = this.read()
@@ -1560,7 +1560,13 @@ export class Fleet {
       const now = Date.now() / 1000
       const ttl = this.ttl()
       const all = Object.values<Data>(s.queues ?? {}).flatMap(queue => Object.values<Data>(queue))
+      const previous = Object.entries<Data>(s.nodes).map(([id, node]) =>
+        ({ node, drained: node.drained, more: unfinished.includes(id) }))
       recoverOfflineWorkers(s, all, now, ttl, expire, release)
+      // A bounded pass can leave leases for the next page. Keep the worker offline and eligible
+      // for another pass until its last lease has been considered.
+      for (const { node, drained, more } of previous)
+        if (allows("recoveryContinues", { more, revoked: !!node.revoked })) node.drained = drained
       for (const j of all) if (leaseExpired(j.lease_expires_at, now)) expire(j, now)
       const after = JSON.stringify(s)
       if (after !== before) this.write(after)

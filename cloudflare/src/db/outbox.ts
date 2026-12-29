@@ -12,13 +12,24 @@ import { logoutRequests, sendLogoutRequests } from "../idp"
 import { withHubProvider } from "./hub_provider"
 import { RequestEffectChanged } from "./request_effects"
 import { serviceTools, withFleet } from "./request"
-import { openStore, StorageUnavailable, type Statement, type Store } from "./store"
+import { marks, openStore, StorageUnavailable, type Statement, type Store } from "./store"
 
 export type Effect =
   | { topic: "email", payload: { to: string, kind: Parameters<typeof deliver>[3], message: string } }
   | { topic: "oauth", payload: { origin: string, user: string } }
   | { topic: "logout", payload: { origin: string, sessions: Pick<Session, "sid" | "user_id">[] } }
   | { topic: "intake-upload", payload: { key: string, contentType: string } }
+
+const ready = "status IN ('pending','leased') AND due_at<=? AND (lease_until IS NULL OR lease_until<=?)"
+export async function dueOutbox(env: Env) {
+  const store = await openStore(env)
+  try {
+    const now = Date.now(), most = Number(ask("outboxBatch", ""))
+    return await store.query("SELECT id,topic FROM core_outbox WHERE " + ready + " ORDER BY due_at,id LIMIT ?", [now, now, most])
+  } finally {
+    await store.close()
+  }
+}
 
 /** Seal new payloads before they reach SQL. Keep reading rows queued before payload encryption. */
 export function outboxFor(env: Env, store: Store) {
@@ -112,50 +123,65 @@ export async function drain(env: Env, ids?: string[], tried?: (id: string) => vo
   const store = await openStore(env)
   try {
     const outbox = outboxFor(env, store)
-    const started = Date.now(), owner = crypto.randomUUID(), most = Number(ask("storeBatch", store.dialect))
-    const columns = "SELECT id, topic, status, due_at, lease_until, attempts, payload FROM core_outbox WHERE "
-    const named = ids?.slice(0, most)
-    const rows = named ? named.length ? await store.query(columns + "id IN (" + named.map(() => "?").join(",") + ")", named) : []
-      : await store.query(columns + "status='pending' AND due_at<=? ORDER BY due_at LIMIT " + Math.floor(most), [started])
-    let done = 0
-    for (const row of rows) {
-      // The work before this row took its time. The lease starts when the row is taken.
-      const now = Date.now()
-      const id = String(row.id), topic = String(row.topic) as Effect["topic"], attempts = Number(row.attempts)
-      const step = decide("outboxTake", { status: String(row.status), attempts, due: Number(row.due_at) <= now,
-        leased: row.lease_until != null && Number(row.lease_until) > now })
-      if (step === "dead") {
-        // Its key is free again, so the same work can be queued anew.
-        await store.run("UPDATE core_outbox SET status='dead', dedupe_key=? WHERE id=? AND status='pending' AND attempts=?", ["dead:" + id, id, attempts])
-        console.error("outbox work gave up", { topic, attempts })
-        continue
+    const owner = crypto.randomUUID(), most = Number(ask("outboxBatch", "")), named = ids?.slice(0, most)
+    if (named && !named.length) return 0
+    const take = async (tx: Store) => {
+      const started = Date.now()
+      const rows = await tx.query("SELECT id,topic,status,due_at,lease_until,attempts,payload FROM core_outbox WHERE " + ready +
+        (named ? " AND id IN (" + marks(named.length) + ")" : "") + " ORDER BY due_at,id LIMIT ?" +
+        (tx.dialect === "mysql" ? " FOR UPDATE SKIP LOCKED" : ""), [started, started, ...(named ?? []), most])
+      const claimed = []
+      for (const row of rows) {
+        const now = Date.now(), id = String(row.id), topic = String(row.topic) as Effect["topic"], attempts = Number(row.attempts)
+        const step = decide("outboxTake", { status: row.status, attempts, due: Number(row.due_at) <= now,
+          leased: row.lease_until != null && Number(row.lease_until) > now })
+        if (step === "dead") {
+          const dead = await tx.run("UPDATE core_outbox SET status='dead',dedupe_key=?,lease_owner=NULL,lease_until=NULL " +
+            "WHERE id=? AND attempts=? AND " + ready, ["dead:" + id, id, attempts, now, now])
+          if (dead.changes) console.error("outbox work gave up", { topic, attempts })
+          continue
+        }
+        const seconds = Number(ask("outboxLease", topic))
+        if (step !== "take" || !(seconds > 0) || !Object.hasOwn(work, topic)) continue
+        const taken = await tx.run("UPDATE core_outbox SET status='leased',lease_owner=?,lease_until=?,attempts=attempts+1 " +
+          "WHERE id=? AND attempts=? AND " + ready, [owner, now + seconds * 1000, id, attempts, now, now])
+        if (taken.changes === 1) claimed.push({ id, topic, attempts: attempts + 1, seconds, payload: String(row.payload) })
       }
-      const seconds = Number(ask("outboxLease", topic))
-      if (step !== "take" || !(seconds > 0) || !Object.hasOwn(work, topic)) continue
-      // Only one taker changes the row as it was read.
-      const taken = await store.run("UPDATE core_outbox SET lease_owner=?, lease_until=?, attempts=attempts+1 " +
-        "WHERE id=? AND status='pending' AND attempts=? AND (lease_until IS NULL OR lease_until<=?)", [owner, now + seconds * 1000, id, attempts, now])
-      if (taken.changes !== 1) continue
+      return claimed
+    }
+    const claimed = store.transaction ? await store.transaction(take) : await take(store)
+    const results = await Promise.allSettled(claimed.map(async ({ id, topic, attempts, seconds, payload }) => {
+      const renew = () => {
+        const until = Date.now() + seconds * 1000
+        return store.run("UPDATE core_outbox SET lease_until=CASE WHEN lease_until>=? THEN lease_until+1 ELSE ? END " +
+          "WHERE id=? AND status='leased' AND lease_owner=? AND lease_until>?", [until, until, id, owner, Date.now()])
+      }
+      // Verify ownership at dispatch. The database transaction ended before any provider call.
+      if ((await renew()).changes !== 1) return 0
       tried?.(id)
-      // Work that takes long keeps its row: the lease moves on until the work ends or this Worker is gone.
       let ok = false, kept: Promise<unknown> | undefined
       const keep = setInterval(() => {
-        kept = store.run("UPDATE core_outbox SET lease_until=? WHERE id=? AND lease_owner=?", [Date.now() + seconds * 1000, id, owner])
-          .catch(error => console.error("outbox lease", String(error)))
+        if (kept) return
+        kept = renew().catch(error => console.error("outbox lease", { detail: error instanceof Error ? error.name : "error" }))
+          .finally(() => { kept = undefined })
       }, seconds * 1000 / 3)
       try {
-        const payload = await outbox.read(String(row.payload))
-        ok = await (work[topic] as (env: Env, payload: unknown) => Promise<boolean>)(env, payload)
+        ok = await (work[topic] as (env: Env, payload: unknown) => Promise<boolean>)(env, await outbox.read(payload))
       } catch (error) {
         // Never the payload: it can hold an address or a message.
-        console.error("outbox work failed", { topic, attempts: attempts + 1, detail: (error instanceof Error ? error.name : "error") })
+        console.error("outbox work failed", { topic, attempts, detail: error instanceof Error ? error.name : "error" })
       } finally {
         clearInterval(keep)
         await kept
       }
-      if (ok) done += (await store.run("DELETE FROM core_outbox WHERE id=? AND lease_owner=?", [id, owner])).changes
+      return ok ? (await store.run("DELETE FROM core_outbox WHERE id=? AND lease_owner=? AND lease_until>?", [id, owner, Date.now()])).changes : 0
+    }))
+    let count = 0
+    for (const result of results) {
+      if (result.status === "rejected") throw result.reason
+      count += result.value
     }
-    return done
+    return count
   } finally {
     await store.close()
   }
