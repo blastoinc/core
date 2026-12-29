@@ -200,7 +200,9 @@ export class Licensing {
     const hours = this.env.LICENSE_OFFLINE_GRACE_HOURS ?? this.env.BLASTO_LICENSE_GRACE_HOURS ?? "72"
     const tenant = this.env.LICENSE_TENANT_ID?.trim() || ""
     const scope = await hash(JSON.stringify([url, configured, publicKey, hours, tenant]))
+    console.log("INTAKE_DIAGNOSTIC reading the license row")
     const stored = await this.storage.get<RecordData>("blasto-license")
+    console.log("INTAKE_DIAGNOSTIC read the license row")
     const saved = stored?.scope === scope ? stored : undefined
     const activated = candidate || saved?.activated
     const key = activated || configured
@@ -217,7 +219,9 @@ export class Licensing {
       const checkin: Record<string, string> = { license_key: key }
       if (tenant) checkin.tenant_id = tenant
       if (typeof machine === "string" && holds("machineHash", machine)) checkin.machine_hash = machine
+      console.log("INTAKE_DIAGNOSTIC checking Admin " + !!this.env.ADMIN + " cache " + cache.recent)
       const data = cache.recent ? null : await post(this.env, url, "checkin", checkin)
+      console.log("INTAKE_DIAGNOSTIC received the license response " + !!data)
       const current = Date.now()
       if (data?.code && ask("licenseClaim", data.code)) {
         if (!candidate && saved?.checked !== undefined)

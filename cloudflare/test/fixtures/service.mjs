@@ -4,7 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { Miniflare, Response } from "miniflare"
 import { migrate, options } from "../../../scripts/migrate-to-mysql.mjs"
 import { bundle, schema, secret, url } from "./direct.mjs"
-import { checkin, licenseEnv, modules } from "../licensed.mjs"
+import { checkin, licenseEnv, modules, signed } from "../licensed.mjs"
 
 export const origin = "https://core.test"
 export const unavailable = { error: "storage_unavailable" }
@@ -165,7 +165,7 @@ function loopback(endpoint, { method, body, headers, signal }, trace) {
   })
 }
 
-export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings, outbound, httpDispatch = false, telemetryStream = false } = {}) {
+export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings, outbound, httpDispatch = false, telemetryStream = false, localAdmin = false } = {}) {
   const trace = httpDispatch && process.env.CI === "true"
   const traces = new Map()
   let traceId = 0
@@ -179,6 +179,7 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
     const routes = [...(name === "object" ? ["core.test/*"] : []), ...(host ? [host + "/*"] : [])]
     return {
       ...directWorker(name, backend, telemetryStream, trace, host),
+      ...(localAdmin && { serviceBindings: { ADMIN: "fixture-license" } }),
       ...(routes.length ? { routes } : {}),
       outboundService: async request => {
         if (github && new URL(request.url).origin === "https://api.github.com") return github(request)
@@ -208,6 +209,14 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
     // A deployment that names a store Core does not know.
     { ...shared("unknown"), bindings: { ...bindings, BLASTO_SERVE_FROM: "d1" },
       durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
+    // Keep signed license check-ins inside workerd for fixtures that do not simulate Admin outages.
+    ...(localAdmin ? [{ name: "fixture-license", compatibilityDate: "2026-01-01", modules: true,
+      bindings: { LICENSE_REPLY: { ok: true, signed: signed() } },
+      script: `export default { fetch(request, env) {
+        return request.method === "POST" && new URL(request.url).pathname === "/api/v1/licenses/checkin"
+          ? Response.json(env.LICENSE_REPLY) : new Response(null, { status: 404 })
+      } }`,
+    }] : []),
   ] })
   t.after(() => httpDispatch ? withinFixtureDeadline(() => mf.dispose(), 15_000, "Fixture Worker shutdown timed out") : mf.dispose())
   const fixtureQuery = await fixtureSql(t, backend, mf, "object")

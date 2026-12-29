@@ -39,7 +39,7 @@ function totp(secret) {
 }
 
 async function intakeFixture(t, backend, telemetryStream = false) {
-  const fixture = await pair(t, backend, { ttl: "120", telemetryStream, httpDispatch: true })
+  const fixture = await pair(t, backend, { ttl: "120", telemetryStream, httpDispatch: true, localAdmin: true })
   if (backend === "mysql") {
     for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await fixture.sql("DELETE FROM " + table)
     await fixture.sql("DELETE FROM core_telemetry WHERE owner_user_id IN (?,?)", ["file-peer", "owner"])

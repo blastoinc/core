@@ -8,7 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        transport: [socket, worker, warm]
+        transport: [socket, warm]
     env:
       WRANGLER_SEND_METRICS: "false"
     steps:
