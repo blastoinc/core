@@ -4,12 +4,14 @@ permissions:
   contents: read
 jobs:
   attachment:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        transport: [socket, warm]
-        binding: [session, direct]
+        include:
+          - { runner: ubuntu-22.04, runtime: locked, isolation: process }
+          - { runner: ubuntu-latest, runtime: latest, isolation: process }
+          - { runner: ubuntu-latest, runtime: locked, isolation: none }
     env:
       WRANGLER_SEND_METRICS: "false"
     steps:
@@ -19,11 +21,16 @@ jobs:
           node-version: 22
       - run: npm ci --ignore-scripts
         working-directory: cloudflare
+      - run: npm install --no-save --package-lock=false --ignore-scripts miniflare@latest
+        if: matrix.runtime == 'latest'
+        working-directory: cloudflare
       - name: Verify the D1 attachment in fresh Workers
         working-directory: cloudflare
         env:
-          ATTACHMENT_DIAGNOSTIC: ${{ matrix.transport }}
-          D1_DIAGNOSTIC_BINDING: ${{ matrix.binding }}
+          ATTACHMENT_DIAGNOSTIC: socket
+          D1_DIAGNOSTIC_BINDING: session
+          TEST_ISOLATION: ${{ matrix.isolation }}
         run: |
-          timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
+          npm ls miniflare workerd
+          timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-isolation="$TEST_ISOLATION" \
             --test-name-pattern '^intake integration attachment on d1$' test/direct_service.test.mjs
