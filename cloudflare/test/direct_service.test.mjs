@@ -82,6 +82,10 @@ for (const [backend, skip] of backends) test("intake integration attachment on "
   const progress = stage => { if (process.env.CI === "true") console.log(backend + " intake attachment " + stage) }
   const { run, database, late, raw, request } = await intakeFixture(t, backend)
   await verifyIntakeMove(run)
+  if (process.env.ATTACHMENT_DIAGNOSTIC === "warm") {
+    progress("warming the database Worker with a small feature")
+    assert.equal((await database("/v1/intake/features", { method: "POST", body: { description: "Warm fixture" } })).status, 200)
+  }
   progress("uploading through the database Worker")
   const fixtureImage = Buffer.alloc(5 * 1024 * 1024, 241)
   Buffer.from("89504e470d0a1a0a", "hex").copy(fixtureImage)

@@ -133,13 +133,17 @@ async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
  */
 async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string,
     reader = { user: "" }, deferred?: DeferredRequest): Promise<Response> {
+  const attachmentTrace = kind === "intake" && new URL(request.url).pathname === "/v1/intake/features"
+  if (attachmentTrace) console.log("INTAKE_DIAGNOSTIC buffering the initial body")
   const body = kind !== "telemetry" && request.body ? await request.arrayBuffer() : undefined
+  if (attachmentTrace) console.log("INTAKE_DIAGNOSTIC buffered initial body " + body?.byteLength)
   let telemetryBody: Promise<ArrayBuffer | undefined> | undefined
   const withBody = (bytes?: ArrayBuffer) => new Request(request.url, {
     method: request.method, headers: request.headers, body: bytes?.slice(0),
   })
   if (kind === "secrets") await renewSecrets(request, env, body)
   const store = await openStore(env)
+  if (attachmentTrace) console.log("INTAKE_DIAGNOSTIC opened the store")
   const auth = authEffects(store)
   const broker = kind === "sso" || kind === "github-browser" ? databaseSso(store) : undefined
   const githubBrowser = kind === "github-browser" && broker ? databaseGithubBrowser(store, broker.effects) : undefined

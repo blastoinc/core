@@ -331,9 +331,12 @@ export class CoreService {
           !["/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
             "/api/auth/sso/backchannel-logout", "/api/auth/qr/create", "/api/auth/qr/redeem",
             "/api/auth/qr/approve"].includes(path)) {
+        const traced = url.pathname === "/v1/intake/features"
+        if (traced) console.log("INTAKE_DIAGNOSTIC entering the license gate")
         const blocked = await (this.host.licensing ??= new Licensing(this.host.env, this.host.ctx.storage)).gate(lang)
         if (blocked) return blocked
         this.host.fleet.license = await this.host.licensing.periodicStatus(lang)
+        if (traced) console.log("INTAKE_DIAGNOSTIC cleared the license gate")
       }
       const form = path === "/auth/setup" && request.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")
       const body = get || path === "/api/files" || path.startsWith("/api/files/") ? {} :

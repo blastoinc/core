@@ -112,10 +112,13 @@ const worker = {
     // Once the database holds Core's data the Durable Object, while it still exists, answers only the steps of the move.
     const object = namespace && ((request: Request) => namespace.get(namespace.idFromName("default")).fetch(request))
     let down: StorageUnavailable | undefined
+    const attachmentTrace = url.pathname === "/v1/intake/features"
+    if (attachmentTrace) console.log("INTAKE_DIAGNOSTIC checking serving mode")
     const mode = await serves(env).catch(error => {
       if (!(error instanceof StorageUnavailable)) throw error
       down = error
     })
+    if (attachmentTrace) console.log("INTAKE_DIAGNOSTIC serving mode " + mode)
     const state = { fetch: mode === "object" ? object : (request: Request) => direct(request, env, ctx, object, down) }
     const answer = async (request: Request) => await publicAsset(request) ?? await state.fetch(request)
     if (env.BLASTO_LOCAL_MODE !== "true" || invoke("host", url.hostname) !== "true")
