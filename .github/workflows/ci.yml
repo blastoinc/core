@@ -187,7 +187,7 @@ jobs:
       - name: Verify intake and files in fresh Workers on D1 and MySQL
         working-directory: cloudflare
         env:
-          CORE_INTAKE_TEST_RUNTIME: "1"
+          CORE_TEST_MINIFLARE_JULY: "1"
           MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core_intake
         run: |
           for backend in d1 mysql; do
@@ -209,7 +209,15 @@ jobs:
           done
       - name: Verify sign-in and account state in a separate Worker process on D1 and MySQL
         working-directory: cloudflare
-        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-name-pattern '^sign-in and account state stay consistent' test/direct_service.test.mjs
+        env:
+          CORE_TEST_MINIFLARE_JULY: "1"
+        run: |
+          for backend in d1 mysql; do
+            test_database="$MYSQL_TEST_URL"
+            if [[ "$backend" == d1 ]]; then test_database=""; fi
+            MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 150s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
+              --test-name-pattern "^sign-in and account state stay consistent.* on ${backend}$" test/direct_service.test.mjs
+          done
       - name: Verify OAuth callbacks and provider access on D1 and MySQL
         working-directory: cloudflare
         env:
