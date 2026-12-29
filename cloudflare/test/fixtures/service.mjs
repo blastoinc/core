@@ -56,8 +56,36 @@ const workerEntry = (mysql, host) => `
   }
   export class ForemanState extends Base { constructor(ctx, env) { super(ctx, named(env)) } }
   ` : "const named = env => env"}
+  let seq = 0
+  const log = text => console.log("PROBE " + Date.now() + " " + text)
+  const step = (label, call) => {
+    const id = ++seq
+    log(id + " start " + label)
+    const answer = call()
+    if (answer?.then) answer.then(() => log(id + " end"), error => log(id + " fail " + error))
+    return answer
+  }
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (...args) => step("fetch " + (args[0]?.url ?? args[0]).toString().split("?")[0], () => realFetch(...args))
+  const statement = (inner, sql) => new Proxy(inner, { get(target, key) {
+    if (key === "inner") return target
+    if (key === "bind") return (...values) => statement(target.bind(...values), sql)
+    const value = target[key]
+    return ["all", "run", "first", "raw"].includes(key) ? (...values) => step("d1 " + key + " " + sql.slice(0, 90), () => value.apply(target, values))
+      : typeof value === "function" ? value.bind(target) : value
+  } })
+  const probed = db => new Proxy(db, { get(target, key) {
+    if (key === "prepare") return sql => statement(target.prepare(sql), sql)
+    if (key === "batch") return list => step("d1 batch " + list.length, () => target.batch(list.map(entry => entry.inner ?? entry)))
+    if (key === "withSession") return (...values) => probed(target.withSession(...values))
+    const value = target[key]
+    return typeof value === "function" ? value.bind(target) : value
+  } })
+  const spied = env => env.DB ? { ...env, DB: probed(env.DB) } : env
   export default {
     async fetch(request, env, ctx) {
+      env = spied(env)
+      log("request " + request.method + " " + new URL(request.url).pathname)
       const trace = request.headers.get("X-Core-Fixture-Trace")
       if (trace) console.log("CORE_FIXTURE_TRACE " + trace + " worker")
       ${host ? `
@@ -168,6 +196,7 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
       ...directWorker(name, backend, telemetryStream, trace, host),
       ...(routes.length ? { routes } : {}),
       outboundService: async request => {
+        console.log("PROBE " + Date.now() + " node outbound " + request.method + " " + request.url.split("?")[0])
         if (github && new URL(request.url).origin === "https://api.github.com") return github(request)
         // The mail provider keeps what it was asked to send.
         if (mail && request.url === "https://api.cloudflare.com/client/v4/accounts/acct/email/sending/send")

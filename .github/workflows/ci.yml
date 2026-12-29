@@ -1,318 +1,45 @@
 name: CI
-
+# Throwaway branch: find why test Workers stall on hosted runners. Do not merge.
 on:
   workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
-  test:
+  probe:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        copy: [1, 2, 3]
+    defaults:
+      run:
+        working-directory: cloudflare
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-node@v4
         with:
-          python-version: ${{ matrix.python-version }}
-      - run: python -m pip install .
-      - run: python -m unittest discover -s tests -v
-
-  worker-windows:
-    runs-on: windows-latest
-    env:
-      PYTHONUTF8: "1"
-      PYTHONPATH: tests
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - run: python -m pip install .
-      - run: >-
-          python -m unittest -v test_host test_runner test_providers test_isolated_cli_home
-          test_worker_resilience test_worker_no_git test_worker_secrets test_events
-          test_workspaces_toolchains test_task_controls test_human test_auto_pr
-          test_fallback test_job_lifecycle
-
-  cloudflare-config:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+          node-version: 22
+      - run: npm ci --ignore-scripts && npm rebuild workerd esbuild
       - run: |
-          python - <<'PY'
-          import json, pathlib, re
-          for root in ("cloudflare", "cloudflare/oauth-broker", "cloudflare/sso-broker", "cloudflare/telemetry-tail"):
-              for name in ("package.json", "wrangler.jsonc", "tsconfig.json"):
-                  text = (pathlib.Path(root) / name).read_text()
-                  json.loads(re.sub(r"(?m)^\s*//.*$", "", text))
-          for spec in ("service.blastospec", "trust-guardrails.blasto.blastospec", "connectors.blasto.blastospec", "sso-broker.blasto.blastospec", "sso-broker.blastospec", "database.blasto.blastospec", "telemetry-tail.blastospec"):
-              json.loads((pathlib.Path("spec") / spec).read_text())
-          PY
-      - name: Check that both SSO contracts match
-        run: cmp spec/sso-broker.blasto.blastospec spec/sso-broker.blastospec
-      - name: Check compiled-only packaging
-        run: node scripts/verify_compiled_distribution.mjs
-      - name: Check committed Blasto Wasm matches the .blasto source
-        run: |
-          node cloudflare/scripts/build-blasto.mjs --check
-          node cloudflare/sso-broker/scripts/build-blasto.mjs --check
-          node cloudflare/oauth-broker/scripts/build-blasto.mjs --check
-          node cloudflare/telemetry-tail/scripts/build-blasto.mjs --check
-
-  cloudflare-tests:
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        directory: [cloudflare, cloudflare/oauth-broker, cloudflare/telemetry-tail]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: npm ci --ignore-scripts && npm run check
-        working-directory: ${{ matrix.directory }}
-      - name: Run the Core Worker tests
-        if: matrix.directory == 'cloudflare'
-        # The database job runs these integrations separately on each engine.
-        run: >-
-          npm test -- --test-concurrency=2
-          --test-skip-pattern '^(sign-in and account state stay consistent|intake integration|connector settings use the selected database|Connections OAuth spends|Hub OAuth spends|Hub dispatch commits|shared connector grants|GitHub repository responses reuse|GitHub pulls preserve) '
-        working-directory: cloudflare
-      - if: matrix.directory != 'cloudflare'
-        run: npm test -- --test-concurrency=2
-        working-directory: ${{ matrix.directory }}
-      - if: matrix.directory == 'cloudflare'
-        run: npm run check:i18n
-        working-directory: cloudflare
-      - name: Check Blasto SSO broker and relying party
-        if: matrix.directory == 'cloudflare'
-        working-directory: cloudflare
-        run: |
-          ./node_modules/.bin/tsc --noEmit -p sso-broker/tsconfig.json
-          node --test test/sso.test.mjs sso-broker/test/sso_broker.test.mjs
-      - name: Check compiled-only Worker bundles
-        working-directory: ${{ matrix.directory }}
-        env:
-          WRANGLER_SEND_METRICS: "false"
-        run: |
-          npx wrangler deploy --dry-run --minify --outdir "$RUNNER_TEMP/bundles/main"
-          if [ -d sso-broker ]; then
-            npx wrangler deploy --dry-run --minify --config sso-broker/wrangler.jsonc --outdir "$RUNNER_TEMP/bundles/sso-broker"
-          fi
-          node "$GITHUB_WORKSPACE/scripts/verify_compiled_distribution.mjs" "$RUNNER_TEMP"/bundles/*
-      - name: Check dashboard app switcher
-        if: matrix.directory == 'cloudflare'
-        working-directory: cloudflare
-        run: |
-          npm install --no-save --ignore-scripts --package-lock=false jsdom@26.1.0
-          node --test switcher-dom.mjs
-
-  database:
-    runs-on: ubuntu-latest
-    services:
-      mysql:
-        image: mysql:8.4
-        env:
-          MYSQL_ROOT_PASSWORD: ci-root-placeholder
-          MYSQL_DATABASE: core
-          MYSQL_USER: blasto
-          MYSQL_PASSWORD: ci-placeholder
-        ports: ["3306:3306"]
-        options: >-
-          --health-cmd "mysqladmin ping -h 127.0.0.1" --health-interval 5s --health-retries 20
-    env:
-      MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Use READ COMMITTED for database tests
-        env:
-          CI_MYSQL_CONTAINER: ${{ job.services.mysql.id }}
-        run: |
-          docker exec --env MYSQL_PWD=ci-root-placeholder "$CI_MYSQL_CONTAINER" mysql --user=root \
-            --execute='SET GLOBAL TRANSACTION ISOLATION LEVEL READ COMMITTED'
-      # This step runs first so MySQL caches the login that the Worker driver then reuses without TLS.
-      - name: Connect the Python runtime to MySQL
-        run: |
-          python -m pip install '.[mysql]'
-          python -m unittest tests.test_database -v
-      - name: Run the default Worker entry on D1 and MySQL
-        working-directory: cloudflare
-        run: |
-          npm ci
-          node --test test/database.test.mjs
-      - name: Verify recovery of a managed workspace on MySQL
-        working-directory: cloudflare
-        run: node --test test/managed.test.mjs
-      - name: Verify dashboard row and sync worker contracts on D1 and MySQL
-        working-directory: cloudflare
-        run: node --test --test-concurrency=1 test/dashboard_rows.test.mjs test/sync_workers_direct.test.mjs
-      - name: Verify files, checkpoints and telemetry on D1 and MySQL
-        working-directory: cloudflare
-        run: node --test --test-concurrency=1 test/checkpoint_access_direct.test.mjs test/local_objects_direct.test.mjs test/telemetry_direct.test.mjs
-      - name: Run the direct store contract on D1 and MySQL
-        working-directory: cloudflare
-        run: node --test test/direct_store.test.mjs test/direct_concurrency.test.mjs test/migrate_direct.test.mjs
-      # This file reads whole tables, so it runs after the others and not beside them.
-      - name: Run request-scoped state on D1 and MySQL
-        working-directory: cloudflare
-        run: node --test test/unit_direct.test.mjs
-      - name: Run the fleet logic on request-scoped state on D1 and MySQL
-        working-directory: cloudflare
-        run: node --test test/fleet_direct.test.mjs
-      # The tables start empty for this one, so it runs alone as well.
-      - name: Run API calls on the direct store on D1 and MySQL
-        working-directory: cloudflare
-        run: node --test test/route_direct.test.mjs
-      - name: Create isolated MySQL schemas for intake and connector integration
-        env:
-          CI_MYSQL_CONTAINER: ${{ job.services.mysql.id }}
-        run: |
-          docker exec -i --env MYSQL_PWD=ci-root-placeholder "$CI_MYSQL_CONTAINER" mysql --user=root <<'SQL'
-          CREATE DATABASE core_intake;
-          CREATE DATABASE core_connectors;
-          GRANT ALL PRIVILEGES ON core_intake.* TO 'blasto'@'%';
-          GRANT ALL PRIVILEGES ON core_connectors.* TO 'blasto'@'%';
-          SQL
-      # The local Hyperdrive proxy can keep Node open after these suites finish their cleanup hooks.
-      - name: Verify intake and files in fresh Workers on D1 and MySQL
-        working-directory: cloudflare
-        env:
-          CORE_TEST_MINIFLARE_JULY: "1"
-          MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core_intake
-        run: |
-          for backend in d1 mysql; do
-            test_database="$MYSQL_TEST_URL"
-            if [[ "$backend" == d1 ]]; then test_database=""; fi
-            for scenario in files attachment checkpoints telemetry; do
-              MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
-                --test-name-pattern "^intake integration ${scenario} on ${backend}$" test/direct_service.test.mjs
-            done
+          sudo apt-get install -y -qq gdb >/dev/null 2>&1 || true
+          uname -a; nproc; free -m; lscpu | grep -E 'Model name|Flags' | cut -c1-200
+          failed=0
+          for i in $(seq 1 15); do
+            CI=true CORE_TEST_MINIFLARE_JULY=1 MYSQL_TEST_URL="" timeout --kill-after=5s 100s node --import ./test/fixtures/miniflare_hyperdrive.mjs \
+              --test --test-force-exit --test-name-pattern '^Hub OAuth spends .* on d1$' test/connector_oauth_direct.test.mjs > run.log 2>&1 &
+            test=$!
+            for s in $(seq 1 25); do sleep 1; kill -0 $test 2>/dev/null || break; done
+            if kill -0 $test 2>/dev/null; then
+              echo "== run $i still going after 25 s"
+              ss -tnp | grep -E 'workerd|node' | head -40
+              for pid in $(pgrep -x workerd); do
+                for task in /proc/$pid/task/*; do echo "$(basename $task) $(cat $task/comm) $(awk '/State/{print $2}' $task/status) $(sudo cat $task/wchan)"; done
+                sudo timeout 40 gdb -p $pid -batch -ex 'thread apply all bt 14' 2>/dev/null | grep -E '^(Thread|#)' | cut -c1-200 | head -150
+              done
+            fi
+            if wait $test; then echo "run $i passed"; else
+              echo "== run $i failed"; grep -E 'PROBE|error:' run.log | tail -45 | cut -c1-200; failed=$((failed+1)); [ $failed -ge 2 ] && break
+            fi
           done
-      - name: Run the Worker on the database, on D1 and MySQL
-        working-directory: cloudflare
-        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-skip-pattern '^(sign-in and account state stay consistent|parallel model reservations respect server capacity|intake integration)' test/direct_service.test.mjs
-      - name: Verify concurrent model reservations on D1 and MySQL
-        working-directory: cloudflare
-        run: |
-          for backend in d1 mysql; do
-            node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-name-pattern "^parallel model reservations respect server capacity on ${backend}$" test/direct_service.test.mjs
-          done
-      - name: Verify sign-in and account state in a separate Worker process on D1 and MySQL
-        working-directory: cloudflare
-        env:
-          CORE_TEST_MINIFLARE_JULY: "1"
-        run: |
-          for backend in d1 mysql; do
-            test_database="$MYSQL_TEST_URL"
-            if [[ "$backend" == d1 ]]; then test_database=""; fi
-            MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 150s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
-              --test-name-pattern "^sign-in and account state stay consistent.* on ${backend}$" test/direct_service.test.mjs
-          done
-      - name: Verify OAuth callbacks and provider access on D1 and MySQL
-        working-directory: cloudflare
-        env:
-          CORE_TEST_MINIFLARE_JULY: "1"
-          MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core_connectors
-        run: |
-          for backend in d1 mysql; do
-            test_database="$MYSQL_TEST_URL"
-            if [[ "$backend" == d1 ]]; then test_database=""; fi
-            for scenario in 'Connections OAuth spends' 'Hub OAuth spends' 'Hub dispatch commits' 'shared connector grants'; do
-              MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 150s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
-                --test-name-pattern "^${scenario} .* on ${backend}$" test/connector_oauth_direct.test.mjs
-            done
-          done
-      - name: Verify connector settings in fresh Workers on D1 and MySQL
-        working-directory: cloudflare
-        env:
-          CORE_TEST_MINIFLARE_JULY: "1"
-          MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core_connectors
-        run: |
-          for backend in d1 mysql; do
-            test_database="$MYSQL_TEST_URL"
-            if [[ "$backend" == d1 ]]; then test_database=""; fi
-            for scenario in catalog credentials device-bridge vcs-and-keys voice workers-ai unsupported; do
-              MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs \
-                --test --test-force-exit --test-name-pattern "^connector settings use the selected database for ${scenario} on ${backend}$" \
-                test/connector_settings_direct.test.mjs
-            done
-          done
-      - name: Verify GitHub repository and pull request operations on D1 and MySQL
-        working-directory: cloudflare
-        env:
-          MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core_connectors
-        run: |
-          for backend in d1 mysql; do
-            test_database="$MYSQL_TEST_URL"
-            if [[ "$backend" == d1 ]]; then test_database=""; fi
-            MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 150s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
-              --test-name-pattern " on ${backend}$" test/github_service_direct.test.mjs
-          done
-      - name: Verify GitHub repository caching on D1 and MySQL
-        working-directory: cloudflare
-        run: node --test test/github_cache.test.mjs
-      # It reads the saved state while it works, so it runs alone as well.
-      - name: Run the outbox on D1 and MySQL
-        working-directory: cloudflare
-        run: node --test test/outbox_direct.test.mjs
-      # The real Worker moves its Durable Object's data into each database. It writes rows with fixed keys, so it also runs alone.
-      - name: Run the move out of the Durable Object on D1 and MySQL
-        working-directory: cloudflare
-        run: node --test test/cutover.test.mjs
-
-  self-hosting:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Check Compose profiles
-        env:
-          CORE_SECRET_KEY: ci-placeholder
-        run: docker compose --profile '*' config --quiet
-      - name: Check the bundled MySQL databases
-        env:
-          CORE_SECRET_KEY: ci-placeholder
-          MYSQL_PASSWORD: ci-placeholder
-        run: |
-          docker compose --profile mysql up -d mysql
-          for database in core admin bots pulse command_center vibe; do
-            for attempt in {1..60}; do
-              if docker compose exec -T -e MYSQL_PWD="$MYSQL_PASSWORD" mysql mysql -h 127.0.0.1 -u blasto "$database" -e 'SELECT 1' > /dev/null 2>&1; then continue 2; fi
-              sleep 2
-            done
-            docker compose logs mysql
-            exit 1
-          done
-          docker compose --profile mysql down -v
-      - name: Validate Caddy policies
-        run: |
-          for policy in local public; do
-            docker run --rm -e TLS_POLICY="$policy" -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 caddy adapt --config /etc/caddy/Caddyfile > /dev/null
-          done
-      - name: Build release targets
-        run: |
-          docker build -f docker/core.Dockerfile --target core -t blasto-core-ci .
-          docker run --rm blasto-core-ci --help
-          docker build -f docker/core.Dockerfile --target worker -t blasto-worker-ci .
-          docker run --rm blasto-worker-ci worker --help
-          docker build -f cloudflare/container/Dockerfile -t blasto-container-ci .
-          docker run --rm blasto-container-ci blasto-node worker --help
-      - name: Check images for source code
-        run: |
-          for image in blasto-core-ci blasto-worker-ci blasto-container-ci; do
-            docker run --rm --entrypoint sh "$image" -ec '
-              test ! -e /src
-              test ! -e /build
-              cd /usr/local/lib/python3.12/site-packages
-              test -f blasto_node/cli.pyc
-              test -z "$(find blasto_node agent_foreman -name "*.py" -o -name "*.py[ix]")"'
-          done
+          echo "failures: $failed"
