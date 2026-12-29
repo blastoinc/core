@@ -7,20 +7,23 @@ import { TABLES } from "./fixtures/legacy_source.mjs"
 const jobs = "blasto-core-jobs", telemetry = "blasto-core-telemetry"
 
 for (const [backend, skip] of backends) test("queue deliveries use durable outbox leases on " + backend, { skip }, async t => {
-  let sent = 0, busy = false
+  let sent = 0, busy = false, hold
   const { ok } = await start(t, backend, {
     bindings: { BLASTO_SERVE_FROM: "database", EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "account",
       CLOUDFLARE_EMAIL_API_TOKEN: "fixture", EMAIL_FROM: "core@example.test" },
     outbound: async request => {
       if (!request.url.endsWith("/email/sending/send")) return Response.error()
       sent++
+      if (hold) { hold.entered.resolve(); await hold.release.promise }
       return Response.json({ success: !busy }, { status: busy ? 503 : 200 })
     },
   })
   const run = (sql, params = []) => ok("run", [sql, params])
   // Other serial MySQL suites can leave saved mail and connector settings under their fixture key.
   for (const table of [...TABLES, "core_outbox"]) await run("DELETE FROM " + table)
-  await run("INSERT INTO core_meta (k,v) VALUES ('moved',?)", [JSON.stringify({ state: "verified" })])
+  const expected = { frozen_at: Date.now(), object_id: "fixture" }
+  await run("INSERT INTO core_meta (k,v) VALUES ('legacy_object_id',?),('moved',?)", [
+    JSON.stringify("fixture"), JSON.stringify({ state: "verified", ...expected })])
   const queue = async () => ok("outboxQueue", { key: crypto.randomUUID(),
     effect: { topic: "email", payload: { to: "reader@example.test", kind: "notification", message: "Review this task" } } })
   const deliver = (queue, ids) => ok("outboxDelivery", { queue, ids })
@@ -60,5 +63,22 @@ for (const [backend, skip] of backends) test("queue deliveries use durable outbo
   assert.deepEqual(await deliver(jobs, [retry, retry]), { acknowledged: [retry, retry], retried: [], dead: [{ id: retry }] })
   assert.equal(sent, 3)
   await run("DELETE FROM core_outbox WHERE id=?", [retry])
-  await run("DELETE FROM core_meta WHERE k='moved'")
+
+  busy = false
+  const active = await queue(), later = await queue()
+  hold = { entered: Promise.withResolvers(), release: Promise.withResolvers() }
+  const delivering = deliver(jobs, [active])
+  const freeze = () => ok("reverseFreeze", { expected, id: "queue-freeze" })
+  try {
+    await Promise.race([hold.entered.promise, delivering.then(() => assert.fail("provider did not pause"))])
+    const draining = await freeze()
+    assert.deepEqual([draining.state, draining.in_flight], ["draining", 1])
+    assert.deepEqual(await deliver(jobs, [later]), { acknowledged: [], retried: [[later, 60]], dead: [] })
+  } finally { hold.release.resolve() }
+  assert.deepEqual((await delivering).acknowledged, [active])
+  assert.equal((await freeze()).state, "frozen")
+  assert.deepEqual(await deliver(jobs, [later]), { acknowledged: [], retried: [[later, 60]], dead: [] })
+  assert.equal(sent, 4)
+  await run("DELETE FROM core_outbox WHERE id=?", [later])
+  await run("DELETE FROM core_meta WHERE k IN ('moved','legacy_object_id','reverse_frozen')")
 })

@@ -26,6 +26,8 @@ import { licenseKeys } from "./license_keys"
 import { carriesUpdateReport } from "../worker_updates"
 import { publishOutbox, type QueuedOutbox } from "./outbox_queue"
 import { workOn } from "./request"
+import { withDirectActivity } from "./reverse_freeze"
+import { reverseSource } from "./reverse_source"
 import { databaseSso } from "./sso"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
 import { syncHeartbeat } from "./sync_service"
@@ -111,6 +113,13 @@ async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
   await renewFirst(env, new URL(request.url).origin, fleet => fleet.claimOwner(token, digest, asked))
 }
 
+// Distinguish an interrupted upload from an I/O failure during a database write.
+class InterruptedUpload extends Error {}
+async function readBody(request: Request) {
+  try { return await request.arrayBuffer() }
+  catch (cause) { throw new InterruptedUpload("request body unavailable", { cause }) }
+}
+
 /**
  * Answer one request from the database. `kind` is the route, as the storeRoute rule names it.
  *
@@ -124,7 +133,7 @@ async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
  */
 async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string,
     reader = { user: "" }, deferred?: DeferredRequest, acceptWorkspace?: (execution: WorkspaceExecution) => void): Promise<Response> {
-  const body = kind !== "telemetry" && request.body ? await request.arrayBuffer() : undefined
+  const body = kind !== "telemetry" && request.body ? await readBody(request) : undefined
   let telemetryBody: Promise<ArrayBuffer | undefined> | undefined
   const withBody = (bytes?: ArrayBuffer) => new Request(request.url, {
     method: request.method, headers: request.headers, body: bytes?.slice(0),
@@ -295,7 +304,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         } : {}),
         ...(kind === "telemetry" ? {
           readIntake: async () => {
-            telemetryBody ??= request.body ? request.arrayBuffer() : Promise.resolve(undefined)
+            telemetryBody ??= request.body ? readBody(request) : Promise.resolve(undefined)
             return intakeBody(withBody(await telemetryBody))
           },
           admitTelemetry: async (current: string) => {
@@ -459,7 +468,8 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     // A heartbeat that is lost costs one update of the text, not the lease it renewed.
     if (kind === "heartbeat" && last) await keepLiveText(store, path, last).catch(error => console.error("live text", String(error)))
     if (subscription !== undefined) return projectEvents(() => openStore(env), subscription,
-      verdict<{ pollMs: number; closeMs: number }>("dashboardTiming", { route: "events" }), request.signal)
+      verdict<{ pollMs: number; closeMs: number }>("dashboardTiming", { route: "events" }), request.signal,
+      poll => withDirectActivity(() => openStore(env), "request", exec, poll))
     return response
   } finally {
     await auth.release().catch(() => console.error("cannot release owner setup claim"))
@@ -490,44 +500,61 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   if (down) return storageFailure(down)
   if (kind === "later" || kind === "move") return storageFailure(new StorageUnavailable(request.method + " " + url.pathname + " is not answered from the database yet"))
   try {
-    if (kind === "job" || kind === "job-wait") {
-      const task = url.pathname.split("/")[3] ?? ""
-      return await jobWaits.answer(url.searchParams, task, () => openStore(env), async () => {
-        const reader = { user: "" }
-        const response = await respond(request, env, exec, "job", reader)
-        return { response, user: reader.user }
-      }, request.signal)
-    }
-    if (["github-repos", "github-pulls", "vcs", "connections-oauth", "hub-oauth", "hub-provider", "onepassword-read", "storage-io", "update-read", "update-write", "component-write", "remote"].includes(kind)) {
-      const deferred: DeferredRequest = { effects: requestEffects() }
-      if (kind === "remote" && env.STORAGE_BUCKET) deferred.frames = remoteFrameObjects(env.STORAGE_BUCKET, deferred.effects.run)
-      return await deferred.effects.respond(() => respond(request.clone(), env, exec, kind, undefined, deferred))
-    }
-    if (kind === "browser-stream" && url.searchParams.get("format") === "sse") {
-      url.searchParams.delete("format")
-      const read = () => respond(new Request(url, { headers: request.headers, signal: request.signal }), env, exec, kind)
-      const first = await read()
-      if (!first.ok) return first
-      let buffered: Response | undefined = first
-      return browserFrames(async () => {
-        if (request.signal.aborted) return null
-        if (await serves(env) !== "database") return null
-        const frame = buffered ?? await read()
-        buffered = undefined
-        return frame.ok ? frame.json<Record<string, unknown>>() : null
-      })
-    }
-    if (kind === "workspaces") {
-      const accepted = { execution: undefined as WorkspaceExecution | undefined }
-      const response = await respond(request, env, exec, kind, undefined, undefined, execution => { accepted.execution = execution })
-      return accepted.execution ? await finishWorkspaceExecution(env, accepted.execution) : response
-    }
-    return await respond(request, env, exec, kind)
+    if (kind === "reverse-source") return await reverseSource(request, env)
+    return await withDirectActivity(() => openStore(env), "request", exec, (tracked, uncertain, cancelled) =>
+      admittedRequest(request, env, tracked, kind, url, cancelled).catch(error => {
+        if (error instanceof InterruptedUpload) {
+          cancelled()
+          throw error.cause
+        }
+        if (error instanceof StorageUnavailable && error.cause !== undefined) uncertain()
+        return directFailure(error)
+      }))
   } catch (error) {
-    if (error instanceof RequestEffectChanged) return storageFailure(new Conflict("revision"))
-    if (error instanceof Conflict || error instanceof StorageUnavailable) return storageFailure(error)
-    // State the request could not be given: the rule that widens what is loaded said stop.
-    if (error instanceof NotLoaded) return storageFailure(new StorageUnavailable(error.message, error))
-    throw error
+    return directFailure(error)
   }
+}
+
+async function admittedRequest(request: Request, env: Env, exec: ExecutionContext, kind: string, url: URL, cancelled: () => void) {
+  if (kind === "job" || kind === "job-wait") {
+    const task = url.pathname.split("/")[3] ?? ""
+    return await jobWaits.answer(url.searchParams, task, () => openStore(env), async () => {
+      const reader = { user: "" }
+      const response = await respond(request, env, exec, "job", reader)
+      return { response, user: reader.user }
+    }, request.signal, cancelled)
+  }
+  if (["github-repos", "github-pulls", "vcs", "connections-oauth", "hub-oauth", "hub-provider", "onepassword-read", "storage-io", "update-read", "update-write", "component-write", "remote"].includes(kind)) {
+    const deferred: DeferredRequest = { effects: requestEffects() }
+    if (kind === "remote" && env.STORAGE_BUCKET) deferred.frames = remoteFrameObjects(env.STORAGE_BUCKET, deferred.effects.run)
+    return await deferred.effects.respond(() => respond(request.clone(), env, exec, kind, undefined, deferred))
+  }
+  if (kind === "browser-stream" && url.searchParams.get("format") === "sse") {
+    url.searchParams.delete("format")
+    const read = () => respond(new Request(url, { headers: request.headers, signal: request.signal }), env, exec, kind)
+    const first = await read()
+    if (!first.ok) return first
+    let buffered: Response | undefined = first
+    return browserFrames(async () => {
+      if (request.signal.aborted) return null
+      if (await serves(env) !== "database") return null
+      const frame = buffered ?? await withDirectActivity(() => openStore(env), "request", exec, read)
+      buffered = undefined
+      return frame.ok ? frame.json<Record<string, unknown>>() : null
+    })
+  }
+  if (kind === "workspaces") {
+    const accepted = { execution: undefined as WorkspaceExecution | undefined }
+    const response = await respond(request, env, exec, kind, undefined, undefined, execution => { accepted.execution = execution })
+    return accepted.execution ? await finishWorkspaceExecution(env, accepted.execution) : response
+  }
+  return respond(request, env, exec, kind)
+}
+
+function directFailure(error: unknown) {
+  if (error instanceof RequestEffectChanged) return storageFailure(new Conflict("revision"))
+  if (error instanceof Conflict || error instanceof StorageUnavailable) return storageFailure(error)
+  // State the request could not be given: the rule that widens what is loaded said stop.
+  if (error instanceof NotLoaded) return storageFailure(new StorageUnavailable(error.message, error))
+  throw error
 }

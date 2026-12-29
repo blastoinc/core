@@ -7,7 +7,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto"
 import test from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { Miniflare, Response } from "miniflare"
-import { backends } from "./fixtures/direct.mjs"
+import { backends, secret } from "./fixtures/direct.mjs"
 import { TABLES } from "./fixtures/legacy_source.mjs"
 import { directWorker, fixtureSql, origin, pair, providerGate, unavailable } from "./fixtures/service.mjs"
 import { checkin, licenseEnv, signed } from "./licensed.mjs"
@@ -738,7 +738,8 @@ for (const [backend, skip] of backends) test("only one database Worker redeems t
   const sql = await fixtureSql(t, backend, mf, "first")
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
   // This fixture starts with the same verified mark as a checked move and serves without a legacy binding.
-  await sql("INSERT INTO core_meta (k,v) VALUES ('moved',?)", [JSON.stringify({ state: "verified" })])
+  await sql("INSERT INTO core_meta (k,v) VALUES ('legacy_object_id',?),('moved',?)", [
+    JSON.stringify("fixture"), JSON.stringify({ state: "verified", frozen_at: Date.now(), object_id: "fixture" })])
   const sender = name => {
     const from = "https://" + name + ".core.test"
     return authRequests((path, init) => mf.dispatchFetch(from + path, init), from)
@@ -868,6 +869,12 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
     const submitted = await database("/api/tasks/submit", { method: "POST", body: { id: "d-2", prompt: "Written to the database" } })
     assert.equal(submitted.status, 200, JSON.stringify(submitted.body))
     assert.equal((await database("/api/jobs/d-2")).body.prompt, "Written to the database")
+    const width = "t".repeat(191), tooLong = width + "x"
+    const submit = (send, body) => send("/api/tasks/submit", { method: "POST", body })
+    assert.equal((await submit(database, { id: width, prompt: "At the limit" })).status, 200)
+    assert.equal((await submit(database, { id: tooLong, prompt: "Over the limit" })).status, 400)
+    assert.equal((await submit(database, { tasks: [{ id: "batch-fixture", prompt: "Valid" }, { id: tooLong, prompt: "Invalid" }] })).status, 400)
+    assert.deepEqual(await sql("SELECT task_id FROM core_jobs WHERE task_id IN (?,?,?)", [width, tooLong, "batch-fixture"]), [{ task_id: width }])
     assert.equal((await sql("SELECT COUNT(*) AS n FROM core_jobs WHERE task_id='d-2'"))[0].n, 1)
     assert.ok((await sql("SELECT revision FROM core_changes WHERE project_id='default'"))[0].revision >= 1)
     // The Durable Object is frozen and was not asked: it knows nothing of the new task.
@@ -1542,6 +1549,176 @@ for (const [backend, skip] of backends) test("what a request keeps beside the st
     assert.equal(other.status, 401)
     assert.deepEqual((await sql("SELECT machine_hash FROM core_licenses")).map(row => row.machine_hash), [machine])
   })
+})
+
+for (const [backend, skip] of backends) test("reverse draining stops new direct requests and cron on " + backend, { skip }, async t => {
+  const mail = [], entered = Promise.withResolvers(), release = Promise.withResolvers()
+  const { object, database, late, call, run, sql, tick } = await pair(t, backend, {
+    ttl: "120", mail, telemetryStream: true, outbound: async request => {
+      if (request.url.endsWith("/email/sending/send")) { entered.resolve(); await release.promise }
+    },
+  })
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const post = (body, token) => ({ method: "POST", body, token })
+  const gate = async () => (await sql("SELECT v,revision FROM core_meta WHERE k='reverse_frozen'"))[0]
+  const active = async () => (await sql("SELECT data FROM core_auth_flows WHERE kind='reverse_activity' ORDER BY id"))
+    .map(row => JSON.parse(row.data).kind)
+  const submit = (id, send = object) => send("/api/tasks/submit", post({ id, prompt: "Check the reverse gate" }))
+  const expectedUnavailable = { status: 503, retry: "5", body: unavailable }
+
+  assert.equal((await submit("guarded-task")).status, 200)
+  assert.deepEqual(await database("/api/jobs/guarded-task"), expectedUnavailable)
+  await tick("object")
+  assert.equal(await gate(), undefined)
+  const { token } = (await object("/api/nodes/tokens", post({}))).body
+  assert.equal((await object("/api/nodes/register", post({ node_id: "guarded-worker", providers: ["codex"] }, token))).status, 200)
+  const held = await object("/api/nodes/guarded-worker/claim", post({}, token))
+  assert.equal(held.body.task.task_id, "guarded-task")
+  const moved = await run("--skip-backup")
+  assert.equal(moved.code, 0, moved.lines.join("\n"))
+
+  const read = await database("/api/jobs/guarded-task")
+  assert.equal(read.status, 200)
+  assert.deepEqual(await active(), [])
+  const interrupted = await database("/api/tasks/submit", { method: "POST", headers: { "X-Fixture-Interrupted-Upload": "1" } })
+  assert.equal(interrupted.status, 499)
+  assert.deepEqual(await active(), [])
+  const first = await gate(), scope = JSON.parse(first.v)
+  assert.equal(scope.state, "open")
+  const orphan = () => sql("INSERT INTO core_job_live (project_id, task_id, lease_id, partial, updated_at) " +
+    "VALUES ('default', 'guarded-task', 'orphan', 'Old live text', 1)")
+  await orphan()
+  await tick()
+  // Successful admission adds a ticket while leaving the open gate generation alone.
+  assert.deepEqual(await gate(), first)
+  assert.deepEqual(await sql("SELECT task_id FROM core_job_live"), [])
+  assert.deepEqual(await active(), [])
+
+  await sql("INSERT INTO core_owner (id,data) VALUES (1,?)", [JSON.stringify({ email: "owner@example.test" })])
+  const completing = database("/api/nodes/guarded-worker/complete", post({ lease_id: held.body.lease_id, status: "completed" }, token))
+  try {
+    const completed = await completing
+    assert.equal(completed.status, 200, JSON.stringify(completed.body))
+    await entered.promise
+    assert.deepEqual(await active(), ["request"])
+    const draining = { ...scope, state: "draining", id: "local-fixture", started_at: Date.now() }
+    await sql("UPDATE core_meta SET v=?,revision=revision+1 WHERE k='reverse_frozen'", [JSON.stringify(draining)])
+    await orphan()
+    const closingRevision = (await gate()).revision
+    assert.deepEqual(await late("/api/jobs/guarded-task"), expectedUnavailable)
+    assert.deepEqual(await submit("refused-task", late), expectedUnavailable)
+    await tick("late")
+    assert.equal((await gate()).revision, closingRevision)
+    assert.deepEqual(await sql("SELECT task_id FROM core_job_live"), [{ task_id: "guarded-task" }])
+    assert.equal((await call("GET", "status", undefined, late)).body.frozen, true)
+    assert.equal((await late("/api/migration/status")).status, 403)
+    assert.deepEqual(await active(), ["request"])
+  } finally { release.resolve() }
+
+  for (let i = 0; i < 50 && (await active()).length; i++) await sleep(20)
+  assert.deepEqual(await active(), [])
+  assert.deepEqual(mail.map(message => message.to), [["owner@example.test"]])
+  assert.deepEqual(await sql("SELECT task_id FROM core_jobs WHERE task_id='refused-task'"), [])
+})
+
+for (const [backend, skip] of backends) test("reverse CLI verifies and replays the committed import on " + backend, { skip }, async t => {
+  const { reverseMigration } = await import("../../scripts/migrate-to-mysql.mjs")
+  const { database, late, call, run, sql, mark } = await pair(t, backend)
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox", "core_job_archive",
+    "core_rate_limits", "core_remote_frames", "core_telemetry", "core_containers"]) await sql("DELETE FROM " + table)
+  const moved = await run("--skip-backup")
+  assert.equal(moved.code, 0, moved.lines.join("\n"))
+  assert.equal((await mark())[0]?.state, "verified")
+  const body = { id: "database-only", prompt: "Restore this direct job" }
+  assert.equal((await database("/api/tasks/submit", { method: "POST", body })).status, 200)
+  const applied = []
+  const reverse = flags => reverseMigration({ target: backend, ...flags }, async (method, step, data) => {
+    const response = await call(method, step, data, database)
+    if (step === "reverse-apply") applied.push(response.body.action)
+    return response
+  }, { log() {}, wait: () => sleep(20) })
+  for (const flags of [{ "dry-run": true }, {}, { resume: true }, { verify: true }]) assert.equal(await reverse(flags), 0)
+  assert.deepEqual(applied, ["applied", "duplicate"])
+  assert.equal((await late("/api/jobs/" + body.id)).status, 503)
+  assert.equal((await call("POST", "unfreeze", undefined, late)).status, 409)
+  assert.equal((await call("GET", "status", undefined, late)).body.frozen, true)
+})
+
+for (const [backend, skip] of backends) test("reverse source serves authenticated encrypted pages on " + backend, { skip }, async t => {
+  const { object, database, late, call, run, sql } = await pair(t, backend)
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox", "core_job_archive",
+    "core_rate_limits", "core_remote_frames", "core_telemetry", "core_containers"]) await sql("DELETE FROM " + table)
+  const id = "synthetic-reverse-freeze", prompt = "synthetic encrypted plan prompt"
+  assert.equal((await object("/api/tasks/submit", { method: "POST", body: { id: "reverse-migrated-job", prompt: "Forward seed" } })).status, 200)
+  assert.equal((await call("POST", "reverse-freeze", { backend, id }, object)).status, 404)
+  const moved = await run("--skip-backup")
+  assert.equal(moved.code, 0, moved.lines.join("\n"))
+  const { object_id, frozen_at } = (await call("GET", "status", undefined, database)).body
+  const expected = { object_id, frozen_at }, scope = { backend, expected }
+  const query = new URLSearchParams({ backend, object_id, forward_frozen_at: String(frozen_at) })
+  const inspect = "reverse-freeze?" + query
+  const before = await sql("SELECT k,v,revision FROM core_meta ORDER BY k")
+  const current = await call("GET", inspect, undefined, database)
+  assert.deepEqual([current.status, current.body], [200, { state: "open", object_id, forward_frozen_at: frozen_at, dialect: backend, in_flight: 0 }])
+  assert.deepEqual(await sql("SELECT k,v,revision FROM core_meta ORDER BY k"), before)
+  assert.equal((await database("/api/migration/" + inspect)).status, 403)
+  assert.equal((await call("POST", "reverse-freeze", { ...scope, id, backend: backend === "d1" ? "mysql" : "d1" }, database)).status, 503)
+  assert.equal((await call("POST", "reverse-freeze", { ...scope, id, expected: { object_id, frozen_at: frozen_at + 1 } }, database)).status, 503)
+  assert.equal((await call("POST", "reverse-freeze", { ...scope, id, padding: "x".repeat(4097) }, database)).status, 400)
+  assert.deepEqual(await sql("SELECT k,v,revision FROM core_meta ORDER BY k"), before)
+  assert.equal((await database("/api/tasks/submit", { method: "POST", body: { id: "reverse-source-job", prompt } })).status, 200)
+
+  const refused = await call("POST", "reverse-plan", { ...scope, freeze: { id, object_id, frozen_at: frozen_at + 1 } }, database)
+  assert.equal(refused.status, 503)
+  const begin = await call("POST", "reverse-freeze", { ...scope, id }, database)
+  assert.equal(begin.status, 200)
+  assert.deepEqual([begin.body.state, begin.body.id, begin.body.in_flight], ["draining", id, 0])
+  assert.deepEqual((await call("GET", inspect, undefined, late)).body, begin.body)
+  const frozen = await call("POST", "reverse-freeze", { ...scope, id }, late)
+  assert.equal(frozen.status, 200)
+  assert.deepEqual([frozen.body.state, frozen.body.id, frozen.body.in_flight], ["frozen", id, 0])
+  const freeze = { object_id, id, frozen_at: frozen.body.frozen_at }, bound = { ...scope, freeze }
+  assert.deepEqual((await call("GET", inspect, undefined, database)).body, frozen.body)
+  assert.equal((await database("/api/jobs/reverse-source-job")).status, 503)
+
+  const response = await call("POST", "reverse-plan", bound, database)
+  assert.equal(response.status, 200, JSON.stringify(response.body))
+  const { envelope, pages } = response.body
+  assert.match(envelope.id, /^[a-f0-9]{64}$/)
+  assert.equal(Buffer.from(envelope.salt, "base64").length, 16)
+  assert.ok(pages >= 2)
+  const options = { ...bound, plan_id: envelope.id, index: 0, salt: envelope.salt }
+  const packet = await call("POST", "reverse-page", options, late)
+  assert.equal(packet.status, 200, JSON.stringify(packet.body))
+  assert.deepEqual([packet.body.plan_id, packet.body.index], [envelope.id, 0])
+  assert.equal((await call("POST", "reverse-page", { ...options, salt: "bad" }, database)).status, 400)
+  assert.equal((await call("POST", "reverse-page", { ...options, plan_id: "0".repeat(64) }, database)).status, 400)
+
+  await import("./fixtures/program.mjs")
+  const { buildSync } = await import("esbuild"), { alias } = await import("./fixtures/sql.mjs")
+  const importer = buildSync({ entryPoints: ["src/db/reverse_plan.ts"], alias, bundle: true, format: "esm", write: false }).outputFiles[0].text
+  const { openReverseImport, reversePacketLimit } = await import("data:text/javascript;base64," + Buffer.from(importer).toString("base64"))
+  const manifest = Buffer.from(envelope.manifest, "base64"), ciphertext = Buffer.from(packet.body.ciphertext, "base64")
+  assert.ok(manifest.length <= reversePacketLimit() && ciphertext.length <= reversePacketLimit())
+  assert.doesNotMatch(ciphertext.toString(), new RegExp(prompt))
+  const opened = await openReverseImport({ id: envelope.id, salt: Buffer.from(envelope.salt, "base64"), manifest }, secret, freeze)
+  assert.equal(opened.manifest.forward_frozen_at, expected.frozen_at)
+  const page = await opened.page(0, ciphertext)
+  assert.equal(page.action, "apply")
+  assert.equal(page.receipt.next_page, 1)
+  assert.match(JSON.stringify(page.rows), new RegExp(prompt))
+
+  assert.equal((await call("POST", "unfreeze", undefined, database)).status, 200)
+  assert.equal((await call("POST", "reverse-plan", bound, database)).status, 503)
+  // The synthetic thaw restarts the original alarm. Close it before the fixture's Hyperdrive proxy shuts down.
+  assert.equal((await call("POST", "freeze", undefined, object)).body.frozen, true)
+  let active
+  for (let i = 0; i < 50; i++) {
+    active = (await call("GET", "status", undefined, object)).body.in_flight
+    if (active === 0) break
+    await sleep(20)
+  }
+  assert.equal(active, 0)
 })
 
 for (const [backend, skip] of backends) test("sign-in and account state stay consistent across database Workers, on " + backend,

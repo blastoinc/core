@@ -15,7 +15,8 @@ type EventTiming = { pollMs: number, closeMs: number }
 const encoder = new TextEncoder()
 
 /** The caller authorizes the project and supplies the poll interval and lifetime from policy. */
-export async function projectEvents(open: () => Promise<ChangeStore>, project: string, timing: EventTiming, signal?: AbortSignal) {
+export async function projectEvents(open: () => Promise<ChangeStore>, project: string, timing: EventTiming,
+    signal?: AbortSignal, admit: <T>(read: () => Promise<T>) => Promise<T> = read => read()) {
   const read = async () => {
     const store = await open()
     try {
@@ -50,7 +51,7 @@ export async function projectEvents(open: () => Promise<ChangeStore>, project: s
 
       const poll = async () => {
         try {
-          const current = await read()
+          const current = await admit(read)
           if (closed) return
           if (current[0] !== baseline?.[0] || current[1] !== baseline?.[1]) {
             if ((controller.desiredSize ?? 0) <= 0) return close()

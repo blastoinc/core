@@ -2218,7 +2218,7 @@ export class Fleet {
           depends_on: dependencies = [],
         } = raw
         valid(
-          safe(id) &&
+          safe(id) && holds("taskIdWidth", id) &&
             prompt.trim() &&
             (raw.title == null || typeof raw.title === "string") &&
             stream.trim() &&

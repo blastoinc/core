@@ -7,7 +7,7 @@ for (const [backend, skip] of backends) test("only the verified database archive
   const now = Date.UTC(2026, 7, 2), finished = now - 8 * 86_400_000, id = unique("archive-cron")
   const run = (sql, params = []) => ok("run", [sql, params])
   const size = async table => (await ok("query", ["SELECT task_id FROM " + table + " WHERE project_id=? AND task_id=?", ["default", id]])).length
-  await run("DELETE FROM core_meta WHERE k=?", ["moved"])
+  await run("DELETE FROM core_meta WHERE k IN ('moved','legacy_object_id','reverse_frozen')")
   await run("INSERT INTO core_jobs (project_id, task_id, tenant_id, owner_user_id, status, created_at, updated_at, finished_at, data) VALUES (?,?,?,?,?,?,?,?,?)",
     ["default", id, "owner", "owner", "completed", finished, finished, finished, JSON.stringify({ project: "default", task_id: id,
       id, status: "completed", owner_user_id: "owner", events: [] })])
@@ -17,7 +17,7 @@ for (const [backend, skip] of backends) test("only the verified database archive
   assert.equal(await size("core_jobs"), 1)
   assert.equal(await size("core_job_archive"), 0)
 
-  await run("INSERT INTO core_meta (k,v) VALUES (?,?)", ["moved", JSON.stringify({ state: "verified", frozen_at: now, object_id: "fixture" })])
+  await run("INSERT INTO core_meta (k,v) VALUES ('legacy_object_id',?),('moved',?)", [JSON.stringify("fixture"), JSON.stringify({ state: "verified", frozen_at: now, object_id: "fixture" })])
   await worker.scheduled({ cron: "* * * * *", scheduledTime: now })
   assert.equal(await size("core_jobs"), 1)
   assert.equal(await size("core_job_archive"), 0)

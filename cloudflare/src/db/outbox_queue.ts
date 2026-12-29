@@ -2,7 +2,8 @@ import { ask, decide, holds } from "../blasto-policy"
 import type { Env } from "../index"
 import { drain, dueOutbox } from "./outbox"
 import { serves } from "./serve"
-import { marks, openStore } from "./store"
+import { withDirectActivity } from "./reverse_freeze"
+import { marks, openStore, StorageUnavailable } from "./store"
 
 export type OutboxMessage = { id: string }
 export type QueuedOutbox = OutboxMessage & { topic: string }
@@ -47,10 +48,23 @@ export async function publishDueOutbox(env: Env) {
   await publishOutbox(env, rows.map(row => ({ id: String(row.id), topic: String(row.topic) })))
 }
 
-export async function consumeOutbox(batch: MessageBatch<unknown>, env: Env) {
+export async function consumeOutbox(batch: MessageBatch<unknown>, env: Env, ctx: ExecutionContext) {
   const topic = ask("outboxQueue", batch.queue)
   if (!topic) return batch.ackAll()
   if (await serves(env) !== "database") return batch.retryAll({ delaySeconds: 60 })
+  let admitted = false
+  try {
+    await withDirectActivity(() => openStore(env), "queue", ctx, async () => {
+      admitted = true
+      await deliver(batch, env, topic)
+    })
+  } catch (error) {
+    if (admitted || !(error instanceof StorageUnavailable)) throw error
+    batch.retryAll({ delaySeconds: 60 })
+  }
+}
+
+async function deliver(batch: MessageBatch<unknown>, env: Env, topic: string) {
   const entries = batch.messages.flatMap(message => {
     const id = (message.body as Partial<OutboxMessage> | null)?.id
     if (typeof id === "string" && holds("outboxQueueId", id)) return [{ id, message }]

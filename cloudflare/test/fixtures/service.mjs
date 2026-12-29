@@ -73,6 +73,15 @@ const workerEntry = (mysql, host) => `
         const digest = Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("")
         return Response.json({ contentType: object.httpMetadata?.contentType, size: object.size, digest })
       }
+      if (request.headers.has("X-Fixture-Interrupted-Upload")) {
+        const body = new ReadableStream({ pull(controller) { controller.error(new Error("interrupted upload")) } })
+        const upload = new Request(request.url, { method: request.method, headers: request.headers, body })
+        try { return await worker.fetch(upload, named(env), ctx) }
+        catch (error) {
+          if (error.message !== "interrupted upload") throw error
+          return new Response(null, { status: 499 })
+        }
+      }
       const probe = request.headers.has("X-Fixture-Telemetry-Stream")
       let read = false
       if (probe) {
