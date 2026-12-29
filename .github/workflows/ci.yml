@@ -269,24 +269,25 @@ jobs:
           docker run --rm blasto-worker-ci worker --help
           docker build -f cloudflare/container/Dockerfile -t blasto-container-ci .
           docker run --rm blasto-container-ci blasto-node worker --help
-      - name: Check the storage helper against MinIO and MySQL
+      - name: Check the storage helper against an S3 server and MySQL
         env:
           CORE_SECRET_KEY: ci-placeholder
           MYSQL_PASSWORD: ci-placeholder
-          MINIO_ROOT_PASSWORD: ci-placeholder
         run: |
-          docker compose --profile mysql --profile minio up -d mysql minio
+          docker compose --profile mysql up -d mysql
+          docker run -d --name ci-s3 --network blasto_default -e ROOT_ACCESS_KEY=ci-user -e ROOT_SECRET_KEY=ci-placeholder -v ci-s3:/data \
+            versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158 --port :7070 posix /data
+          docker exec ci-s3 mkdir /data/backup
           for attempt in {1..60}; do
-            if docker compose exec -T -e MYSQL_PWD="$MYSQL_PASSWORD" mysql mysql -h 127.0.0.1 -u blasto core -e 'SELECT 1' > /dev/null 2>&1 &&
-              docker compose exec -T minio mc alias set local http://127.0.0.1:9000 minioadmin "$MINIO_ROOT_PASSWORD" > /dev/null 2>&1; then break; fi
+            if docker compose exec -T -e MYSQL_PWD="$MYSQL_PASSWORD" mysql mysql -h 127.0.0.1 -u blasto core -e 'SELECT 1' > /dev/null 2>&1; then break; fi
             sleep 2
           done
-          docker compose exec -T minio mc mb local/backup
           docker run --rm --network blasto_default -v "$PWD/tests/image_storage.py:/tmp/image_storage.py:ro" \
-            -e MYSQL_URL=mysql://blasto:ci-placeholder@mysql:3306/core -e S3_ENDPOINT=http://minio:9000 \
-            -e S3_ACCESS_KEY_ID=minioadmin -e S3_SECRET_ACCESS_KEY=ci-placeholder \
+            -e MYSQL_URL=mysql://blasto:ci-placeholder@mysql:3306/core -e S3_ENDPOINT=http://ci-s3:7070 \
+            -e S3_ACCESS_KEY_ID=ci-user -e S3_SECRET_ACCESS_KEY=ci-placeholder \
             --entrypoint python blasto-core-ci /tmp/image_storage.py
-          docker compose --profile mysql --profile minio down -v
+          docker rm -f -v ci-s3
+          docker compose --profile mysql down -v
       - name: Check images for source code
         run: |
           for image in blasto-core-ci blasto-worker-ci blasto-container-ci; do
