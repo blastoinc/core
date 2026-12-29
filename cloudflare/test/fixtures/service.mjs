@@ -73,6 +73,15 @@ const workerEntry = (mysql, host) => `
         const digest = Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("")
         return Response.json({ contentType: object.httpMetadata?.contentType, size: object.size, digest })
       }
+      if (request.headers.has("X-Fixture-Interrupted-Upload")) {
+        const body = new ReadableStream({ pull(controller) { controller.error(new Error("interrupted upload")) } })
+        const upload = new Request(request.url, { method: request.method, headers: request.headers, body })
+        try { return await worker.fetch(upload, named(env), ctx) }
+        catch (error) {
+          if (error.message !== "interrupted upload") throw error
+          return new Response(null, { status: 499 })
+        }
+      }
       const probe = request.headers.has("X-Fixture-Telemetry-Stream")
       let read = false
       if (probe) {
@@ -153,7 +162,20 @@ function loopback(endpoint, { method, body, headers, signal }, trace) {
   })
 }
 
-export async function pair(t, backend, { ttl = "5", admin, mail, github, workspaceExecutor, extraBindings, outbound,
+const containerFixture = `
+  import { DurableObject } from "cloudflare:workers"
+  export class ContainerTest extends DurableObject {
+    async call(action, values) {
+      const answer = await this.env.CONTAINER_TEST.fetch("https://test.invalid/" + action, { method: "POST",
+        body: JSON.stringify({ id: this.ctx.id.toString(), values }) })
+      if (!answer.ok) throw Error("Container fixture failed")
+    }
+    launch(env) { return this.call("launch", env) }
+    stop() { return this.call("stop") }
+  }
+`
+
+export async function pair(t, backend, { ttl = "5", admin, mail, github, workspaceExecutor, container, extraBindings, outbound,
     httpDispatch = false, telemetryStream = false, r2 = true } = {}) {
   const trace = httpDispatch && process.env.CI === "true"
   const traces = new Map()
@@ -191,9 +213,12 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, workspa
     watch(stdout, process.stdout)
     watch(stderr, process.stderr)
   } }), workers: [
+    ...(container ? [{ name: "containers", modules: true, script: containerFixture, compatibilityDate: "2026-01-01",
+      serviceBindings: { CONTAINER_TEST: container }, durableObjects: { ContainerTest: { className: "ContainerTest", useSQLite: true } } }] : []),
     { ...shared("object"), bindings, durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } },
     { ...shared("database"), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
-      durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } },
+      durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true },
+        ...(container ? { CORE_CONTAINER: { className: "ContainerTest", scriptName: "containers", useSQLite: true } } : {}) } },
     // Two more deployments like it, which get their first request late and so look at the database late.
     ...["late", "stale"].map(name => ({ ...shared(name), bindings: { ...bindings, BLASTO_SERVE_FROM: "database" },
       durableObjects: { CORE_STATE: { className: "ForemanState", scriptName: "object", useSQLite: true } } })),
@@ -259,7 +284,7 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, workspa
     const lines = []
     return { code: await migrate(options(["--target", backend, ...args]), call, { log: line => lines.push(line), wait: () => sleep(20) }), lines }
   }
-  const tick = async (name = "database") => (await mf.getWorker(name)).scheduled({ cron: "* * * * *" })
+  const tick = async (name = "database", cron = "* * * * *") => (await mf.getWorker(name)).scheduled({ cron, scheduledTime: Date.now() })
   const mark = async () => (await sql("SELECT v FROM core_meta WHERE k='moved'")).map(row => JSON.parse(row.v))
   const browser = (path, init) => mf.dispatchFetch("https://core.test" + path, init)
   const getObject = async key => (await mf.getR2Bucket("STORAGE_BUCKET", "object")).get(key)

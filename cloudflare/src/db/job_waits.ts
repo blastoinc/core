@@ -55,16 +55,22 @@ export class DirectJobWaits {
   constructor(private interval: (poll: number) => number, private now = Date.now, private pause = delay) {}
 
   /** Every answer, including the one at the deadline, comes from the caller's authorized read. */
-  async answer(params: URLSearchParams, task: string, open: OpenStore, read: Read, signal?: AbortSignal) {
+  async answer(params: URLSearchParams, task: string, open: OpenStore, read: Read, signal?: AbortSignal,
+      cancelled?: () => void) {
+    const checkAbort = () => {
+      if (!signal?.aborted) return
+      cancelled?.()
+      signal.throwIfAborted()
+    }
     const fresh = async () => {
-      signal?.throwIfAborted()
+      checkAbort()
       const { response, user } = await read()
       return revised(response, user)
     }
     const after = params.get("after"), wait = params.get("wait")
     if (!after || !wait) return (await fresh()).response
     const project = params.get("project") || "default"
-    signal?.throwIfAborted()
+    checkAbort()
     // Take the marker before the first full read, so a change between reads is seen at the next poll.
     let seen = await mark(open, project, task, this.now())
     const initial = await fresh(), { status, revision, user } = initial
@@ -81,7 +87,7 @@ export class DirectJobWaits {
         const interval = this.interval(poll)
         if (!(interval > 0) || !Number.isFinite(interval)) throw new RangeError("invalid job poll interval")
         await this.pause(Math.min(interval, remaining), signal)
-        signal?.throwIfAborted()
+        checkAbort()
         if (this.now() >= deadline) break
         const next = await mark(open, project, task, this.now())
         if (next === seen) continue

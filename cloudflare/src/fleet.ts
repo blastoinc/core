@@ -46,6 +46,7 @@ import { WORK_TYPES, defaultTiers, effective, candidates, resolveRoute, isPaid, 
 import { taskTitle } from "./titles"
 import { resolveVoice, updateVoice } from "./voice"
 import { ensureReview, updateReviews, type ReviewJob } from "./review"
+import { launchWorkerContainer } from "./container_launch"
 import type { BrokerEffects } from "./sso"
 
 type Data = Record<string, any>
@@ -158,6 +159,7 @@ export function transition(action: string, status: string) {
 }
 const reject = (lang: Language) => (status: number) => Response.json({ ok: false, error: t("rejected", lang) }, { status })
 const json = (data: unknown) => Response.json(data, { headers: { "Cache-Control": "no-store" } })
+let dependencyStatuses: string[] | undefined
 const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10)
 function usageWindow(record: Data | undefined, now: number) {
   const day = utcDay(now)
@@ -976,12 +978,7 @@ export class Fleet {
   get containerBinding() { return this.env.CORE_CONTAINER ?? this.env.FOREMAN_CONTAINER }
 
   async launch(node: Data, url: URL, token: string) {
-    const binding = this.containerBinding!
-    await binding.get(binding.idFromName(node.node_id)).launch({
-      CORE_URL: url.origin, BLASTO_NODE_WORKER_TOKEN: token, BLASTO_NODE_ID: node.node_id,
-      BLASTO_NODE_LABELS: node.labels.join(","), CORE_PROVIDERS: node.providers.join(","),
-      BLASTO_NODE_MAX_JOBS: String(node.max_concurrency), BLASTO_NODE_REPO: node.repo || "",
-    })
+    await launchWorkerContainer(this.env, node, url.origin, token)
   }
 
   private beginLogin(url: URL, id: string) {
@@ -1390,7 +1387,7 @@ export class Fleet {
     return Object.values<Data>(s.schedules ?? {})
   }
 
-  async schedule(url: URL, method: string, data: Data, current: string, user?: User, blocked = false) {
+  async schedule(url: URL, method: string, data: Data, current: string, user?: User, blocked = false, due?: number) {
     const automatic = !user
     const id = url.pathname.split("/")[4]
     const prior: Data | undefined = method === "POST" && url.pathname.endsWith("/run")
@@ -1399,6 +1396,7 @@ export class Fleet {
     const body = prior && schedules.submission(prior)
     const command = body && control(endpoint, "POST", body)
     const prepared = command && await prepare(command)
+    const slot = due === undefined ? undefined : { due, id: await hash(JSON.stringify(["schedule-run", id, due])) }
     // Reload after hashing. Never submit a stale task or overwrite intervening queue changes.
     const execute = () => {
       const { s } = this.read()
@@ -1426,10 +1424,13 @@ export class Fleet {
           throw error
         }
       }
-      const response = automatic
-        ? Response.json({ run: schedules.fire(s, s.schedules?.[id], now, false, submit) })
-        : schedules.route(s, user, current, Object.hasOwn(users, current) ? users[current].created_at : null,
-          method, url, data, now, submit)
+      if (automatic) {
+        const run = schedules.fire(s, s.schedules?.[id], now, false, submit, slot)
+        if (run) this.write(JSON.stringify(s))
+        return Response.json({ run })
+      }
+      const response = schedules.route(s, user, current, Object.hasOwn(users, current) ? users[current].created_at : null,
+        method, url, data, now, submit)
       if (method !== "GET") this.write(JSON.stringify(s))
       return response
     }
@@ -1547,7 +1548,7 @@ export class Fleet {
     return Number.isFinite(deadline) ? deadline : Infinity
   }
 
-  expireStaleLeases() {
+  expireStaleLeases(unfinished: string[] = []) {
     this.initialize()
     const execute = () => {
       const { before, s } = this.read()
@@ -1555,7 +1556,13 @@ export class Fleet {
       const now = Date.now() / 1000
       const ttl = this.ttl()
       const all = Object.values<Data>(s.queues ?? {}).flatMap(queue => Object.values<Data>(queue))
+      const previous = Object.entries<Data>(s.nodes).map(([id, node]) =>
+        ({ node, drained: node.drained, more: unfinished.includes(id) }))
       recoverOfflineWorkers(s, all, now, ttl, expire, release)
+      // A bounded pass can leave leases for the next page. Keep the worker offline and eligible
+      // for another pass until its last lease has been considered.
+      for (const { node, drained, more } of previous)
+        if (allows("recoveryContinues", { more, revoked: !!node.revoked })) node.drained = drained
       for (const j of all) if (leaseExpired(j.lease_expires_at, now)) expire(j, now)
       const after = JSON.stringify(s)
       if (after !== before) this.write(after)
@@ -2211,7 +2218,7 @@ export class Fleet {
           depends_on: dependencies = [],
         } = raw
         valid(
-          safe(id) &&
+          safe(id) && holds("taskIdWidth", id) &&
             prompt.trim() &&
             (raw.title == null || typeof raw.title === "string") &&
             stream.trim() &&
@@ -2470,7 +2477,10 @@ export class Fleet {
           const project = j.project ?? "default"
           if (full.has(project) || j.status !== "waiting") continue
           const queue = queues[project]
-          if (j.depends_on?.some((id: string) => !["review", "completed"].includes(queue[id]?.status))) continue
+          if (j.depends_on?.length) {
+            const ready = dependencyStatuses ??= ask("jobDependencyStatuses", "").split(" ").filter(Boolean)
+            if (j.depends_on.some((id: string) => !ready.includes(queue[id]?.status ?? this.state.archivedDependency?.(project, id) ?? ""))) continue
+          }
           if (!canRun(n, j, current)) continue
           const homes = s.workspaceHomes ??= {} // workspace -> the worker that last ran it
           const routed = isRouted(j)

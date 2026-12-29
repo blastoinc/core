@@ -1,6 +1,6 @@
 // Core's request handler on the database: one request, its own state, one write at the end.
 import { Access } from "../access"
-import { allows, decide, holds, verdict } from "../blasto-policy"
+import { allows, ask, decide, holds, verdict } from "../blasto-policy"
 import { cookie, hash, type Session } from "../auth"
 import { BrowserSessions, browserFrames } from "../browser"
 import { ComponentUpdates } from "../component_updates"
@@ -11,6 +11,7 @@ import { notifier, type MailState, type Notify } from "../email"
 import { jobTombstone, type Fleet, type GitHubPullHooks } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
+import { stageContainer, stageContainerStop } from "./containers"
 import { resolveLanguage, type Language } from "../languages"
 import { authEffects } from "./auth_effects"
 import { dashboard } from "./dashboard"
@@ -20,8 +21,13 @@ import { databaseGithubBrowser } from "./github_browser"
 import { introspectFromStore } from "./identity"
 import { readJobDetail } from "./job_detail"
 import { DirectJobWaits } from "./job_waits"
-import { drain, outboxFor, renewFirst, type Effect } from "./outbox"
+import { outboxFor, renewFirst, type Effect } from "./outbox"
+import { licenseKeys } from "./license_keys"
+import { carriesUpdateReport } from "../worker_updates"
+import { publishOutbox, type QueuedOutbox } from "./outbox_queue"
 import { workOn } from "./request"
+import { withDirectActivity } from "./reverse_freeze"
+import { reverseSource } from "./reverse_source"
 import { databaseSso } from "./sso"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
 import { syncHeartbeat } from "./sync_service"
@@ -62,30 +68,6 @@ type DeferredRequest = {
   connection?: OAuthReceipt<PendingConnection>
   hubOAuth?: OAuthReceipt<HubOAuthPending>
   hubProvider?: HubProviderTarget & { current?: string }
-}
-
-/** What the Durable Object keeps beside its tables and the handler still reads: the license record and the machine it was activated on. */
-function licenseKeys(store: Store, tenant: string, later: (what: string) => never) {
-  const column = (key: string) => key === "blasto-license" ? "data" : key === "machine-hash" ? "machine_hash" : later("the stored value " + key)
-  return {
-    async get(key: string) {
-      const name = column(key), [row] = await store.query("SELECT machine_hash, data FROM core_licenses WHERE tenant_id=?", [tenant])
-      if (!row) return undefined
-      return (name === "data" ? JSON.parse(String(row.data)) : row.machine_hash) ?? undefined
-    },
-    /** The statements that save a value. */
-    saving(key: string, value: unknown): Statement[] {
-      const name = column(key)
-      return [
-        insertIfAbsent(store.dialect, "core_licenses", ["tenant_id"], { tenant_id: tenant, machine_hash: null, data: "null" }),
-        { sql: "UPDATE core_licenses SET " + name + "=?, revision=revision+1 WHERE tenant_id=?",
-          params: [name === "data" ? JSON.stringify(value) : String(value), tenant] },
-      ]
-    },
-    async put(key: string, value: unknown) {
-      await store.atomic(this.saving(key, value))
-    },
-  }
 }
 
 // The text an agent is writing lives in core_job_live between a worker's heartbeat and the next read of its job.
@@ -131,6 +113,13 @@ async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
   await renewFirst(env, new URL(request.url).origin, fleet => fleet.claimOwner(token, digest, asked))
 }
 
+// Distinguish an interrupted upload from an I/O failure during a database write.
+class InterruptedUpload extends Error {}
+async function readBody(request: Request) {
+  try { return await request.arrayBuffer() }
+  catch (cause) { throw new InterruptedUpload("request body unavailable", { cause }) }
+}
+
 /**
  * Answer one request from the database. `kind` is the route, as the storeRoute rule names it.
  *
@@ -144,7 +133,7 @@ async function renewSecrets(request: Request, env: Env, body?: ArrayBuffer) {
  */
 async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string,
     reader = { user: "" }, deferred?: DeferredRequest, acceptWorkspace?: (execution: WorkspaceExecution) => void): Promise<Response> {
-  const body = kind !== "telemetry" && request.body ? await request.arrayBuffer() : undefined
+  const body = kind !== "telemetry" && request.body ? await readBody(request) : undefined
   let telemetryBody: Promise<ArrayBuffer | undefined> | undefined
   const withBody = (bytes?: ArrayBuffer) => new Request(request.url, {
     method: request.method, headers: request.headers, body: bytes?.slice(0),
@@ -160,6 +149,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       throw refusal.error ??= new StorageUnavailable(what + " is not answered from the database yet")
     }
     const keys = licenseKeys(store, env.LICENSE_TENANT_ID?.trim() || "owner", later), path = new URL(request.url).pathname
+    const heartbeat = kind === "heartbeat" ? heartbeatScope(path, request.headers.get("Authorization"), body) : undefined
     const storage = only<DurableObjectStorage>({ get: (key: string) => keys.get(key), put: (key: string, value: unknown) => keys.put(key, value) }, later, "storage")
     // One for the whole request, and one verdict: a second run does not ask Blasto Admin again.
     const licensing = deferred?.licensing ?? new Licensing(env, storage, true)
@@ -171,12 +161,13 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       return await licensing.gate(lang) ?? await introspectFromStore(withBody(body), env, store)
     }
     const outbox = outboxFor(env, store)
-    let last: Fleet | undefined, queue: string[] = [], subscription: string | undefined
+    let last: Fleet | undefined, queue: QueuedOutbox[] = [], subscription: string | undefined
     // Existing remote records without an explicit master key were sealed using the Durable Object ID.
     const mark = ["remote", "onepassword-read"].includes(kind) ? (await store.query("SELECT v FROM core_meta WHERE k=?", [MOVED]))[0] : undefined
     const remoteId = mark ? String(JSON.parse(String(mark.v)).object_id ?? "") : ""
     const github = { refresh: undefined as (() => Promise<unknown>) | undefined }
     const workspace = { execution: undefined as WorkspaceExecution | undefined }
+    const scheduleId = kind === "schedule" ? JSON.parse(ask("scheduleRoute", request.method + " " + path)).id || undefined : undefined
     const ticket = crypto.randomUUID()
     const signIn = holds("storeAuthRuntime", kind)
     const connectorSettings = kind === "connector-local"
@@ -188,7 +179,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       refusal.error = undefined
       github.refresh = undefined
       workspace.execution = undefined
-      const projects = new Set<string>(), staged = new Map<string, unknown>(), waiting: string[] = []
+      const projects = new Set<string>(), staged = new Map<string, unknown>(), waiting: QueuedOutbox[] = []
       const outboxEffects: { effect: Effect, key: string }[] = []
       let subscribed: string | undefined
       let admission = false, providerPause: unknown
@@ -313,7 +304,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         } : {}),
         ...(kind === "telemetry" ? {
           readIntake: async () => {
-            telemetryBody ??= request.body ? request.arrayBuffer() : Promise.resolve(undefined)
+            telemetryBody ??= request.body ? readBody(request) : Promise.resolve(undefined)
             return intakeBody(withBody(await telemetryBody))
           },
           admitTelemetry: async (current: string) => {
@@ -419,6 +410,17 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
           if (kind !== "secrets" && !connectorSettings)
             afterwards({ topic: "oauth", payload: { origin, user } }, "oauth:" + user)
         },
+        launchContainer: async (node: Record<string, unknown>, owner: string, origin: string, token: string) => {
+          const id = String(node.node_id)
+          unit.beside(await stageContainer(store, env, id, owner, origin, token))
+          afterwards({ topic: "container-launch", payload: { node: id } }, "container-launch:" + id)
+        },
+        stopContainer: async (node: string) => {
+          const change = await stageContainerStop(store, node, !!fleet.containerBinding)
+          if (!change.length) return
+          unit.beside(change)
+          afterwards({ topic: "container-stop", payload: { node } }, "container-stop:" + node)
+        },
       }, later, "host")
       let answer: Response
       try {
@@ -439,14 +441,14 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       for (const { effect, key } of outboxEffects) {
         const { id, statement } = await outbox.queue(effect, key)
         unit.beside([statement])
-        waiting.push(id)
+        waiting.push({ id, topic: effect.topic })
       }
       unit.beside(changeMarkers(store.dialect, projects))
       queue = waiting
       subscription = subscribed
       last = fleet
       return answer
-    }, { intake: kind === "telemetry" || kind === "intake" }, signIn ? ["sso"] : [], !signIn, connectionList ? CONNECTION_LIST_SECTIONS : [])
+    }, { scheduleId, heartbeat, intake: kind === "telemetry" || kind === "intake" }, signIn ? ["sso"] : [], !signIn, connectionList ? CONNECTION_LIST_SECTIONS : [])
     const attempt = async () => {
       const answer = await run()
       if (!(answer instanceof Response)) {
@@ -458,7 +460,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     const execute = () => modelCalls ? modelCalls.respond(attempt) : attempt()
     const response = await auth.respond(() => broker ? broker.respond(execute) : execute())
     // Start on the queued work now. What does not get done here is found by the clock.
-    if (queue.length) exec.waitUntil(drain(env, queue).catch(error => console.error("outbox", String(error))))
+    if (queue.length) exec.waitUntil(publishOutbox(env, queue).catch(() => console.error("outbox could not start")))
     if (response.ok && github.refresh) exec.waitUntil(github.refresh().catch(() => {
       console.error("GitHub repository cache refresh failed")
     }))
@@ -466,13 +468,22 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     // A heartbeat that is lost costs one update of the text, not the lease it renewed.
     if (kind === "heartbeat" && last) await keepLiveText(store, path, last).catch(error => console.error("live text", String(error)))
     if (subscription !== undefined) return projectEvents(() => openStore(env), subscription,
-      verdict<{ pollMs: number; closeMs: number }>("dashboardTiming", { route: "events" }), request.signal)
+      verdict<{ pollMs: number; closeMs: number }>("dashboardTiming", { route: "events" }), request.signal,
+      poll => withDirectActivity(() => openStore(env), "request", exec, poll))
     return response
   } finally {
     await auth.release().catch(() => console.error("cannot release owner setup claim"))
     await broker?.release().catch(() => console.error("cannot release broker policy claim"))
     await store.close()
   }
+}
+
+function heartbeatScope(path: string, authorization: string | null, body?: ArrayBuffer) {
+  let report: unknown
+  try { report = JSON.parse(new TextDecoder().decode(body) || "{}") } catch { return }
+  if (!report || typeof report !== "object" || Array.isArray(report) || carriesUpdateReport(report)) return
+  const token = authorization?.startsWith("Bearer ") ? authorization.slice(7).split(".")[0] : ""
+  return { node: path.split("/")[3] ?? "", token }
 }
 
 /**
@@ -489,44 +500,61 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   if (down) return storageFailure(down)
   if (kind === "later" || kind === "move") return storageFailure(new StorageUnavailable(request.method + " " + url.pathname + " is not answered from the database yet"))
   try {
-    if (kind === "job" || kind === "job-wait") {
-      const task = url.pathname.split("/")[3] ?? ""
-      return await jobWaits.answer(url.searchParams, task, () => openStore(env), async () => {
-        const reader = { user: "" }
-        const response = await respond(request, env, exec, "job", reader)
-        return { response, user: reader.user }
-      }, request.signal)
-    }
-    if (["github-repos", "github-pulls", "vcs", "connections-oauth", "hub-oauth", "hub-provider", "onepassword-read", "storage-io", "update-read", "update-write", "component-write", "remote"].includes(kind)) {
-      const deferred: DeferredRequest = { effects: requestEffects() }
-      if (kind === "remote" && env.STORAGE_BUCKET) deferred.frames = remoteFrameObjects(env.STORAGE_BUCKET, deferred.effects.run)
-      return await deferred.effects.respond(() => respond(request.clone(), env, exec, kind, undefined, deferred))
-    }
-    if (kind === "browser-stream" && url.searchParams.get("format") === "sse") {
-      url.searchParams.delete("format")
-      const read = () => respond(new Request(url, { headers: request.headers, signal: request.signal }), env, exec, kind)
-      const first = await read()
-      if (!first.ok) return first
-      let buffered: Response | undefined = first
-      return browserFrames(async () => {
-        if (request.signal.aborted) return null
-        if (await serves(env) !== "database") return null
-        const frame = buffered ?? await read()
-        buffered = undefined
-        return frame.ok ? frame.json<Record<string, unknown>>() : null
-      })
-    }
-    if (kind === "workspaces") {
-      const accepted = { execution: undefined as WorkspaceExecution | undefined }
-      const response = await respond(request, env, exec, kind, undefined, undefined, execution => { accepted.execution = execution })
-      return accepted.execution ? await finishWorkspaceExecution(env, accepted.execution) : response
-    }
-    return await respond(request, env, exec, kind)
+    if (kind === "reverse-source") return await reverseSource(request, env)
+    return await withDirectActivity(() => openStore(env), "request", exec, (tracked, uncertain, cancelled) =>
+      admittedRequest(request, env, tracked, kind, url, cancelled).catch(error => {
+        if (error instanceof InterruptedUpload) {
+          cancelled()
+          throw error.cause
+        }
+        if (error instanceof StorageUnavailable && error.cause !== undefined) uncertain()
+        return directFailure(error)
+      }))
   } catch (error) {
-    if (error instanceof RequestEffectChanged) return storageFailure(new Conflict("revision"))
-    if (error instanceof Conflict || error instanceof StorageUnavailable) return storageFailure(error)
-    // State the request could not be given: the rule that widens what is loaded said stop.
-    if (error instanceof NotLoaded) return storageFailure(new StorageUnavailable(error.message, error))
-    throw error
+    return directFailure(error)
   }
+}
+
+async function admittedRequest(request: Request, env: Env, exec: ExecutionContext, kind: string, url: URL, cancelled: () => void) {
+  if (kind === "job" || kind === "job-wait") {
+    const task = url.pathname.split("/")[3] ?? ""
+    return await jobWaits.answer(url.searchParams, task, () => openStore(env), async () => {
+      const reader = { user: "" }
+      const response = await respond(request, env, exec, "job", reader)
+      return { response, user: reader.user }
+    }, request.signal, cancelled)
+  }
+  if (["github-repos", "github-pulls", "vcs", "connections-oauth", "hub-oauth", "hub-provider", "onepassword-read", "storage-io", "update-read", "update-write", "component-write", "remote"].includes(kind)) {
+    const deferred: DeferredRequest = { effects: requestEffects() }
+    if (kind === "remote" && env.STORAGE_BUCKET) deferred.frames = remoteFrameObjects(env.STORAGE_BUCKET, deferred.effects.run)
+    return await deferred.effects.respond(() => respond(request.clone(), env, exec, kind, undefined, deferred))
+  }
+  if (kind === "browser-stream" && url.searchParams.get("format") === "sse") {
+    url.searchParams.delete("format")
+    const read = () => respond(new Request(url, { headers: request.headers, signal: request.signal }), env, exec, kind)
+    const first = await read()
+    if (!first.ok) return first
+    let buffered: Response | undefined = first
+    return browserFrames(async () => {
+      if (request.signal.aborted) return null
+      if (await serves(env) !== "database") return null
+      const frame = buffered ?? await withDirectActivity(() => openStore(env), "request", exec, read)
+      buffered = undefined
+      return frame.ok ? frame.json<Record<string, unknown>>() : null
+    })
+  }
+  if (kind === "workspaces") {
+    const accepted = { execution: undefined as WorkspaceExecution | undefined }
+    const response = await respond(request, env, exec, kind, undefined, undefined, execution => { accepted.execution = execution })
+    return accepted.execution ? await finishWorkspaceExecution(env, accepted.execution) : response
+  }
+  return respond(request, env, exec, kind)
+}
+
+function directFailure(error: unknown) {
+  if (error instanceof RequestEffectChanged) return storageFailure(new Conflict("revision"))
+  if (error instanceof Conflict || error instanceof StorageUnavailable) return storageFailure(error)
+  // State the request could not be given: the rule that widens what is loaded said stop.
+  if (error instanceof NotLoaded) return storageFailure(new StorageUnavailable(error.message, error))
+  throw error
 }

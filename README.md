@@ -680,7 +680,8 @@ otherwise. Set `BLASTO_NATIVE_STORAGE=0` to always use the Python packages.
 
 S3-compatible endpoints stay HTTPS unless you set `allow_http_endpoint` to
 `"true"`. Use that only for an internal MinIO or similar service, for example
-the optional Compose `minio` profile at `http://minio:9000`.
+the optional Compose `minio` profile at `http://minio:9000`. The
+[self-hosting guide](docs/self-hosting.md) shows how to make its first bucket.
 
 The optional `node` object backend stores replicas on healthy `file_server`
 nodes. Core hashes each key, writes the configured replica count (2 when at

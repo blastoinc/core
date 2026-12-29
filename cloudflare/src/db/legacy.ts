@@ -1,5 +1,6 @@
-import { ask, decide, verdict } from "../blasto-policy"
+import { allows, ask, decide, verdict } from "../blasto-policy"
 import type { SqlValue, Statement, Store } from "./store"
+import type { Config } from "../storage"
 
 // The move of the Durable Object's state into the core_ tables. blasto/storage.blasto decides where
 // each piece goes (storeHome), which names and records can be read (storeNames, storeSound), what
@@ -22,11 +23,21 @@ export type Legacy = {
   pending?: { id: string, worker: string, kind: string, data: string }[]
   /** Direct storage keys: the license, the machine hash and local object parts. */
   kv?: Record<string, any>
+  checkpointHistory?: LegacyCheckpoint[]
   /**
    * What the Durable Object held only in memory when it froze, at the time `at` in milliseconds:
    * the text agents were writing, by node and lease, and the last report of each sync worker.
    */
   live?: { at: number, partials?: Record<string, Record<string, string>>, synced?: Record<string, any> }
+}
+
+export type LegacyCheckpoint = { id: string; source: string; storage: Config;
+  record: { id: string; scope_id: string; saved_at: number; object_key?: string } }
+
+export function localCheckpointObjectKey(storage: Config | undefined, key: unknown) {
+  if (storage?.objects !== "local" || typeof key !== "string" || !key) return
+  const prefix = text(storage.prefix).replace(/\/$/, "")
+  return (prefix && prefix + "/") + key
 }
 
 /**
@@ -145,11 +156,13 @@ function hex(digest: ArrayBuffer) {
  * `skipped`. Throws LegacyUnknown for a document field, credentials key, storage key or table
  * that has no home.
  */
-export async function legacyRows(source: Legacy, seal: (value: unknown) => Promise<unknown>, tables: string[] = []) {
+export async function legacyRows(source: Legacy, seal: (value: unknown) => Promise<unknown>, tables: string[] = [],
+    historicalTextObjects: Iterable<string> = []) {
   const rows: Row[] = [], skipped: string[] = [], doc = source.doc ?? {}, tenant = source.tenant || "owner"
   let section = "base"
   /** The keys of stored objects that hold a checkpoint, which is text. */
-  const checkpoints = new Set<string>()
+  const checkpoints = new Set(historicalTextObjects)
+  const heads = new Set<string>()
   const add = (table: string, row: Record<string, SqlValue>, parent?: Row) => {
     const item: Row = { table, row, section, parent }
     rows.push(item)
@@ -412,6 +425,9 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
         const rest = key.slice(args[0].length), mine = args[0] === "checkpoint:", cut = mine ? -1 : rest.indexOf(":")
         const owner_user_id = mine ? "owner" : decode("cred", key, rest.slice(0, cut)), scope_id = rest.slice(cut + 1)
         const id = text(value.id) || "legacy:" + await sha256(key)
+        if (!allows("storeCheckpoint", { kind: "pointer", scope: scope_id, recordScope: value.record?.scope_id }))
+          throw new LegacyUnknown("cred", key, "malformed")
+        heads.add(id)
         add("core_checkpoints", {
           id, owner_user_id, scope_id, created_at: ms(value.record?.saved_at) ?? 0, object_key: opt(value.record?.object_key), data: J(value),
         })
@@ -460,6 +476,13 @@ export async function legacyRows(source: Legacy, seal: (value: unknown) => Promi
     }
 
   // Direct storage: the license and the parts of locally stored objects.
+  section = "base"
+  for (const { id, record, storage } of source.checkpointHistory ?? []) {
+    if (!heads.has(id)) add("core_checkpoints", { id, owner_user_id: "", scope_id: record.scope_id,
+      created_at: ms(record.saved_at) ?? 0, object_key: opt(record.object_key), data: J({ id, record, storage }) })
+    const key = localCheckpointObjectKey(storage, record.object_key)
+    if (key) checkpoints.add(key)
+  }
   const kv = source.kv ?? {}, objects = new Map<string, [number, string][]>()
   const stored = Object.keys(kv).filter(key => route("kv", key)[0] === "object")
   named("object", "kv", "", stored)

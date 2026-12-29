@@ -7,6 +7,7 @@
 //
 // See docs/data-migrations.md for the whole procedure. Needs Node 20 or later and no packages.
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { randomUUID } from "node:crypto"
 import { setTimeout as sleep } from "node:timers/promises"
 
 const HELP = `Usage: node scripts/migrate-to-mysql.mjs --url <core url> --target mysql|d1 [options]
@@ -15,7 +16,7 @@ const HELP = `Usage: node scripts/migrate-to-mysql.mjs --url <core url> --target
   --dry-run           Show what would move and stop. Core is not frozen and nothing is written.
   --resume            Continue a move that stopped. Core must still be frozen.
   --verify            Only compare the database with the Durable Object. Core must be frozen.
-  --reverse           Write the database back into the Durable Object. Not available in this release.
+  --reverse           Restore the verified database into the frozen original Durable Object.
   --skip-backup       Do not write the encrypted backup to the object store first.
   --unfreeze          Let Core serve from the Durable Object again, then stop.
   --state <file>      Where progress is kept. Default: core-migration-state.json
@@ -46,11 +47,7 @@ export async function migrate(chosen, call, { log = console.log, wait = sleep, s
     if (!allowed.includes(answer.status)) throw new Error(name + " answered " + answer.status + ": " + JSON.stringify(answer.body))
     return answer.body
   }
-  if (chosen.reverse) {
-    log("--reverse is not available in this release: the Worker still serves from the Durable Object, so there is nothing to write back.")
-    log("To go back before the next release, run with --unfreeze.")
-    return 2
-  }
+  if (chosen.reverse) return reverseMigration(chosen, call, { log, wait })
   if (!DATABASES[chosen.target]) throw new Error("--target must be mysql or d1")
   let status = await step("GET", "status")
   if (status.database !== DATABASES[chosen.target])
@@ -127,6 +124,78 @@ export async function migrate(chosen, call, { log = console.log, wait = sleep, s
   log("Verified: " + plan.total + " rows match, and " + secrets.checked + " encrypted secrets read back.")
   if (marked === false) log("The database is not marked as holding Core's data, because it also holds rows the move did not write. A Worker will not answer from it. Move into an empty database to get the mark.")
   log("Core is still frozen. Deploy the release that serves from the database, or go back with --unfreeze.")
+  return 0
+}
+
+/** Drive a reverse handoff with authenticated worker endpoints. The target receipts are durable progress. */
+export async function reverseMigration(chosen, call, { log = console.log, wait = sleep } = {}) {
+  const backend = chosen.target
+  if (!Object.hasOwn(DATABASES, backend)) throw new Error("--target must be mysql or d1")
+  if (chosen.unfreeze) throw new Error("Finish reverse verification before requesting a separate thaw.")
+  const step = async (method, name, body) => {
+    const answer = await call(method, name, body)
+    if (answer.status !== 200) throw new Error(name.split("?")[0] + " answered HTTP " + answer.status + ".")
+    return answer.body
+  }
+  const target = await step("GET", "status")
+  if (target.database !== DATABASES[backend] || !target.frozen || target.in_flight !== 0 || !target.object_id ||
+      !Number.isSafeInteger(target.frozen_at) || target.frozen_at <= 0) throw new Error("The verified original destination is unavailable.")
+  const expected = { object_id: target.object_id, frozen_at: target.frozen_at }
+  const query = new URLSearchParams({ backend, object_id: expected.object_id, forward_frozen_at: String(expected.frozen_at) })
+  let gate = await step("GET", "reverse-freeze?" + query)
+  const matches = () => gate.dialect === backend && gate.object_id === expected.object_id && gate.forward_frozen_at === expected.frozen_at
+  if (!matches()) throw new Error("The database and the original destination do not have the same verified move.")
+  if (chosen["dry-run"]) {
+    log("The verified " + backend + " database is ready for reverse planning. Freeze state is " + gate.state + ".")
+    return 0
+  }
+  if ((chosen.verify && gate.state !== "frozen") || (chosen.resume && gate.state === "open"))
+    throw new Error("There is no matching reverse freeze to continue or verify.")
+  if (!chosen.verify && !chosen.resume && gate.state !== "open") throw new Error("A reverse freeze is already in progress. Run again with --resume.")
+
+  const id = gate.id ?? randomUUID(), patience = Number(chosen.drain ?? 120)
+  if (!Number.isSafeInteger(patience) || patience < 0) throw new Error("--drain must be a nonnegative whole number of seconds.")
+  for (let waited = 0; gate.state !== "frozen"; waited++) {
+    gate = await step("POST", "reverse-freeze", { backend, expected, id })
+    if (!matches() || gate.id !== id) throw new Error("The reverse freeze changed.")
+    if (gate.state === "frozen") break
+    if (gate.state !== "draining" || waited >= patience)
+      throw new Error("The database still has activities in flight. The freeze is retained. Run again with --resume.")
+    await wait(1000)
+  }
+  if (gate.id !== id || gate.in_flight !== 0 || !Number.isSafeInteger(gate.frozen_at) || gate.frozen_at < expected.frozen_at)
+    throw new Error("The reverse freeze did not drain completely.")
+  const proof = { backend, expected, freeze: { id, object_id: expected.object_id, frozen_at: gate.frozen_at } }
+  if (chosen.verify) {
+    const receipt = await step("POST", "reverse-verify", proof)
+    if (!receipt?.plan_id || !Number.isSafeInteger(receipt.next_page) || receipt.next_page < 1 ||
+        typeof receipt.last_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(receipt.last_sha256))
+      throw new Error("The destination did not confirm verifying a rollback plan.")
+    log("Verified " + receipt.next_page + " staged rollback pages. Both stores are still frozen.")
+    return 0
+  }
+
+  const { envelope, pages } = await step("POST", "reverse-plan", proof)
+  if (!envelope?.id || !envelope.salt || !envelope.manifest || !Number.isSafeInteger(pages) || pages < 1)
+    throw new Error("The database returned an invalid encrypted rollback plan.")
+  const receiptFor = (receipt, min, max) => receipt?.plan_id === envelope.id &&
+    Number.isSafeInteger(receipt.next_page) && receipt.next_page >= min && receipt.next_page <= max &&
+    typeof receipt.last_sha256 === "string" && /^[a-f0-9]{64}$/.test(receipt.last_sha256)
+  for (let index = 0; index < pages;) {
+    const page = await step("POST", "reverse-page", { ...proof, plan_id: envelope.id, index, salt: envelope.salt })
+    if (page.index !== index || page.plan_id !== envelope.id || typeof page.ciphertext !== "string" || !page.ciphertext)
+      throw new Error("The database returned a different rollback page.")
+    const receipt = await step("POST", "reverse-stage", { ...proof, envelope, index, ciphertext: page.ciphertext })
+    if (!receiptFor(receipt, index + 1, pages)) throw new Error("The destination returned an invalid rollback receipt.")
+    index = receipt.next_page
+    log("Staged " + index + " of " + pages + " rollback pages.")
+  }
+  const receipt = await step("POST", "reverse-verify", proof)
+  if (!receiptFor(receipt, pages, pages)) throw new Error("The destination did not verify the complete rollback plan.")
+  const applied = await step("POST", "reverse-apply", { ...proof, receipt })
+  if (!["applied", "duplicate"].includes(applied.action) || !receiptFor(applied.receipt, pages, pages) ||
+      applied.receipt.last_sha256 !== receipt.last_sha256) throw new Error("The destination did not confirm applying the verified plan.")
+  log("Restored " + pages + " verified rollback pages. Both stores are still frozen.")
   return 0
 }
 

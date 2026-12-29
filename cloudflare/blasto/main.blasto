@@ -1,6 +1,6 @@
 import { aiCaller, aiRoute, aiFailure, aiChatSpeed, aiChatReply, aiOpportunity, aiTurn } from "./ai_route.blasto";
 import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryDatabaseWindow, telemetryEdge } from "./intake.blasto";
-import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, partialText, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, submissionMaintenance, submissionIdAvailable, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
+import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, partialText, jobTombstone, tombstoneLive, jobArchiveTerminal, jobArchivePlan, jobDependencyStatuses, lateCompletion, lostLease, recoveryMode, recoveryContinues, submissionMaintenance, submissionIdAvailable, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 import { assetCache, assetSeen, authorize, accessHandles, chatSetting, theme, themeCookie } from "./access.blasto";
@@ -10,12 +10,12 @@ import { licenseAnswer, licenseClear, licenseFailure, licenseTime, licenseRoute,
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { cloudMode, cloudSetup, cloudSeats, cloudCheck, cloudStorage, storageTarget, storagePolicy, storageConfig, objectKey, plainScope, checkpointLookup, checkpointEligible, replicaCount, storeBackend, storeConfigSelection, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, storeGitHubCacheChange, storeAuthRuntime, storeProviderAdmission, dashboardTiming, dashboardPage, dashboardCursor, dashboardPageTail, dashboardNext, cutoverMark, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
+import { cloudMode, cloudSetup, cloudSeats, cloudCheck, cloudStorage, storageTarget, storeCheckpoint, reverseAuxiliary, reverseGateValidity, reverseFreezeStep, reverseProof, reverseTransportInput, reverseRequestSize, reverseRowLayout, reversePageRows, reverseTargetStep, reversePlanTables, reversePlanStep, taskIdWidth, storagePolicy, storageConfig, objectKey, plainScope, checkpointLookup, checkpointEligible, replicaCount, storeBackend, storeConfigSelection, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, storeGitHubCacheChange, storeAuthRuntime, storeProviderAdmission, dashboardTiming, dashboardPage, dashboardCursor, dashboardPageTail, dashboardNext, cutoverMark, recoveryWindow, outboxDisposition, outboxBatch, outboxQueue, outboxQueueLane, outboxQueueId, outboxQueueDelay, containerStep, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileAttempt, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, githubBrowser, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
 import { signupReply, offlineInvite, signupLease } from "./signup.blasto";
-import { scheduleRoute, scheduleTrigger, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
+import { scheduleRoute, scheduleDue, scheduleTrigger, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
 import { contextScrub, importLimits, importFile, importZip, importFormat, importAuthor, importCandidate, importCommit, importChoice, contextRoute, contextEntry, contextMerge, globalContextAdmin, contextPlan, contextEpoch, contextWrite, contextVisible, contextPeer, contextCard, contextMemory, contextBudget, peerUrl, learnsFromJob } from "./context.blasto";
 import {
     parsed, text, given, isList, isText, units, item, whole, filled, trimmedSize, choice, alnum, within
@@ -870,6 +870,11 @@ test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/met
 test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/migration/copy\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "copy");
 test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/migration/verify\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "verify");
 test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/migration/export\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "export");
+test(cutoverGate("{\"\":\"o7\",\"/kind\":\"s7:request\",\"/reverse_source\":\"t\",\"/frozen\":\"f\",\"/method\":\"s3:GET\",\"/path\":\"s29:/api/migration/reverse-freeze\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "reverse-freeze");
+test(cutoverGate("{\"\":\"o7\",\"/kind\":\"s7:request\",\"/reverse_source\":\"t\",\"/frozen\":\"f\",\"/method\":\"s4:POST\",\"/path\":\"s27:/api/migration/reverse-plan\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "reverse-plan");
+test(cutoverGate("{\"\":\"o7\",\"/kind\":\"s7:request\",\"/reverse_source\":\"t\",\"/frozen\":\"f\",\"/method\":\"s4:POST\",\"/path\":\"s27:/api/migration/reverse-page\",\"/configured\":\"i40\",\"/match\":\"f\"}") === "denied");
+test(cutoverGate("{\"\":\"o7\",\"/kind\":\"s7:request\",\"/reverse_source\":\"t\",\"/frozen\":\"f\",\"/method\":\"s3:GET\",\"/path\":\"s27:/api/migration/reverse-plan\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "off");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s4:POST\",\"/path\":\"s29:/api/migration/reverse-freeze\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "off");
 test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/migration/copy\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "off");
 test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/migration/status\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "off");
 test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s6:DELETE\",\"/path\":\"s21:/api/migration/freeze\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "off");
@@ -896,6 +901,149 @@ test(storeValues("d1") === "100");
 test(storeValues("mysql") === "100");
 test(storeValues("postgres") === "0");
 test(storeValues("") === "0");
+test(reverseAuxiliary("{\"\":\"o2\",\"/table\":\"s14:core_telemetry\",\"/status\":\"s9:processed\"}") === true);
+test(reverseAuxiliary("{\"\":\"o2\",\"/table\":\"s14:core_telemetry\",\"/status\":\"s7:pending\"}") === false);
+test(reverseAuxiliary("{\"\":\"o2\",\"/table\":\"s11:core_outbox\",\"/status\":\"s6:leased\"}") === false);
+test(reverseAuxiliary("{\"\":\"o2\",\"/table\":\"s11:core_outbox\",\"/status\":\"s4:dead\"}") === true);
+test(reverseAuxiliary("{\"\":\"o2\",\"/table\":\"s15:core_containers\",\"/status\":\"s7:running\"}") === true);
+test(reverseAuxiliary("{\"\":\"o2\",\"/table\":\"s15:core_containers\",\"/status\":\"s8:stopping\"}") === false);
+test(reverseAuxiliary("{\"\":\"o2\",\"/table\":\"s16:core_rate_limits\",\"/status\":\"s0:\"}") === true);
+test(reverseAuxiliary("{\"\":\"o2\",\"/table\":\"s18:core_remote_frames\",\"/status\":\"s0:\"}") === true);
+test(reverseAuxiliary("{\"\":\"o2\",\"/table\":\"s7:unknown\",\"/status\":\"s0:\"}") === false);
+test(reverseFreezeStep("{\"\":\"o2\",\"/intent\":\"s5:admit\",\"/phase\":\"s4:open\"}") === "admit");
+test(reverseFreezeStep("{\"\":\"o2\",\"/intent\":\"s5:admit\",\"/phase\":\"s6:frozen\"}") === "closed");
+test(reverseFreezeStep("{\"\":\"o2\",\"/intent\":\"s5:admit\",\"/phase\":\"s8:draining\"}") === "closed");
+test(reverseTransportInput("{\"\":\"o5\",\"/kind\":\"s12:freeze-input\",\"/object_width\":\"i2\",\"/forward_at\":\"i1\",\"/attempt_width\":\"i1\",\"/now\":\"i2\"}") === true);
+test(reverseTransportInput("{\"\":\"o5\",\"/kind\":\"s12:freeze-input\",\"/object_width\":\"i2\",\"/forward_at\":\"i1\",\"/attempt_width\":\"i192\",\"/now\":\"i2\"}") === false);
+test(reverseTransportInput("{\"\":\"o5\",\"/kind\":\"s12:freeze-input\",\"/object_width\":\"i2\",\"/forward_at\":\"i1\",\"/attempt_width\":\"i0\",\"/now\":\"i2\"}") === false);
+test(reverseGateValidity("{\"\":\"o0\"}") === "bad-forward");
+test(reverseGateValidity("{\"\":\"o5\",\"/forward_state\":\"s8:verified\",\"/forward_at\":\"i100\",\"/object_width\":\"i64\",\"/legacy_matches\":\"t\",\"/expected_matches\":\"t\"}") === "open");
+test(reverseGateValidity("{\"\":\"o5\",\"/forward_state\":\"s8:verified\",\"/forward_at\":\"i100\",\"/object_width\":\"i64\",\"/legacy_matches\":\"t\",\"/expected_matches\":\"f\"}") === "bad-forward");
+test(reverseGateValidity("{\"\":\"o10\",\"/forward_state\":\"s8:verified\",\"/forward_at\":\"i100\",\"/object_width\":\"i64\",\"/legacy_matches\":\"t\",\"/expected_matches\":\"t\",\"/gate_present\":\"t\",\"/gate_state\":\"s4:open\",\"/gate_object_matches\":\"t\",\"/gate_dialect_matches\":\"f\",\"/gate_forward_at\":\"i100\"}") === "bad-gate");
+test(reverseGateValidity("{\"\":\"o10\",\"/forward_state\":\"s8:verified\",\"/forward_at\":\"i100\",\"/object_width\":\"i64\",\"/legacy_matches\":\"t\",\"/expected_matches\":\"t\",\"/gate_present\":\"t\",\"/gate_state\":\"s4:open\",\"/gate_object_matches\":\"t\",\"/gate_dialect_matches\":\"t\",\"/gate_forward_at\":\"i100\"}") === "open");
+test(reverseGateValidity("{\"\":\"o12\",\"/forward_state\":\"s8:verified\",\"/forward_at\":\"i100\",\"/object_width\":\"i64\",\"/legacy_matches\":\"t\",\"/expected_matches\":\"t\",\"/gate_present\":\"t\",\"/gate_state\":\"s8:draining\",\"/gate_object_matches\":\"t\",\"/gate_dialect_matches\":\"t\",\"/gate_forward_at\":\"i100\",\"/attempt_width\":\"i36\",\"/started_at\":\"i110\"}") === "draining");
+test(reverseGateValidity("{\"\":\"o12\",\"/forward_state\":\"s8:verified\",\"/forward_at\":\"i100\",\"/object_width\":\"i64\",\"/legacy_matches\":\"t\",\"/expected_matches\":\"t\",\"/gate_present\":\"t\",\"/gate_state\":\"s8:draining\",\"/gate_object_matches\":\"t\",\"/gate_dialect_matches\":\"t\",\"/gate_forward_at\":\"i100\",\"/attempt_width\":\"i36\",\"/started_at\":\"i99\"}") === "bad-gate");
+test(reverseGateValidity("{\"\":\"o13\",\"/forward_state\":\"s8:verified\",\"/forward_at\":\"i100\",\"/object_width\":\"i64\",\"/legacy_matches\":\"t\",\"/expected_matches\":\"t\",\"/gate_present\":\"t\",\"/gate_state\":\"s6:frozen\",\"/gate_object_matches\":\"t\",\"/gate_dialect_matches\":\"t\",\"/gate_forward_at\":\"i100\",\"/attempt_width\":\"i36\",\"/frozen_at\":\"i120\",\"/gate_count\":\"i0\"}") === "frozen");
+test(reverseGateValidity("{\"\":\"o13\",\"/forward_state\":\"s8:verified\",\"/forward_at\":\"i100\",\"/object_width\":\"i64\",\"/legacy_matches\":\"t\",\"/expected_matches\":\"t\",\"/gate_present\":\"t\",\"/gate_state\":\"s6:frozen\",\"/gate_object_matches\":\"t\",\"/gate_dialect_matches\":\"t\",\"/gate_forward_at\":\"i100\",\"/attempt_width\":\"i36\",\"/frozen_at\":\"i120\",\"/gate_count\":\"i1\"}") === "bad-gate");
+test(reverseFreezeStep("{\"\":\"o4\",\"/intent\":\"s6:freeze\",\"/phase\":\"s4:open\",\"/forward_at\":\"i100\",\"/now\":\"i110\"}") === "begin");
+test(reverseFreezeStep("{\"\":\"o4\",\"/intent\":\"s6:freeze\",\"/phase\":\"s4:open\",\"/forward_at\":\"i100\",\"/now\":\"i99\"}") === "before-forward");
+test(reverseFreezeStep("{\"\":\"o6\",\"/intent\":\"s6:freeze\",\"/phase\":\"s8:draining\",\"/forward_at\":\"i100\",\"/now\":\"i110\",\"/same_attempt\":\"f\",\"/started_at\":\"i105\"}") === "conflict");
+test(reverseFreezeStep("{\"\":\"o6\",\"/intent\":\"s6:freeze\",\"/phase\":\"s8:draining\",\"/forward_at\":\"i100\",\"/now\":\"i110\",\"/same_attempt\":\"t\",\"/started_at\":\"i105\"}") === "count");
+test(reverseFreezeStep("{\"\":\"o7\",\"/intent\":\"s6:freeze\",\"/phase\":\"s8:draining\",\"/forward_at\":\"i100\",\"/now\":\"i110\",\"/same_attempt\":\"t\",\"/started_at\":\"i105\",\"/in_flight\":\"i2\"}") === "wait");
+test(reverseFreezeStep("{\"\":\"o7\",\"/intent\":\"s6:freeze\",\"/phase\":\"s8:draining\",\"/forward_at\":\"i100\",\"/now\":\"i110\",\"/same_attempt\":\"t\",\"/started_at\":\"i105\",\"/in_flight\":\"i0\"}") === "finish");
+test(reverseFreezeStep("{\"\":\"o7\",\"/intent\":\"s6:freeze\",\"/phase\":\"s8:draining\",\"/forward_at\":\"i100\",\"/now\":\"i110\",\"/same_attempt\":\"t\",\"/started_at\":\"i120\",\"/in_flight\":\"i0\"}") === "before-drain");
+test(reverseFreezeStep("{\"\":\"o5\",\"/intent\":\"s7:inspect\",\"/phase\":\"s6:frozen\",\"/named_attempt\":\"t\",\"/same_attempt\":\"t\",\"/in_flight\":\"i0\"}") === "existing");
+test(reverseFreezeStep("{\"\":\"o5\",\"/intent\":\"s7:inspect\",\"/phase\":\"s6:frozen\",\"/named_attempt\":\"t\",\"/same_attempt\":\"t\",\"/in_flight\":\"i1\"}") === "unexpected-activity");
+test(reverseFreezeStep("{\"\":\"o4\",\"/intent\":\"s7:inspect\",\"/phase\":\"s6:frozen\",\"/named_attempt\":\"t\",\"/same_attempt\":\"f\"}") === "conflict");
+test(reverseFreezeStep("{\"\":\"o3\",\"/intent\":\"s7:inspect\",\"/phase\":\"s4:open\",\"/in_flight\":\"i0\"}") === "wait");
+test(reverseProof("{\"\":\"o7\",\"/kind\":\"s6:target\",\"/backend\":\"s2:d1\",\"/expected_width\":\"i64\",\"/expected_at\":\"i100\",\"/attempt_width\":\"i36\",\"/frozen_at\":\"i120\",\"/same_object\":\"t\"}") === true);
+test(reverseProof("{\"\":\"o7\",\"/kind\":\"s6:target\",\"/backend\":\"s5:mysql\",\"/expected_width\":\"i64\",\"/expected_at\":\"i100\",\"/attempt_width\":\"i36\",\"/frozen_at\":\"i120\",\"/same_object\":\"t\"}") === true);
+test(reverseProof("{\"\":\"o7\",\"/kind\":\"s6:target\",\"/backend\":\"s4:else\",\"/expected_width\":\"i64\",\"/expected_at\":\"i100\",\"/attempt_width\":\"i36\",\"/frozen_at\":\"i120\",\"/same_object\":\"t\"}") === false);
+test(reverseProof("{\"\":\"o7\",\"/kind\":\"s6:target\",\"/backend\":\"s2:d1\",\"/expected_width\":\"i64\",\"/expected_at\":\"i100\",\"/attempt_width\":\"i36\",\"/frozen_at\":\"i120\",\"/same_object\":\"f\"}") === false);
+test(reverseProof("{\"\":\"o7\",\"/kind\":\"s6:target\",\"/backend\":\"s2:d1\",\"/expected_width\":\"i64\",\"/expected_at\":\"i100\",\"/attempt_width\":\"i36\",\"/frozen_at\":\"i99\",\"/same_object\":\"t\"}") === false);
+test(reverseProof("{\"\":\"o7\",\"/kind\":\"s6:source\",\"/backend\":\"s2:d1\",\"/expected_width\":\"i64\",\"/expected_at\":\"i100\",\"/attempt_width\":\"i36\",\"/frozen_at\":\"i99\",\"/same_object\":\"t\"}") === true);
+test(reverseProof("{\"\":\"o4\",\"/kind\":\"s13:source-freeze\",\"/backend\":\"s2:d1\",\"/expected_width\":\"i64\",\"/expected_at\":\"i100\"}") === true);
+test(reverseProof("{\"\":\"o7\",\"/kind\":\"s6:target\",\"/backend\":\"s2:d1\",\"/expected_width\":\"i64\",\"/expected_at\":\"i100\",\"/attempt_width\":\"i192\",\"/frozen_at\":\"i120\",\"/same_object\":\"t\"}") === false);
+test(reverseProof("{\"\":\"o7\",\"/kind\":\"s6:target\",\"/backend\":\"s2:d1\",\"/expected_width\":\"i64\",\"/expected_at\":\"i0\",\"/attempt_width\":\"i36\",\"/frozen_at\":\"i120\",\"/same_object\":\"t\"}") === false);
+test(reverseTransportInput("{\"\":\"o4\",\"/kind\":\"s14:freeze-attempt\",\"/optional\":\"t\",\"/present\":\"f\",\"/width\":\"i-1\"}") === true);
+test(reverseTransportInput("{\"\":\"o4\",\"/kind\":\"s14:freeze-attempt\",\"/optional\":\"f\",\"/present\":\"f\",\"/width\":\"i-1\"}") === false);
+test(reverseTransportInput("{\"\":\"o4\",\"/kind\":\"s14:freeze-attempt\",\"/optional\":\"t\",\"/present\":\"t\",\"/width\":\"i0\"}") === false);
+test(reverseTransportInput("{\"\":\"o3\",\"/kind\":\"s6:target\",\"/same_object\":\"t\",\"/same_time\":\"t\"}") === true);
+test(reverseTransportInput("{\"\":\"o3\",\"/kind\":\"s6:target\",\"/same_object\":\"f\",\"/same_time\":\"t\"}") === false);
+test(reverseTransportInput("{\"\":\"o4\",\"/kind\":\"s13:frozen-target\",\"/phase\":\"s8:draining\",\"/same_object\":\"t\",\"/same_time\":\"t\"}") === false);
+test(reverseTransportInput("{\"\":\"o4\",\"/kind\":\"s13:frozen-target\",\"/phase\":\"s6:frozen\",\"/same_object\":\"t\",\"/same_time\":\"t\"}") === true);
+test(reverseTransportInput("{\"\":\"o5\",\"/kind\":\"s11:held-target\",\"/frozen\":\"t\",\"/same_object\":\"t\",\"/in_flight\":\"i0\",\"/frozen_at\":\"i100\"}") === true);
+test(reverseTransportInput("{\"\":\"o5\",\"/kind\":\"s11:held-target\",\"/frozen\":\"t\",\"/same_object\":\"t\",\"/in_flight\":\"i1\",\"/frozen_at\":\"i100\"}") === false);
+test(reverseTransportInput("{\"\":\"o4\",\"/kind\":\"s11:source-page\",\"/index\":\"i0\",\"/digest\":\"s64:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"/salt\":\"i16\"}") === true);
+test(reverseTransportInput("{\"\":\"o4\",\"/kind\":\"s11:source-page\",\"/index\":\"i0\",\"/digest\":\"s64:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"/salt\":\"i15\"}") === false);
+test(reverseTransportInput("{\"\":\"o3\",\"/kind\":\"s5:stage\",\"/index\":\"i0\",\"/digest\":\"s64:GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG\"}") === false);
+test(reverseTransportInput("{\"\":\"o3\",\"/kind\":\"s5:stage\",\"/index\":\"i1\",\"/digest\":\"s64:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}") === true);
+test(reverseTransportInput("{\"\":\"o4\",\"/kind\":\"s5:apply\",\"/index\":\"i1\",\"/digest\":\"s64:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"/last\":\"s64:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}") === true);
+test(reverseTransportInput("{\"\":\"o4\",\"/kind\":\"s5:apply\",\"/index\":\"i0\",\"/digest\":\"s64:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"/last\":\"s64:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}") === false);
+test(reverseTransportInput("{\"\":\"o4\",\"/kind\":\"s4:page\",\"/index\":\"i1\",\"/count\":\"i2\",\"/same_plan\":\"t\"}") === true);
+test(reverseTransportInput("{\"\":\"o4\",\"/kind\":\"s4:page\",\"/index\":\"i2\",\"/count\":\"i2\",\"/same_plan\":\"t\"}") === false);
+test(reverseTransportInput("{\"\":\"o2\",\"/kind\":\"s4:salt\",\"/length\":\"i16\"}") === true);
+test(reverseTransportInput("{\"\":\"o2\",\"/kind\":\"s4:salt\",\"/length\":\"i17\"}") === false);
+test(reverseTransportInput("{\"\":\"o3\",\"/kind\":\"s7:decoded\",\"/length\":\"i16\",\"/max\":\"i16\"}") === true);
+test(reverseTransportInput("{\"\":\"o3\",\"/kind\":\"s7:decoded\",\"/length\":\"i17\",\"/max\":\"i16\"}") === false);
+test(reverseTransportInput("{\"\":\"o3\",\"/kind\":\"s7:encoded\",\"/length\":\"i24\",\"/max\":\"i16\"}") === true);
+test(reverseTransportInput("{\"\":\"o3\",\"/kind\":\"s7:encoded\",\"/length\":\"i23\",\"/max\":\"i16\"}") === false);
+test(reverseTransportInput("{\"\":\"o3\",\"/kind\":\"s7:encoded\",\"/length\":\"i28\",\"/max\":\"i16\"}") === false);
+test(reverseRequestSize("{\"\":\"o1\",\"/kind\":\"s7:control\"}") === "4096");
+test(reverseRequestSize("{\"\":\"o2\",\"/kind\":\"s5:stage\",\"/max\":\"i16\"}") === "4144");
+test(reverseRequestSize("{\"\":\"o3\",\"/kind\":\"s6:header\",\"/present\":\"f\",\"/max\":\"i4096\"}") === "ready");
+test(reverseRequestSize("{\"\":\"o5\",\"/kind\":\"s6:header\",\"/present\":\"t\",\"/decimal\":\"t\",\"/bytes\":\"i4096\",\"/max\":\"i4096\"}") === "ready");
+test(reverseRequestSize("{\"\":\"o5\",\"/kind\":\"s6:header\",\"/present\":\"t\",\"/decimal\":\"t\",\"/bytes\":\"i4097\",\"/max\":\"i4096\"}") === "large");
+test(reverseRequestSize("{\"\":\"o5\",\"/kind\":\"s6:header\",\"/present\":\"t\",\"/decimal\":\"f\",\"/bytes\":\"i128\",\"/max\":\"i4096\"}") === "invalid");
+test(reverseRowLayout("fleet") === "part|part:i data:se");
+test(reverseRowLayout("cutover_live") === "part|part:i data:se");
+test(reverseRowLayout("credentials") === "id|id:se data:se");
+test(reverseRowLayout("foreman_checkpoints") === "id|id:se data:se");
+test(reverseRowLayout("workers") === "id|id:se seen:sen data:se");
+test(reverseRowLayout("jobs") === "id|id:se worker:sen data:se");
+test(reverseRowLayout("events") === "id|id:i job:se data:se");
+test(reverseRowLayout("pending") === "id|id:se worker:se kind:se data:se");
+test(reverseRowLayout("kv") === "key|key:se value:*");
+test(reverseRowLayout("core_checkpoints") === "id|id:se owner_user_id:e scope_id:se created_at:i object_key:sen data:se");
+test(reverseRowLayout("core_object_chunks") === "object_hash part|object_hash:se part:i data:se");
+test(reverseRowLayout("core_telemetry") === "id|id:se owner_user_id:se received_at:i status:se lease_owner:sen lease_until:in payload:se");
+test(reverseRowLayout("core_rate_limits") === "bucket window_start|bucket:se window_start:i count:i");
+test(reverseRowLayout("core_remote_frames") === "session_id|session_id:se seq:i updated_at:i data:se");
+test(reverseRowLayout("core_containers") === "node_id|node_id:se status:se lease_owner:sen lease_until:in updated_at:i last_error:sen revision:i");
+test(reverseRowLayout("core_outbox") === "id|id:se topic:se dedupe_key:se status:se due_at:i lease_owner:sen lease_until:in attempts:i payload:se");
+test(reverseRowLayout("unknown") === "");
+test(reversePageRows("{\"\":\"o4\",\"/table\":\"s5:fleet\",\"/malformed\":\"i0\",\"/duplicates\":\"i0\",\"/out_of_order\":\"i0\"}") === true);
+test(reversePageRows("{\"\":\"o4\",\"/table\":\"s5:fleet\",\"/malformed\":\"i1\",\"/duplicates\":\"i0\",\"/out_of_order\":\"i0\"}") === false);
+test(reversePageRows("{\"\":\"o4\",\"/table\":\"s5:fleet\",\"/malformed\":\"i0\",\"/duplicates\":\"i1\",\"/out_of_order\":\"i0\"}") === false);
+test(reversePageRows("{\"\":\"o4\",\"/table\":\"s5:fleet\",\"/malformed\":\"i0\",\"/duplicates\":\"i0\",\"/out_of_order\":\"i1\"}") === false);
+test(reversePageRows("{\"\":\"o4\",\"/table\":\"s6:events\",\"/malformed\":\"i0\",\"/duplicates\":\"i0\",\"/out_of_order\":\"i1\"}") === true);
+test(reversePageRows("{\"\":\"o4\",\"/table\":\"s7:missing\",\"/malformed\":\"i0\",\"/duplicates\":\"i0\",\"/out_of_order\":\"i0\"}") === false);
+test(reverseTargetStep("{\"\":\"o3\",\"/kind\":\"s5:stage\",\"/same_freeze\":\"t\",\"/same_receipt\":\"t\"}") === "stage");
+test(reverseTargetStep("{\"\":\"o4\",\"/kind\":\"s5:stage\",\"/same_freeze\":\"t\",\"/same_receipt\":\"t\",\"/duplicate\":\"t\"}") === "duplicate");
+test(reverseTargetStep("{\"\":\"o3\",\"/kind\":\"s5:stage\",\"/same_freeze\":\"t\",\"/same_receipt\":\"f\"}") === "conflict");
+test(reverseTargetStep("{\"\":\"o3\",\"/kind\":\"s5:stage\",\"/same_freeze\":\"f\",\"/same_receipt\":\"t\"}") === "invalid");
+test(reverseTargetStep("{\"\":\"o6\",\"/kind\":\"s8:complete\",\"/pages\":\"i3\",\"/next\":\"i3\",\"/saved_pages\":\"i3\",\"/same_freeze\":\"t\",\"/orphan_parts\":\"f\"}") === "ready");
+test(reverseTargetStep("{\"\":\"o6\",\"/kind\":\"s8:complete\",\"/pages\":\"i3\",\"/next\":\"i3\",\"/saved_pages\":\"i3\",\"/same_freeze\":\"t\",\"/orphan_parts\":\"t\"}") === "invalid");
+test(reverseTargetStep("{\"\":\"o6\",\"/kind\":\"s8:complete\",\"/pages\":\"i3\",\"/next\":\"i2\",\"/saved_pages\":\"i3\",\"/same_freeze\":\"t\",\"/orphan_parts\":\"f\"}") === "invalid");
+test(reverseTargetStep("{\"\":\"o4\",\"/kind\":\"s5:apply\",\"/present\":\"t\",\"/same_receipt\":\"t\",\"/same_freeze\":\"t\"}") === "apply");
+test(reverseTargetStep("{\"\":\"o5\",\"/kind\":\"s5:apply\",\"/present\":\"t\",\"/same_receipt\":\"t\",\"/same_freeze\":\"t\",\"/applied\":\"t\"}") === "duplicate");
+test(reverseTargetStep("{\"\":\"o4\",\"/kind\":\"s5:apply\",\"/present\":\"f\",\"/same_receipt\":\"t\",\"/same_freeze\":\"t\"}") === "invalid");
+test(reverseTargetStep("{\"\":\"o3\",\"/kind\":\"s12:verification\",\"/verified\":\"t\",\"/applied\":\"f\"}") === "reset");
+test(reverseTargetStep("{\"\":\"o3\",\"/kind\":\"s12:verification\",\"/verified\":\"t\",\"/applied\":\"t\"}") === "applied");
+test(reverseTargetStep("{\"\":\"o3\",\"/kind\":\"s7:receipt\",\"/present\":\"t\",\"/same_receipt\":\"t\"}") === "ready");
+test(reverseTargetStep("{\"\":\"o3\",\"/kind\":\"s6:verify\",\"/same_receipt\":\"t\",\"/same_freeze\":\"t\"}") === "ready");
+test(reverseTargetStep("{\"\":\"o2\",\"/kind\":\"s7:forward\",\"/same_freeze\":\"t\"}") === "blocked");
+test(reversePlanTables("legacy") === "fleet credentials workers jobs events pending cutover_live kv");
+test(reversePlanTables("sidecar") === "foreman_checkpoints core_checkpoints core_object_chunks core_telemetry core_rate_limits core_remote_frames core_containers core_outbox");
+test(reversePlanTables("other") === "");
+test(reversePlanStep("{\"\":\"o9\",\"/kind\":\"s8:manifest\",\"/version\":\"i1\",\"/forward_at\":\"i100\",\"/frozen_at\":\"i120\",\"/same_attempt\":\"t\",\"/same_object\":\"t\",\"/same_time\":\"t\",\"/checks\":\"t\",\"/pages\":\"t\"}") === "ready");
+test(reversePlanStep("{\"\":\"o9\",\"/kind\":\"s8:manifest\",\"/version\":\"i2\",\"/forward_at\":\"i100\",\"/frozen_at\":\"i120\",\"/same_attempt\":\"t\",\"/same_object\":\"t\",\"/same_time\":\"t\",\"/checks\":\"t\",\"/pages\":\"t\"}") === "invalid");
+test(reversePlanStep("{\"\":\"o9\",\"/kind\":\"s8:manifest\",\"/version\":\"i1\",\"/forward_at\":\"i121\",\"/frozen_at\":\"i120\",\"/same_attempt\":\"t\",\"/same_object\":\"t\",\"/same_time\":\"t\",\"/checks\":\"t\",\"/pages\":\"t\"}") === "invalid");
+test(reversePlanStep("{\"\":\"o9\",\"/kind\":\"s8:manifest\",\"/version\":\"i1\",\"/forward_at\":\"i100\",\"/frozen_at\":\"i120\",\"/same_attempt\":\"f\",\"/same_object\":\"t\",\"/same_time\":\"t\",\"/checks\":\"t\",\"/pages\":\"t\"}") === "invalid");
+test(reversePlanStep("{\"\":\"o9\",\"/kind\":\"s8:manifest\",\"/version\":\"i1\",\"/forward_at\":\"i100\",\"/frozen_at\":\"i120\",\"/same_attempt\":\"t\",\"/same_object\":\"t\",\"/same_time\":\"t\",\"/checks\":\"t\",\"/pages\":\"f\"}") === "invalid");
+test(reversePlanStep("{\"\":\"o8\",\"/kind\":\"s4:span\",\"/order\":\"i0\",\"/prior\":\"i-1\",\"/next\":\"i0\",\"/from\":\"i0\",\"/count\":\"i2\",\"/limit\":\"i10\",\"/digest\":\"s64:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}") === "new-table");
+test(reversePlanStep("{\"\":\"o8\",\"/kind\":\"s4:span\",\"/order\":\"i0\",\"/prior\":\"i0\",\"/next\":\"i2\",\"/from\":\"i2\",\"/count\":\"i2\",\"/limit\":\"i10\",\"/digest\":\"s64:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}") === "ready");
+test(reversePlanStep("{\"\":\"o8\",\"/kind\":\"s4:span\",\"/order\":\"i0\",\"/prior\":\"i0\",\"/next\":\"i2\",\"/from\":\"i0\",\"/count\":\"i2\",\"/limit\":\"i10\",\"/digest\":\"s64:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}") === "invalid");
+test(reversePlanStep("{\"\":\"o8\",\"/kind\":\"s4:span\",\"/order\":\"i0\",\"/prior\":\"i1\",\"/next\":\"i0\",\"/from\":\"i0\",\"/count\":\"i2\",\"/limit\":\"i10\",\"/digest\":\"s64:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}") === "invalid");
+test(reversePlanStep("{\"\":\"o8\",\"/kind\":\"s4:span\",\"/order\":\"i0\",\"/prior\":\"i-1\",\"/next\":\"i0\",\"/from\":\"i0\",\"/count\":\"i11\",\"/limit\":\"i10\",\"/digest\":\"s64:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}") === "invalid");
+test(reversePlanStep("{\"\":\"o8\",\"/kind\":\"s4:span\",\"/order\":\"i0\",\"/prior\":\"i-1\",\"/next\":\"i0\",\"/from\":\"i0\",\"/count\":\"i2\",\"/limit\":\"i10\",\"/digest\":\"s65:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}") === "invalid");
+test(reversePlanStep("{\"\":\"o3\",\"/kind\":\"s6:tables\",\"/fleet\":\"t\",\"/live\":\"t\"}") === "ready");
+test(reversePlanStep("{\"\":\"o3\",\"/kind\":\"s6:tables\",\"/fleet\":\"t\",\"/live\":\"f\"}") === "invalid");
+test(reversePlanStep("{\"\":\"o4\",\"/kind\":\"s4:rows\",\"/actual\":\"i2\",\"/count\":\"i2\",\"/records\":\"t\"}") === "ready");
+test(reversePlanStep("{\"\":\"o4\",\"/kind\":\"s4:rows\",\"/actual\":\"i1\",\"/count\":\"i2\",\"/records\":\"t\"}") === "invalid");
+test(reversePlanStep("{\"\":\"o4\",\"/kind\":\"s4:rows\",\"/actual\":\"i2\",\"/count\":\"i2\",\"/records\":\"f\"}") === "invalid");
+test(reversePlanStep("{\"\":\"o8\",\"/kind\":\"s4:page\",\"/index\":\"i1\",\"/next\":\"i1\",\"/count\":\"i3\",\"/present\":\"t\",\"/received\":\"t\",\"/same_plan\":\"t\",\"/same_last\":\"t\"}") === "apply");
+test(reversePlanStep("{\"\":\"o8\",\"/kind\":\"s4:page\",\"/index\":\"i0\",\"/next\":\"i1\",\"/count\":\"i3\",\"/present\":\"t\",\"/received\":\"t\",\"/same_plan\":\"t\",\"/same_last\":\"t\"}") === "duplicate");
+test(reversePlanStep("{\"\":\"o8\",\"/kind\":\"s4:page\",\"/index\":\"i2\",\"/next\":\"i1\",\"/count\":\"i3\",\"/present\":\"t\",\"/received\":\"t\",\"/same_plan\":\"t\",\"/same_last\":\"t\"}") === "invalid");
+test(reversePlanStep("{\"\":\"o8\",\"/kind\":\"s4:page\",\"/index\":\"i1\",\"/next\":\"i1\",\"/count\":\"i3\",\"/present\":\"t\",\"/received\":\"t\",\"/same_plan\":\"f\",\"/same_last\":\"t\"}") === "invalid");
+test(reversePlanStep("{\"\":\"o8\",\"/kind\":\"s4:page\",\"/index\":\"i1\",\"/next\":\"i1\",\"/count\":\"i3\",\"/present\":\"t\",\"/received\":\"t\",\"/same_plan\":\"t\",\"/same_last\":\"f\"}") === "invalid");
+test(reversePlanStep("{\"\":\"o8\",\"/kind\":\"s4:page\",\"/index\":\"i0\",\"/next\":\"i0\",\"/count\":\"i3\",\"/present\":\"t\",\"/received\":\"f\",\"/same_plan\":\"f\",\"/same_last\":\"f\"}") === "apply");
+test(reversePlanStep("{\"\":\"o2\",\"/kind\":\"s6:digest\",\"/digest\":\"s64:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}") === "ready");
+test(reversePlanStep("{\"\":\"o2\",\"/kind\":\"s6:digest\",\"/digest\":\"s64:????????????????????????????????????????????????????????????????\"}") === "invalid");
+test(storeCheckpoint("{\"\":\"o5\",\"/kind\":\"s3:row\",\"/id\":\"s1:c\",\"/recordId\":\"s1:c\",\"/scope\":\"s4:work\",\"/savedAt\":\"i1\"}") === true);
+test(storeCheckpoint("{\"\":\"o5\",\"/kind\":\"s3:row\",\"/id\":\"s1:c\",\"/recordId\":\"s1:x\",\"/scope\":\"s4:work\",\"/savedAt\":\"i1\"}") === false);
+test(storeCheckpoint("{\"\":\"o2\",\"/kind\":\"s7:pointer\",\"/scope\":\"s4:work\"}") === true);
+test(storeCheckpoint("{\"\":\"o3\",\"/kind\":\"s7:pointer\",\"/scope\":\"s4:work\",\"/recordScope\":\"s5:other\"}") === false);
 test(storeWiden("{\"\":\"o2\",\"/known\":\"f\",\"/round\":\"i1\"}") === "again");
 test(storeWiden("{\"\":\"o2\",\"/known\":\"f\",\"/round\":\"i31\"}") === "again");
 test(storeWiden("{\"\":\"o2\",\"/known\":\"f\",\"/round\":\"i32\"}") === "stop");
@@ -979,6 +1127,9 @@ test(storeServes("{\"\":\"o6\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/
 test(storeServes("{\"\":\"o6\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/state\":\"s8:verified\",\"/object\":\"t\",\"/frozen\":\"t\",\"/same\":\"f\"}") === "unavailable");
 test(storeServes("{\"\":\"o5\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/state\":\"s8:verified\",\"/object\":\"t\",\"/frozen\":\"t\"}") === "unavailable");
 test(storeServes("{\"\":\"o5\",\"/serve\":\"s8:database\",\"/checked\":\"t\",\"/state\":\"s8:verified\",\"/object\":\"t\",\"/same\":\"t\"}") === "unavailable");
+test(taskIdWidth("") === false);
+test(taskIdWidth("ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt") === true);
+test(taskIdWidth("tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt") === false);
 test(storeAuthRuntime("account") === true);
 test(storeAuthRuntime("identity") === true);
 test(storeAuthRuntime("identity-admin") === true);
@@ -1010,12 +1161,15 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s15:/api/worksp
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s28:/api/workspaces/fixture/exec\",\"/waits\":\"f\"}") === "workspaces");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s28:/api/workspaces/fixture/exec\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s17:/api/nodes/tokens\",\"/waits\":\"f\"}") === "token");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/v1/schedules\",\"/waits\":\"f\"}") === "schedule");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s24:/api/v1/schedules/s1/run\",\"/waits\":\"f\"}") === "schedule");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:PUT\",\"/path\":\"s20:/api/v1/schedules/s1\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/nodes/register\",\"/waits\":\"f\"}") === "register");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s23:/api/nodes/n1/heartbeat\",\"/waits\":\"f\"}") === "heartbeat");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/nodes/n1/claim\",\"/waits\":\"f\"}") === "claim");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/nodes/n1/complete\",\"/waits\":\"f\"}") === "complete");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/nodes/n1/claim\",\"/waits\":\"f\"}") === "later");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/n1/revoke\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/n1/revoke\",\"/waits\":\"f\"}") === "revoke");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/nodes/n1/claim/x\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s18:/api/nodes/secrets\",\"/waits\":\"f\"}") === "secrets");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s11:/api/events\",\"/waits\":\"f\"}") === "events");
@@ -1119,6 +1273,8 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s14:/api/vcs/o
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i0\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i4\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i5\",\"/due\":\"t\",\"/leased\":\"f\"}") === "dead");
+test(outboxTake("{\"\":\"o4\",\"/status\":\"s6:leased\",\"/attempts\":\"i4\",\"/due\":\"t\",\"/leased\":\"f\"}") === "take");
+test(outboxTake("{\"\":\"o4\",\"/status\":\"s6:leased\",\"/attempts\":\"i5\",\"/due\":\"t\",\"/leased\":\"t\"}") === "wait");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i9\",\"/due\":\"t\",\"/leased\":\"f\"}") === "dead");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i0\",\"/due\":\"f\",\"/leased\":\"f\"}") === "wait");
 test(outboxTake("{\"\":\"o4\",\"/status\":\"s7:pending\",\"/attempts\":\"i0\",\"/due\":\"t\",\"/leased\":\"t\"}") === "wait");
@@ -1142,11 +1298,52 @@ test(outboxWait("{\"\":\"o1\",\"/waited\":\"i5000\"}") === "go");
 test(outboxWait("{\"\":\"o0\"}") === "go");
 test(outboxLease("email") === "60");
 test(outboxLease("oauth") === "60");
+test(containerStep("{\"\":\"o2\",\"/phase\":\"s6:revoke\",\"/kind\":\"s9:container\"}") === "stop");
+test(containerStep("{\"\":\"o2\",\"/phase\":\"s6:revoke\",\"/kind\":\"s6:worker\"}") === "");
+test(containerStep("{\"\":\"o2\",\"/phase\":\"s15:dispatch-launch\",\"/status\":\"s8:starting\"}") === "missing");
+test(outboxLease("container-launch") === "60");
+test(outboxLease("container-stop") === "60");
+test(containerStep("{\"\":\"o2\",\"/phase\":\"s12:stage-launch\",\"/bound\":\"t\"}") === "starting");
+test(containerStep("{\"\":\"o2\",\"/phase\":\"s12:stage-launch\",\"/bound\":\"f\"}") === "");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s10:stage-stop\",\"/bound\":\"f\",\"/exists\":\"f\"}") === "");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s10:stage-stop\",\"/bound\":\"f\",\"/exists\":\"t\"}") === "stopping");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s15:dispatch-launch\",\"/status\":\"s8:starting\",\"/revoked\":\"t\"}") === "stop");
+test(containerStep("{\"\":\"o4\",\"/phase\":\"s15:dispatch-launch\",\"/status\":\"s8:starting\",\"/revoked\":\"f\",\"/hasArguments\":\"f\"}") === "missing");
+test(containerStep("{\"\":\"o4\",\"/phase\":\"s15:dispatch-launch\",\"/status\":\"s8:starting\",\"/revoked\":\"f\",\"/hasArguments\":\"t\"}") === "launch");
+test(containerStep("{\"\":\"o4\",\"/phase\":\"s15:dispatch-launch\",\"/status\":\"s6:failed\",\"/revoked\":\"f\",\"/hasArguments\":\"t\"}") === "launch");
+test(containerStep("{\"\":\"o4\",\"/phase\":\"s15:dispatch-launch\",\"/status\":\"s7:running\",\"/revoked\":\"f\",\"/hasArguments\":\"t\"}") === "");
+test(containerStep("{\"\":\"o2\",\"/phase\":\"s13:launch-result\",\"/started\":\"t\"}") === "running");
+test(containerStep("{\"\":\"o2\",\"/phase\":\"s13:launch-result\",\"/started\":\"f\"}") === "failed");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s11:launch-race\",\"/exists\":\"t\",\"/revoked\":\"f\"}") === "conflict");
+test(containerStep("{\"\":\"o2\",\"/phase\":\"s11:launch-race\",\"/exists\":\"f\"}") === "stop");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s11:launch-race\",\"/exists\":\"t\",\"/revoked\":\"t\"}") === "stop");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s13:dispatch-stop\",\"/status\":\"s8:stopping\",\"/revoked\":\"f\"}") === "");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s13:dispatch-stop\",\"/status\":\"s8:stopping\",\"/revoked\":\"t\"}") === "stopped");
+test(containerStep("{\"\":\"o3\",\"/phase\":\"s13:dispatch-stop\",\"/status\":\"s7:stopped\",\"/revoked\":\"t\"}") === "");
 test(outboxLease("logout") === "60");
 test(outboxLease("intake-upload") === "60");
 test(outboxLease("") === "");
 test(outboxLease("Email") === "");
 test(outboxLease("telemetry") === "");
+test(outboxQueue("blasto-core-jobs") === "jobs");
+test(recoveryContinues("{\"\":\"o2\",\"/revoked\":\"f\",\"/more\":\"t\"}") === true);
+test(recoveryContinues("{\"\":\"o2\",\"/revoked\":\"t\",\"/more\":\"t\"}") === false);
+test(recoveryContinues("{\"\":\"o2\",\"/revoked\":\"f\",\"/more\":\"f\"}") === false);
+test(outboxDisposition("{\"\":\"o1\",\"/found\":\"f\"}") === "ack");
+test(outboxDisposition("{\"\":\"o3\",\"/found\":\"t\",\"/status\":\"s4:dead\",\"/dlq\":\"t\"}") === "forward");
+test(outboxDisposition("{\"\":\"o3\",\"/found\":\"t\",\"/status\":\"s4:dead\",\"/dlq\":\"f\"}") === "retry");
+test(outboxDisposition("{\"\":\"o3\",\"/found\":\"t\",\"/status\":\"s6:leased\",\"/dlq\":\"t\"}") === "retry");
+test(recoveryWindow("{\"\":\"o2\",\"/now\":\"i200000\",\"/ttl\":\"i10\"}") === "{\"limit\":50,\"batch\":8,\"offline\":190000,\"degraded\":195000}");
+test(outboxBatch() === 20);
+test(outboxQueue("blasto-core-telemetry") === "telemetry");
+test(outboxQueue("blasto-core-jobs-dlq") === "");
+test(outboxQueueLane("telemetry") === "telemetry");
+test(outboxQueueLane("intake-upload") === "telemetry");
+test(outboxQueueLane("container-stop") === "jobs");
+test(outboxQueueId("01234567-89ab-4def-8123-456789abcdef") === true);
+test(outboxQueueId("01234567-89ab-4def-8123-456789abcdef-x") === false);
+test(outboxQueueDelay("{\"\":\"o3\",\"/due\":\"i2000\",\"/leased\":\"i2501\",\"/now\":\"i1000\"}") === 2);
+test(outboxQueueDelay("{\"\":\"o2\",\"/due\":\"i1000\",\"/now\":\"i9000\"}") === 1);
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/state/checkpoints\",\"/waits\":\"f\"}") === "storage-io");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s42:/api/state/checkpoints/default:task/latest\",\"/waits\":\"f\"}") === "storage-io");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/storage/config\",\"/waits\":\"f\"}") === "storage-read");
@@ -1178,7 +1375,7 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:PUT\",\"/path\":\"s15:/api/files/
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s5:PATCH\",\"/path\":\"s15:/api/files/name\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s25:/api/nodes/n1/heartbeat/x\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/nodes//heartbeat\",\"/waits\":\"f\"}") === "later");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/container\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s20:/api/nodes/container\",\"/waits\":\"f\"}") === "container");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/nodes/tokens\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/state\",\"/waits\":\"f\"}") === "dashboard");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s9:/api/jobs\",\"/waits\":\"f\"}") === "later");
@@ -1197,6 +1394,9 @@ test(storeRoute("{\"\":\"o2\",\"/method\":\"s4:POST\",\"/waits\":\"f\"}") === "l
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s23:/api/migration/unfreeze\",\"/waits\":\"f\"}") === "move");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s21:/api/migration/status\",\"/waits\":\"f\"}") === "move");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/migration/verify\",\"/waits\":\"f\"}") === "move");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s29:/api/migration/reverse-freeze\",\"/waits\":\"f\"}") === "reverse-source");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s27:/api/migration/reverse-page\",\"/waits\":\"f\"}") === "reverse-source");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s28:/api/migration/reverse-stage\",\"/waits\":\"f\"}") === "move");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/api/migration/copy/x\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s15:/api/migration/\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s14:/api/migration\",\"/waits\":\"f\"}") === "later");
@@ -1350,6 +1550,13 @@ test(jobLanguage("{\"\":\"o2\",\"/owner\":\"f\",\"/saved\":\"s5:ES-mx\"}") === "
 test(jobLanguage("{\"\":\"o3\",\"/owner\":\"t\",\"/saved\":\"s2:fr\",\"/legacy\":\"s2:es\"}") === "");
 test(jobLanguage("{\"\":\"o2\",\"/owner\":\"f\",\"/saved\":\"i1\"}") === "");
 test(scheduleRoute("GET /api/v1/schedules") === "{\"action\":\"list\",\"id\":\"\"}");
+test(scheduleDue("{\"\":\"o3\",\"/status\":\"s6:active\",\"/next\":\"i60\",\"/now\":\"i60\"}") === true);
+test(scheduleDue("{\"\":\"o4\",\"/status\":\"s6:active\",\"/next\":\"i60\",\"/now\":\"i61\",\"/expected\":\"i60\"}") === true);
+test(scheduleDue("{\"\":\"o4\",\"/status\":\"s6:active\",\"/next\":\"i60\",\"/now\":\"i61\",\"/expected\":\"i59\"}") === false);
+test(scheduleDue("{\"\":\"o3\",\"/status\":\"s6:active\",\"/next\":\"i61\",\"/now\":\"i60\"}") === false);
+test(scheduleDue("{\"\":\"o3\",\"/status\":\"s6:paused\",\"/next\":\"i60\",\"/now\":\"i61\"}") === false);
+test(scheduleDue("{\"\":\"o5\",\"/status\":\"s6:active\",\"/next\":\"i60\",\"/now\":\"i61\",\"/expected\":\"i60\",\"/recorded\":\"t\"}") === false);
+test(scheduleDue("{}") === false);
 test(scheduleRoute("GET /api/v1/schedules/s1") === "{\"action\":\"read\",\"id\":\"s1\"}");
 test(scheduleRoute("PUT /api/v1/schedules/s1") === "{\"action\":\"\",\"id\":\"s1\"}");
 test(scheduleRoute("PATCH /api/v1/schedules/s1") === "{\"action\":\"update\",\"id\":\"s1\"}");
@@ -2996,6 +3203,16 @@ test(partialText("{\"\":\"o2\",\"/type\":\"s6:object\",\"/length\":\"i5\"}") ===
 test(partialText("{\"\":\"o1\",\"/type\":\"s6:number\"}") === 0);
 test(partialText("{\"\":\"o1\",\"/length\":\"i5\"}") === 0);
 test(partialText("{\"\":\"o0\"}") === 0);
+test(jobArchiveTerminal("completed") === true);
+test(jobArchiveTerminal("stopped") === true);
+test(jobArchiveTerminal("review") === false);
+test(jobArchiveTerminal("blocked") === false);
+test(jobArchiveTerminal("running") === false);
+test(jobArchiveTerminal("") === false);
+test(jobArchivePlan("{}") === "null");
+test(jobArchivePlan("{\"\":\"o1\",\"/now\":\"i604801000\"}") === "{\"before\":1000,\"limit\":25,\"statuses\":[\"completed\",\"stopped\"]}");
+test(jobDependencyStatuses("") === "review completed");
+test(jobDependencyStatuses("other") === "");
 test(jobTombstone("{\"\":\"o2\",\"/status\":\"s7:running\",\"/now\":\"i1000\"}") === "{\"cancelled\":true,\"expires\":601000,\"keep\":500}");
 test(jobTombstone("{\"\":\"o2\",\"/status\":\"s7:waiting\",\"/now\":\"i1000\"}") === "{\"cancelled\":true,\"expires\":601000,\"keep\":500}");
 test(jobTombstone("{\"\":\"o2\",\"/status\":\"s11:needs_human\",\"/now\":\"i1000\"}") === "{\"cancelled\":true,\"expires\":601000,\"keep\":500}");
@@ -3089,6 +3306,11 @@ test(signalCount("{\"\":\"s1:5\"}") === 0);
 test(signalCount("{\"\":\"n1.5\"}") === 0);
 test(signalCount("{\"\":\"t\"}") === 0);
 
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s4:POST\",\"/path\":\"s28:/api/migration/reverse-stage\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "reverse-stage");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"f\",\"/method\":\"s4:POST\",\"/path\":\"s29:/api/migration/reverse-verify\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "thaw");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s4:POST\",\"/path\":\"s28:/api/migration/reverse-apply\",\"/configured\":\"i40\",\"/match\":\"f\"}") === "denied");
+test(cutoverGate("{\"\":\"o6\",\"/kind\":\"s7:request\",\"/frozen\":\"t\",\"/method\":\"s3:GET\",\"/path\":\"s28:/api/migration/reverse-apply\",\"/configured\":\"i40\",\"/match\":\"t\"}") === "off");
+
 function main(op: string, value: string): void {
     if (op === "intakePath") { console.log(intakePath(value)); }
     else if (op === "intakeRoute") { console.log(intakePermission(value)); }
@@ -3112,6 +3334,9 @@ function main(op: string, value: string): void {
     else if (op === "leaseExpiredFlag") { console.log(leaseExpiredFlag(value)); }
     else if (op === "leaseAlarmDeadline") { console.log(leaseAlarmDeadline(value)); }
     else if (op === "jobTombstone") { console.log(jobTombstone(value)); }
+    else if (op === "jobArchiveTerminal") { console.log(jobArchiveTerminal(value)); }
+    else if (op === "jobArchivePlan") { console.log(jobArchivePlan(value)); }
+    else if (op === "jobDependencyStatuses") { console.log(jobDependencyStatuses(value)); }
     else if (op === "tombstoneLive") { console.log(tombstoneLive(value)); }
     else if (op === "lateCompletion") { console.log(lateCompletion(value)); }
     else if (op === "telemetryAdmission") { console.log(telemetryAdmission(value)); }
@@ -3129,6 +3354,7 @@ function main(op: string, value: string): void {
     if (op === "lostLease") { console.log(lostLease(value)); }
     if (op === "ramHealth") { console.log(ramHealth(value)); }
     if (op === "recoveryMode") { console.log(recoveryMode(value)); }
+    if (op === "recoveryContinues") { console.log(recoveryContinues(value)); }
     if (op === "submissionMaintenance") { console.log(submissionMaintenance(value).toString()); }
     if (op === "submissionIdAvailable") { console.log(submissionIdAvailable(value).toString()); }
     if (op === "recoverLease") { console.log(recoverLease(value)); }
@@ -3206,6 +3432,18 @@ function main(op: string, value: string): void {
     if (op === "storeOnce") { console.log(storeOnce(value)); }
     if (op === "storeBatch") { console.log(storeBatch(value)); }
     if (op === "storeValues") { console.log(storeValues(value)); }
+    if (op === "storeCheckpoint") { console.log(storeCheckpoint(value)); }
+    if (op === "reverseAuxiliary") { console.log(reverseAuxiliary(value)); }
+    if (op === "reverseGateValidity") { console.log(reverseGateValidity(value)); }
+    if (op === "reverseFreezeStep") { console.log(reverseFreezeStep(value)); }
+    if (op === "reverseProof") { console.log(reverseProof(value)); }
+    if (op === "reverseTransportInput") { console.log(reverseTransportInput(value)); }
+    if (op === "reverseRequestSize") { console.log(reverseRequestSize(value)); }
+    if (op === "reverseRowLayout") { console.log(reverseRowLayout(value)); }
+    if (op === "reversePageRows") { console.log(reversePageRows(value)); }
+    if (op === "reverseTargetStep") { console.log(reverseTargetStep(value)); }
+    if (op === "reversePlanTables") { console.log(reversePlanTables(value)); }
+    if (op === "reversePlanStep") { console.log(reversePlanStep(value)); }
     if (op === "storeWiden") { console.log(storeWiden(value)); }
     if (op === "storeOutside") { console.log(storeOutside(value)); }
     if (op === "cloudSetup") { console.log(cloudSetup(value)); }
@@ -3215,6 +3453,7 @@ function main(op: string, value: string): void {
     if (op === "cloudStorage") { console.log(cloudStorage(value)); }
     if (op === "storeServes") { console.log(storeServes(value)); }
     if (op === "storeRoute") { console.log(storeRoute(value)); }
+    if (op === "taskIdWidth") { console.log(taskIdWidth(value)); }
     if (op === "dashboardTiming") { console.log(dashboardTiming(value)); }
     if (op === "dashboardPage") { console.log(dashboardPage(value)); }
     if (op === "dashboardCursor") { console.log(dashboardCursor(value)); }
@@ -3227,6 +3466,14 @@ function main(op: string, value: string): void {
     if (op === "outboxAgain") { console.log(outboxAgain(value)); }
     if (op === "outboxWait") { console.log(outboxWait(value)); }
     if (op === "outboxLease") { console.log(outboxLease(value)); }
+    if (op === "containerStep") { console.log(containerStep(value)); }
+    if (op === "outboxQueue") { console.log(outboxQueue(value)); }
+    if (op === "outboxDisposition") { console.log(outboxDisposition(value)); }
+    if (op === "recoveryWindow") { console.log(recoveryWindow(value)); }
+    if (op === "outboxBatch") { console.log(outboxBatch()); }
+    if (op === "outboxQueueLane") { console.log(outboxQueueLane(value)); }
+    if (op === "outboxQueueId") { console.log(outboxQueueId(value)); }
+    if (op === "outboxQueueDelay") { console.log(outboxQueueDelay(value)); }
     if (op === "cutoverMark") { console.log(cutoverMark(value)); }
     if (op === "cutoverFrom") { console.log(cutoverFrom(value)); }
     if (op === "turnstileMode") { console.log(turnstileMode(value)); }
@@ -3258,6 +3505,7 @@ function main(op: string, value: string): void {
     if (op === "offlineInvite") { console.log(offlineInvite(value)); }
     if (op === "signupLease") { console.log(signupLease(value)); }
     if (op === "scheduleRoute") { console.log(scheduleRoute(value)); }
+    else if (op === "scheduleDue") { console.log(scheduleDue(value)); }
     if (op === "scheduleTrigger") { console.log(scheduleTrigger(value)); }
     if (op === "scheduleSource") { console.log(scheduleSource(value)); }
     if (op === "scheduleTask") { console.log(scheduleTask(value)); }

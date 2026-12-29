@@ -88,11 +88,23 @@ In database mode, Core records a component update lease or Core deployment befor
 
    The script freezes Core, waits for open requests and a running alarm, writes the backup, copies the rows and reads every row back. While Core is frozen, every other request gets `503` with `Retry-After: 30`.
 6. If it stops, run it again with `--resume`. To check again without copying, use `--verify`. The script trusts its state file only for the freeze it was written in. After `--unfreeze` and a new freeze it copies from the start and writes the backup again.
-7. To go back, run it with `--unfreeze`. Core serves from the Durable Object again. `--reverse`, which copies the database back into the Durable Object, is not built yet, so anything written to the database in the meantime stays there.
+7. If the Durable Object still owns every write, `--unfreeze` resumes service there. Once the database has accepted a write, use the reverse procedure below to restore those writes before switching back.
+
+**Restoring the original Durable Object.** Use the same migration secret and `--target` you used for the forward copy. The original Durable Object must still hold the verified forward freeze. The freeze drains admitted requests, queued deliveries and scheduled tasks together. New deliveries retry while the gate is closed. Check the identity and current reverse freeze state without writing with `--reverse --dry-run`.
+
+```sh
+CORE_MIGRATION_SECRET=... node scripts/migrate-to-mysql.mjs --url https://core.example --target mysql --reverse
+```
+
+The command drains database activity and verifies that both freezes still refer to the same move. It merges terminal archived jobs and events into the legacy queues, checks the row counts and contents, and encrypts the manifest and pages using AES-256-GCM with a key derived from the migration secret. Old checkpoint text, unowned records and split parts retain their original values. Records that the retained Durable Object cannot serve, such as processed telemetry, are kept in encrypted sidecar pages. Unknown tables, conflicting job keys and unfinished durable work block the copy. A request or delivery whose outcome is uncertain retains its activity ticket and prevents the freeze from completing.
+
+The Durable Object stages each page and its receipt together and keeps both across restarts. It verifies every staged page before replacing managed SQLite rows and object and license keys in one transaction with the applied receipt. Both stores stay frozen after the copy. An interrupted attempt can continue with `--reverse --resume`. Use `--reverse --verify` to check the staged plan again. Once the applied receipt is verified and the return to service is approved, deploy the previous Durable Object-serving release and run `--unfreeze` there.
+
+The target accepts restricted staging, verification and application requests through the migration secret. Each request names the exact forward freeze, direct-store freeze and selected database. The target checks the direct-store freeze again before recording a page, verification or application. The request reader caps streamed bytes before it parses a payload.
 
 **Serving from the database.** A check that passes from the first row to the last leaves a mark in the database: the `core_meta` row `moved`, with the time of the freeze. The script says so when the mark was not written, which happens when the database holds rows the move did not write. A copy, a new check and `--unfreeze` remove the mark.
 
-Set the Worker variable `BLASTO_SERVE_FROM` to `database` to answer from the database. Core then checks three things: the variable, the mark, and that the Durable Object is still frozen by the same freeze. If one of them fails, every request answers `503` with `{"error":"storage_unavailable"}`. Core never switches back by itself. To go back, remove the variable and run the script with `--unfreeze`. A Worker that was serving the database checks again every 30 seconds, so it stops within half a minute of a thaw.
+Set the Worker variable `BLASTO_SERVE_FROM` to `database` to answer from the database. Core then checks three things: the variable, the mark, and that the Durable Object is still frozen by the same freeze. If one of them fails, every request answers `503` with `{"error":"storage_unavailable"}`. Core never switches back by itself. The correct procedure for going back depends on which store last accepted writes. A Worker that was serving the database checks again every 30 seconds, so it stops within half a minute of a thaw.
 
 Keep this setting off in production until the full migration is ready. Database mode serves worker and job routes, Core browser and GitHub sign-in, account recovery, accounts and access settings, MFA, QR, OpenID Connect, broker sign-in, dashboard data, sync heartbeats and the event stream. Routes still being moved answer `503`. The steps of the move work in both modes.
 
@@ -126,11 +138,21 @@ The database telemetry repository gives each authenticated user 20 uploads per t
 
 Core keeps file and checkpoint data scoped to the authenticated account or the current worker lease. The storage settings API reports the selected database and can probe the selected object store. Binary intake attachments are staged with the intake record and delivered to the bound object store by the outbox. A transient object-store error leaves the same attachment available for retry.
 
-The Worker now has a cron trigger that runs every minute. While the Durable Object serves, it does nothing. When the database serves, it gives back the jobs of workers that stopped reporting, removes the live text of jobs nobody runs any more and does the outbox work that waits. The trigger is a change to the Worker configuration, so the next release needs a configuration review.
+Optional Cloudflare Queue bindings wake the outbox after commit by sending a row ID. Consumers use the database leases to handle repeated deliveries and send exhausted work to the matching dead-letter queue. Cron still finds pending rows when a publish fails or queues are absent. Create the queues and dead-letter queues before enabling their bindings.
+
+The Worker now has a cron trigger that runs every minute. While the Durable Object serves, it does nothing. When the database serves, it gives back the jobs of workers that stopped reporting, removes the live text of jobs nobody runs any more and republishes eligible outbox work. Optional Cloudflare Queues carry only outbox IDs. The telemetry queue takes intake attachment follow-up work after the response, and the jobs queue takes other work. Without a binding, Core processes that queue's rows through the database outbox.
+
+Scheduled task routes use the same API and permission checks on both stores. The minute trigger looks up due schedules by deadline when the verified database serves Core. Each run records its history, queues its job and advances the deadline in one commit.
+
+When the verified database serves Core, an hourly trigger moves up to 25 completed or stopped jobs older than seven days. It keeps their events, dependencies and split records under the original job IDs. Jobs imported without a recorded finish or update time stay in the live table until Core has recorded a time for them. The job API still serves archived results and events with the same access checks.
 
 Browser streams check their viewer access and reload the session on each frame. Remote desktop frames have a one-minute lifetime. Emergency stops write synced worker commands together with the policy and lease changes. Workspace execution sends the command to its executor only after Core records it as running.
 
+If you run Cloudflare Containers, keep the existing ContainerWorker binding and migration history. Core commits the node and its pending launch before addressing the container by node ID. A successful launch removes the encrypted join token from the database. Revoking the node disables its token before Core asks its container to stop. The outbox retries interrupted or failed operations.
+
 **The backup.** The files are under `cutover/<Durable Object ID>/<freeze time>/` in the object store. `manifest.json` lists them, with the rows and SHA-256 of every table. Each export writes its files into a folder of its own and replaces `manifest.json` last, so an export that fails leaves the one before it readable. Files that `manifest.json` no longer lists belong to an earlier export and can be deleted. The table `cutover_live` holds what was only in memory at the freeze: the text agents were writing and the last report of each sync worker. Each file holds lines of JSON and is encrypted with AES-256-GCM. Its first 12 bytes are the nonce. The key is derived from the migration secret with HKDF-SHA-256, the salt in the manifest and the label `blasto-core-cutover-backup`. Keep the secret for as long as you keep the backup.
+
+The forward copy includes `foreman_checkpoints` from the previous database. Current checkpoints keep their owner and payload when the backend changes. Older records are preserved without assigning an owner when the original table has none. Checkpoint history is included in the encrypted backup manifest.
 
 ## Core to Vibe coding data
 

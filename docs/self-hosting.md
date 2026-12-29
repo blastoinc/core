@@ -194,6 +194,23 @@ Enable optional infrastructure with
 `docker compose --profile postgres --profile minio up -d`. Configure clients
 to use postgres:5432 and minio:9000 on the internal network. Point Core S3
 storage at `http://minio:9000` only after setting `"allow_http_endpoint": "true"`.
+
+The `minio` profile runs [Silo](https://silo.pigsty.io/docs/), an open source
+continuation of MinIO. MinIO no longer publishes its own images. Settings,
+commands and saved files stay the same. The installer writes the password to
+`.env`. The user name is `blasto` unless you set `MINIO_ROOT_USER`. Use both as
+`S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY`. Make a bucket once before Core
+uses it:
+
+```sh
+docker compose exec minio sh -c 'MC_HOST_local="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@127.0.0.1:9000" mc mb --ignore-existing local/backup'
+```
+
+If you already have files from an older MinIO, stop the service and back up its
+volume first. The new version can update the data in place, and going back to
+the old one is not guaranteed. Set `MINIO_ROOT_USER` to the user name you used
+before.
+
 Enabling a profile does not migrate data. Back up volumes and secrets before
 updates. Keep `.env` private. Run `docker compose down` without volume removal
 to stop containers. Disable a host worker separately with the installer.
