@@ -77,7 +77,8 @@ function policy(env: Map<string,string>): Policy {
         scripts: scripts.split(",").map(s => s.trim()).filter(s => s !== "" && s !== "blasto-cf-telemetry-tail"),
         slow_wall_ms: positive(env.get("SLOW_WALL_MS") ?? "", 2000, 3600000),
         slow_cpu_ms: positive(env.get("SLOW_CPU_MS") ?? "", 1000, 3600000),
-        max_batch: positive(env.get("MAX_BATCH_SIZE") ?? "", 10, 25),
+        // Core records 19 fields per event, with a value and a type for every field.
+        max_batch: positive(env.get("MAX_BATCH_SIZE") ?? "", 25, 26),
         max_events: positive(env.get("MAX_EVENTS_PER_FLUSH") ?? "", 40, 100),
         scan: 128, lookback_ms: 300000,
     };
@@ -212,7 +213,18 @@ function combine(pending: Event[], events: Event[], room: u32): Queue {
 /// The next upload, and its breaker signals per service and kind of failure. Core counts up to 1,000
 /// failures per signal, so a larger total takes several.
 function take(input: Take): Batch {
-    const events = input.events.slice(0, input.policy.max_batch);
+    // Core's 1 MiB JSON reader also sees decoded fields, normalized events and saved intake state.
+    // Leave room for that expansion, including strings with multibyte characters and JSON escapes.
+    let end: u32 = 0;
+    let bytes: i64 = "{\"events\":[]}".bytes();
+    for (const event of input.events) {
+        if (end >= input.policy.max_batch) { break; }
+        const next = JSON.stringify(event).bytes() + (end === 0 ? 0 : 1);
+        if (end > 0 && bytes + next > 65536) { break; }
+        bytes += next;
+        end++;
+    }
+    const events = input.events.slice(0, end);
     let signals: Signal[] = [];
     for (const e of events) {
         const signal = breaker_signal(e.attributes.kind, e.attributes.outcome);
@@ -251,7 +263,7 @@ function turn(t: Turn): Move {
 
 /// Send at most one request a second. Repeat only what Core surely did not record: 429, or 503 with
 /// Retry-After. Without that header, repeat a 429 twice. Drop anything else that failed. After every
-/// failure wait for Retry-After, or twice as long as before, up to a minute.
+/// failure double the local wait up to a minute, respect a longer Retry-After and add jitter.
 function pace(r: Reply): Pace {
     const d: Delivery = { kind: r.kind, status: r.status };
     if (delivered(d)) {
@@ -262,7 +274,7 @@ function pace(r: Reply): Pace {
     let wait: i64 = 1000;
     for (let i: i64 = 0; i < failures; i++) { wait = Math.min(60000, wait * 2); }
     const refused = r.status === 429 || (r.status === 503 && r.retry_after > 0);
-    if (refused && r.retry_after > 0) { wait = Math.min(3600, r.retry_after) * 1000; }
+    if (refused && r.retry_after > 0) { wait = Math.max(wait, Math.min(3600, r.retry_after) * 1000); }
     const again = refused && (r.retry_after > 0 || failures < 3);
     const result: Pace = { action: again ? "retry" : "drop", wait_ms: wait + Math.max(0, Math.min(999, r.jitter)), failures: failures };
     return result;
@@ -422,7 +434,8 @@ test(sampleSignals([600, 600, 900]) === "1000 1000 100");
 test(samplePace("events", 200, 0, 4) === "next 1000 0");
 test(samplePace("signal", 404, 0, 0) === "next 1000 0");
 test(samplePace("events", 429, 9, 0) === "retry 9007 1");
-test(samplePace("events", 429, 9, 6) === "retry 9007 6");
+test(samplePace("events", 429, 9, 6) === "retry 60007 6");
+test(samplePace("events", 429, 1, 0) === "retry 2007 1");
 test(samplePace("events", 429, 99999, 0) === "retry 3600007 1");
 test(samplePace("events", 429, 0, 0) === "retry 2007 1");
 test(samplePace("events", 429, 0, 1) === "retry 4007 2");

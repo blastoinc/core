@@ -6,7 +6,7 @@ import type { Env } from "../index"
 import { seal, unseal } from "../vault"
 import { decide, holds } from "../blasto-policy"
 import { Conflict, insertIfAbsent, openStore, retrying, type Store } from "./store"
-import { NotLoaded, Unit, type Tools } from "./unit"
+import { NotLoaded, Unit, type Tools, type WorkScope } from "./unit"
 
 /**
  * What a request's state needs from the service. File server secrets are encrypted the way Fleet
@@ -73,9 +73,10 @@ export async function withFleet<T>(env: Env, sections: string[], work: (fleet: F
 
 /** withFleet on a store the caller holds open, for work of a named kind. */
 export async function workOn<T>(store: Store, env: Env, kind: string, work: (fleet: Fleet, unit: Unit) => T | Promise<T>,
-    locks: string[] = [], loadConnections = true, sections: string[] = []): Promise<T> {
+    scope?: WorkScope, locks: string[] = [], loadConnections = true, sections: string[] = []): Promise<T> {
   const names = new Set([...sections, ...(loadConnections ? ACCOUNTS : []), ...seen.get(kind) ?? []])
-  const tools = serviceTools(env, store)
+  const tools = { ...serviceTools(env, store), scope }
+  if (scope?.intake) names.add("doc:projects")
   if (locks.length) {
     tools.locks = [...new Set(locks)].sort()
     // Initialise guard rows before reading them so competing first requests conflict on revisions.

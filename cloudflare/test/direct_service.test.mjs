@@ -10,7 +10,7 @@ import { Miniflare, Response } from "miniflare"
 import { backends } from "./fixtures/direct.mjs"
 import { TABLES } from "./fixtures/legacy_source.mjs"
 import { directWorker, fixtureSql, origin, pair, providerGate, unavailable } from "./fixtures/service.mjs"
-import { checkin, licenseEnv } from "./licensed.mjs"
+import { checkin, licenseEnv, signed } from "./licensed.mjs"
 
 const machine = "ab".repeat(32)
 
@@ -37,6 +37,175 @@ function totp(secret) {
   const mac = createHmac("sha1", Buffer.from(bits.match(/.{8}/g).map(byte => parseInt(byte, 2)))).update(counter).digest()
   return String((mac.readUInt32BE(mac[19] & 15) & 0x7fffffff) % 1_000_000).padStart(6, "0")
 }
+
+async function intakeFixture(t, backend, telemetryStream = false) {
+  const fixture = await pair(t, backend, { ttl: "120", telemetryStream, httpDispatch: true })
+  if (backend === "mysql") {
+    for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await fixture.sql("DELETE FROM " + table)
+    await fixture.sql("DELETE FROM core_telemetry WHERE owner_user_id IN (?,?)", ["file-peer", "owner"])
+  }
+  return fixture
+}
+
+async function verifyIntakeMove(run) {
+  const moved = await run("--skip-backup")
+  assert.equal(moved.code, 0, moved.lines.join("\n"))
+}
+
+for (const [backend, skip] of backends) test("intake integration files on " + backend, { skip, timeout: 120_000 }, async t => {
+  const { request, run, database } = await intakeFixture(t, backend)
+  const headers = { Authorization: "Bearer admin-token" }
+  const bytes = new Uint8Array([0, 42, 127, 128, 255]), path = "/api/files/folder/example.bin"
+  const original = await request("object"), selected = await request("database")
+  assert.equal((await original(path, { method: "PUT", headers, body: bytes })).status, 200)
+  await verifyIntakeMove(run)
+  const send = (url, method = "GET", body, extra = {}) => selected(url, { method, body, headers: { ...headers, ...extra } })
+  const config = (await database("/api/storage/config")).body.config
+  assert.equal(config.database, backend === "mysql" ? "hyperdrive" : "d1")
+  if (backend === "mysql") assert.equal(config.dialect, "mysql")
+  assert.equal((await database("/api/storage/test", { method: "POST", body: {} })).status, 200)
+  assert.equal((await database("/api/storage/config", { method: "PUT", body: { ...config, prefix: "fixture" } })).status, 200)
+  assert.equal((await database("/api/storage/config", { method: "PUT", body: { ...config, database: "durable_object" } })).status, 409)
+  const other = backend === "mysql" ? { database: "d1" } : { database: "hyperdrive", dialect: "mysql" }
+  assert.equal((await database("/api/storage/test", { method: "POST", body: { config: { ...config, ...other } } })).status, 409)
+  assert.equal((await database("/api/storage/config", { method: "PUT", body: config })).status, 200)
+  assert.deepEqual(await (await send("/api/files")).json(), { keys: ["folder/example.bin"] })
+  assert.deepEqual(new Uint8Array(await (await send(path)).arrayBuffer()), bytes)
+  assert.equal((await send(path, "GET", undefined, { "X-Blasto-User-Id": "file-peer" })).status, 404)
+  assert.equal((await send(path, "PUT", new Uint8Array([3, 4]))).status, 200)
+  assert.deepEqual(new Uint8Array(await (await send(path)).arrayBuffer()), new Uint8Array([3, 4]))
+  assert.equal((await send(path, "DELETE")).status, 200)
+  assert.equal((await send(path)).status, 404)
+})
+
+for (const [backend, skip] of backends) test("intake integration attachment on " + backend, { skip, timeout: 120_000 }, async t => {
+  const progress = stage => { if (process.env.CI === "true") console.log(backend + " intake attachment " + stage) }
+  const { run, database, late, request } = await intakeFixture(t, backend)
+  await verifyIntakeMove(run)
+  progress("uploading through the database Worker")
+  const fixtureImage = Buffer.alloc(5 * 1024 * 1024, 241)
+  Buffer.from("89504e470d0a1a0a", "hex").copy(fixtureImage)
+  const feature = await database("/v1/intake/features", { method: "POST", body: { description: "Preserve a fixture attachment",
+    attachments: [{ name: "screen.png", content_type: "image/png", base64: fixtureImage.toString("base64") }] } })
+  assert.equal(feature.status, 200, JSON.stringify(feature.body))
+  const attachment = feature.body.item.attachments[0]
+  assert.match(attachment.key, /^intake\//)
+  progress("verifying the object written by the outbox")
+  const read = await request("database")
+  let image
+  for (let attempt = 0; !image && attempt < 200; attempt++) {
+    const result = await read("/__core-fixture/intake-object?key=" + encodeURIComponent(attachment.key))
+    if (result.status === 200) image = await result.json()
+    else {
+      assert.equal(result.status, 404)
+      await sleep(50)
+    }
+  }
+  assert.deepEqual(image, { contentType: "image/png", size: fixtureImage.length, digest: createHash("sha256").update(fixtureImage).digest("hex") })
+  progress("reading the feature from a fresh Worker")
+  const stored = await late("/api/intake/feature-requests")
+  assert.equal(stored.status, 200)
+  assert.equal(stored.body.items[0].id, feature.body.item.id)
+})
+
+for (const [backend, skip] of backends) test("intake integration checkpoints on " + backend, { skip, timeout: 120_000 }, async t => {
+  const { run, database } = await intakeFixture(t, backend)
+  await verifyIntakeMove(run)
+  const token = (await database("/api/nodes/tokens", { method: "POST", body: {} })).body.token
+  assert.equal((await database("/api/nodes/register", { method: "POST", token, body: { node_id: "checkpoint-node", providers: ["codex"] } })).status, 200)
+  assert.equal((await database("/api/tasks/submit", { method: "POST", body: { id: "checkpoint-fixture", prompt: "Save progress" } })).status, 200)
+  const claimed = await database("/api/nodes/checkpoint-node/claim", { method: "POST", token, body: {} })
+  assert.equal(claimed.body.task.task_id, "checkpoint-fixture")
+  const scope_id = "default:checkpoint-fixture", checkpoint = "/api/state/checkpoints"
+  const data = { scope_id, lease_id: claimed.body.lease_id, diff: "Progress survives a retry." }
+  assert.equal((await database(checkpoint, { method: "POST", token, body: { ...data, lease_id: "incorrect" } })).status, 401)
+  const saved = await database(checkpoint, { method: "POST", token, body: data })
+  assert.equal(saved.status, 200, JSON.stringify(saved.body))
+  const latest = checkpoint + "/" + scope_id + "/latest"
+  assert.deepEqual((await database(latest, { token })).body.diff, data.diff)
+  assert.equal((await database(latest, { headers: { "X-Blasto-User-Id": "file-peer" } })).status, 404)
+})
+
+for (const [backend, skip] of backends) test("intake integration telemetry on " + backend, { skip, timeout: 120_000 }, async t => {
+  const { raw, request, sql, run, object, database, late } = await intakeFixture(t, backend, true)
+  const selected = await request("database")
+  const headers = { Authorization: "Bearer admin-token" }, telemetryOwners = ["file-peer", "owner"]
+  const telemetryPath = "/api/intake/telemetry"
+  const error = { message: "Failed for private@example.test", exception_class: "FixtureError", status_code: 500 }
+  const upload = { method: "POST", body: { events: [error] } }
+  const lock = "intake:owner", revision = () => sql("SELECT revision FROM core_locks WHERE name=?", [lock])
+  await sql("DELETE FROM core_locks WHERE name=?", [lock])
+  assert.equal((await object(telemetryPath, upload)).body.item.occurrences, 1)
+  await verifyIntakeMove(run)
+  assert.deepEqual(await revision(), [])
+  const [first, second] = await Promise.all([database(telemetryPath, upload), late(telemetryPath, upload)])
+  assert.deepEqual([first.status, second.status], [200, 200])
+  assert.deepEqual([first.body.item.occurrences, second.body.item.occurrences].sort(), [2, 3])
+  assert.equal(Number((await revision())[0].revision), 2)
+  const peer = await database(telemetryPath, { ...upload, headers: { "X-Blasto-User-Id": "file-peer" } })
+  assert.equal(peer.body.item.occurrences, 1)
+  const batches = await sql("SELECT owner_user_id,payload FROM core_telemetry WHERE owner_user_id IN (?,?) ORDER BY owner_user_id,id", telemetryOwners)
+  assert.deepEqual(batches.map(row => row.owner_user_id), [...telemetryOwners, "owner"])
+  assert.ok(batches.every(row => !row.payload.includes("private@example.test")))
+
+  const token = (await database("/api/nodes/tokens", { method: "POST", body: {} })).body.token
+  assert.equal((await database("/api/nodes/register", { method: "POST", token, body: { node_id: "checkpoint-node", providers: ["codex"] } })).status, 200)
+  assert.equal((await database("/api/tasks/submit", { method: "POST", body: { id: "checkpoint-fixture", prompt: "Save progress" } })).status, 200)
+  const newest = Date.now() + 120_000
+  await sql("UPDATE core_jobs SET created_at=? WHERE project_id='default' AND task_id='checkpoint-fixture'", [newest])
+  const prefix = "telemetry-stale-" + randomUUID() + "-", old = Math.floor(Date.now() / 1000) - 240
+  const [node] = await sql("SELECT data FROM core_nodes WHERE id='checkpoint-node'")
+  const template = JSON.parse(node.data)
+  const peers = Array.from({ length: 64 }, (_, index) => prefix + index)
+  for (let start = 0; start < peers.length; start += 12) {
+    const group = peers.slice(start, start + 12)
+    await sql("INSERT INTO core_nodes (id,tenant_id,owner_user_id,role,health,last_heartbeat,data) VALUES " +
+      group.map(() => "(?,'owner','owner','worker','healthy',?,?)").join(","),
+      group.flatMap(node_id => [node_id, old * 1000, JSON.stringify({ ...template, node_id, health: "healthy", last_heartbeat: old })]))
+  }
+  const batchOwners = ["telemetry-batch-" + randomUUID(), "telemetry-batch-" + randomUUID()]
+  const audit = () => sql("SELECT id,data FROM core_audit WHERE kind='trust' AND user_id IN (?,?) ORDER BY id", batchOwners)
+  let earlierAudit
+  for (let batch = 0; batch < 8; batch++) {
+    const events = Array.from({ length: 25 }, (_, index) => ({ message: "Synthetic fault " + batch + "/" + index,
+      exception_class: "LoadError", status_code: 503 }))
+    const result = await selected(telemetryPath, { method: "POST", body: JSON.stringify({ events }),
+      headers: { ...headers, "Content-Type": "application/json", "X-Blasto-User-Id": batchOwners[batch % 2] } })
+    const received = await result.text()
+    assert.equal(result.status, 200, "telemetry batch " + (batch + 1) + ": " + received.slice(0, 400))
+    if (batch === 3) earlierAudit = await audit()
+  }
+  assert.ok(earlierAudit.length > 0)
+  assert.deepEqual((await audit()).slice(0, earlierAudit.length), earlierAudit)
+  const [{ count }] = await sql("SELECT COUNT(*) AS count FROM core_telemetry WHERE owner_user_id IN (?,?)", batchOwners)
+  assert.equal(Number(count), 8)
+  const [{ submitted, firstInQueue }] = await sql("SELECT COUNT(*) AS submitted,MIN(created_at) AS firstInQueue FROM core_jobs WHERE owner_user_id IN (?,?)", batchOwners)
+  assert.ok(Number(submitted) > 0, "telemetry submitted a job")
+  assert.ok(Number(firstInQueue) > newest, "telemetry added its jobs behind the existing queue")
+  const [{ untouched }] = await sql("SELECT COUNT(*) AS untouched FROM core_nodes WHERE id IN (" +
+    peers.map(() => "?").join(",") + ") AND health='healthy' AND revision=0", peers)
+  assert.equal(Number(untouched), peers.length)
+
+  const [license] = await sql("SELECT data FROM core_licenses WHERE tenant_id='owner'")
+  const free = { ...JSON.parse(license.data), checked: Date.now(), signed: signed({ plan: "free" }) }
+  await sql("UPDATE core_licenses SET data=? WHERE tenant_id='owner'", [JSON.stringify(free)])
+  const freeOwner = "telemetry-free-" + randomUUID()
+  const quotaDenied = await database(telemetryPath, { method: "POST", body: { events: Array.from({ length: 25 }, (_, i) =>
+    ({ message: "Free quota fixture " + i, exception_class: "FixtureError", status_code: 503 })) },
+    headers: { "X-Blasto-User-Id": freeOwner } })
+  assert.equal(quotaDenied.status, 402, JSON.stringify(quotaDenied.body))
+  assert.equal(quotaDenied.body.code, "FREE_PREMIUM_LIMIT")
+  assert.deepEqual(await sql("SELECT id FROM core_telemetry WHERE owner_user_id=?", [freeOwner]), [])
+
+  const fullUser = "telemetry-fixture-" + crypto.randomUUID()
+  const bucket = "telemetry:" + createHash("sha256").update(fullUser).digest("hex")
+  const start = Math.floor(Date.now() / 10_000) * 10_000
+  await sql("INSERT INTO core_rate_limits (bucket,window_start,count) VALUES (?,?,20),(?,?,20)", [bucket, start, bucket, start + 10_000])
+  const denied = await raw("stale", telemetryPath, { method: "POST", body: "{}", headers: { ...headers,
+    "Content-Type": "application/json", "X-Blasto-User-Id": fullUser, "X-Fixture-Telemetry-Stream": "1" }, signal: AbortSignal.timeout(30_000) })
+  assert.equal(denied.status, 429)
+  assert.equal(denied.headers.get("X-Fixture-Body-Read"), "false")
+})
 
 for (const [backend, skip] of backends) test("only one database Worker redeems the first-owner invite, on " + backend, { skip, timeout: 120_000 }, async t => {
   let redemptions = 0

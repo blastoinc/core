@@ -8,6 +8,7 @@ import { qrRoute } from "./auth.blasto";
 import { idpManages, idpRoute } from "./identity.blasto";
 import { mailRoute } from "./mail.blasto";
 import { connectorRoute } from "./connectors.blasto";
+import { intakePath, intakeRoute } from "./intake.blasto";
 
 export function ephemeral(): string { return "git_checkout sdk_cache build_cache browser_runtime scratch_tmp"; }
 export function durable(): string { return "bot_attachment bot_icon conversation_snapshot context_checkpoint build_artifact audit_log workspace_backup"; }
@@ -108,6 +109,27 @@ export function plainScope(value: string): boolean {
     return alnum(value, "._-") && value !== "." && value !== "..";
 }
 
+/// The indexed project and task keys of a checkpoint scope. Split only at the first separator.
+export function checkpointLookup(value: string): string {
+    const scope = text(parsed(value), "/scope");
+    const colon = i64(scope.indexOf(":") ?? 0);
+    if (colon < 1 || colon >= scope.chars() - 1) { return "null"; }
+    return JSON.stringify([scope.slice(0, colon), scope.slice(colon + 1, scope.chars())]);
+}
+
+/// A worker's token must belong to the running job at the exact scope. Reads can omit the lease ID.
+export function checkpointEligible(value: string): boolean {
+    const m = parsed(value);
+    const project = text(m, "/project");
+    const task = text(m, "/task");
+    if (project === "" || task === "" || text(m, "/scope") !== project + ":" + task ||
+        text(m, "/status") !== "running" || !isFlag(m, "/revoked") || yes(m, "/revoked") ||
+        ["model_server", "file_server"].includes(text(m, "/role")) ||
+        !isWhole(m, "/expires") || !isWhole(m, "/now") || whole(m, "/expires", 0) <= whole(m, "/now", 0)) { return false; }
+    const requested = text(m, "/requested_lease");
+    return !given(m, "/requested_lease") || requested !== "" && requested === text(m, "/lease");
+}
+
 /// How many of the ranked file servers keep a copy.
 export function replicaCount(value: string): string {
     const m = parsed(value);
@@ -127,6 +149,19 @@ export function storeBackend(value: string): string {
     if (backend === "" || !yes(m, "/bindings/" + backend)) { return ""; }
     if (nonEmpty(m, "/saved") && text(m, "/saved") !== backend) { return ""; }
     return backend;
+}
+
+/// An object storage edit or probe must keep the selected authoritative database.
+export function storeConfigSelection(value: string): boolean {
+    const m = parsed(value);
+    const selected = configDatabase(text(m, "/selected_database"), text(m, "/selected_dialect"));
+    if ((selected !== "d1" && selected !== "hyperdrive_mysql") || !isFlag(m, "/requested_present")) { return false; }
+    if (!yes(m, "/requested_present")) { return true; }
+    return configDatabase(text(m, "/requested_database"), text(m, "/requested_dialect")) === selected;
+}
+
+export function configDatabase(database: string, dialect: string): string {
+    return database === "hyperdrive" && dialect === "mysql" ? "hyperdrive_mysql" : database;
 }
 
 /// What a failed statement means. A duplicate key, a failed batch guard and a lock that another
@@ -322,11 +357,23 @@ export function storeRoute(value: string): string {
     if (method === "POST" && path === "/api/v1/ai/route") { return "ai-app"; }
     if (method === "POST" && ["/api/nodes/ai-chat", "/api/nodes/workers-ai"].includes(path)) { return "ai-worker"; }
     if (method === "POST" && ["/api/nodes/model-server", "/api/nodes/model-route", "/api/nodes/model-release"].includes(path)) { return "model-pool"; }
+    const intake = intakePath(path);
+    if (method === "POST" && intake === "/api/intake/telemetry") { return "telemetry"; }
+    const action = intakeRoute(method, intake);
+    if (action !== "" && action !== "missing") { return "intake"; }
+    if (["GET", "PUT", "POST", "DELETE"].includes(method) && (path === "/api/files" || path.startsWith("/api/files/"))) {
+        return "storage-io";
+    }
+    if (method === "POST" && path === "/api/state/checkpoints") { return "storage-io"; }
+    if (method === "GET" && ["/api/storage/policy", "/api/storage/config"].includes(path)) { return "storage-read"; }
+    if ((method === "PUT" && path === "/api/storage/config") || (method === "POST" && path === "/api/storage/test")) { return "storage-io"; }
     const parts: string[] = path.slice(0, 1000).split("/");
     if ((parts[0] ?? "x") !== "" || (parts[1] ?? "") !== "api") { return "later"; }
     if (storeConnectorSettings(method, parts)) { return "connector-local"; }
     const group = parts[2] ?? "";
     const name = parts[3] ?? "";
+    if (method === "GET" && group === "state" && name === "checkpoints" && parts.length === 6 &&
+        alnum(parts[4] ?? "", "_.:-") && parts[5] === "latest") { return "storage-io"; }
     if (name === "") { return "later"; }
     if (group === "connections" && name === "oauth" && parts.length === 6 && alnum(parts[4] ?? "", "_")) {
         const stage = parts[5] ?? "";
@@ -503,7 +550,7 @@ export function outboxWait(value: string): string {
 /// How long, in seconds, whoever took a row of the outbox has before another may take it. The
 /// topics Core knows are "email", "oauth" and "logout". An unknown topic has no time, so it is never taken.
 export function outboxLease(topic: string): string {
-    return topic === "email" || topic === "oauth" || topic === "logout" ? "60" : "";
+    return topic === "email" || topic === "oauth" || topic === "logout" || topic === "intake-upload" ? "60" : "";
 }
 
 /// Whether a finished check of the move lets the database be marked as holding Core's data. Every
