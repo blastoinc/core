@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -42,21 +43,45 @@ def run_helper(helper, service, method, place, key, env, body=None):
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90)
         if done.returncode or done.stdout.strip() != "ok":
             raise ValueError("object store unavailable")
-        return path.read_bytes() if method in ("GET", "query") else True
+        return path.read_bytes() if method in ("GET", "query", "link-get", "link-put") else True
 
 
 def helper_object(service, method, place, key, env, body):
     """Move one file through the helper. None means that Python must do it."""
     helper = native_helper()
-    if not helper or len(body or b"") > HELPER_BYTES:
+    if not helper:
         return None
+    if len(body or b"") > HELPER_BYTES:
+        return linked_object(helper, service, method, place, key, env, body)
     try:
         return run_helper(helper, service, method, place, key, env, body)
     except ValueError:
-        # The file may be too large for the helper. Reading again is safe, so let Python try.
+        # The file may be too large for the helper. Reading again is safe, so try a link.
+        if method == "GET":
+            return linked_object(helper, service, method, place, key, env)
+        raise
+
+
+def linked_object(helper, service, method, place, key, env, body=None):
+    """Move a file that is too large for the helper through an address that it signs. None means that Python must do it."""
+    if service != "s3":
+        return None
+    try:
+        # The link works like a password for this one file. Never log it or put it in an error.
+        link = run_helper(helper, service, "link-" + method.lower(), place, key, env).decode()
+    except ValueError:
+        # Signing sends nothing, so the Python packages can still do it.
+        return None
+    headers = {} if body is None else {"Content-Type": "application/octet-stream", "Content-Length": str(len(body))}
+    # A stream goes out in pieces, so the time limit is for each piece and not for the whole file.
+    req = urllib.request.Request(link, None if body is None else io.BytesIO(body), headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as response:
+            return response.read() if method == "GET" else True
+    except Exception:
         if method == "GET":
             return None
-        raise
+        raise ValueError("object store unavailable") from None
 
 
 def helper_query(url, sql, params):

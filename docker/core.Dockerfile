@@ -12,7 +12,7 @@ RUN npm install --global --prefix /opt/cli @anthropic-ai/claude-code @openai/cod
 
 # Compile the storage helper with one fixed version of the Blasto compiler.
 FROM rust:1.88-slim-bookworm AS native
-ARG BLASTO_COMMIT=d8b413be77d91645818da976711f3caa0b059bcb
+ARG BLASTO_COMMIT=0d6d837413cde92888ce3a6a996b138e60a233a9
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /compiler
 RUN git init -q && git fetch -q --depth 1 https://github.com/blastoinc/blasto.git "$BLASTO_COMMIT" && \

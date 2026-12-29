@@ -11,7 +11,7 @@ assert not importlib.util.find_spec("boto3"), "boto3 would hide a broken helper"
 storage = Storage("/tmp/state", dict(database="hyperdrive", dialect="mysql", objects="s3", bucket="backup", region="us-east-1",
                                      endpoint=os.environ["S3_ENDPOINT"], allow_http_endpoint="true"))
 storage.test()
-for body in (b"", b"Tea\0\xff", os.urandom(16 * 1024 * 1024)):
+for body in (b"", b"Tea\0\xff", os.urandom(16 * 1024 * 1024), os.urandom(40 * 1024 * 1024)):
     storage.object("menus/today.bin", body)
     assert storage.object("menus/today.bin") == body
 storage.object("menus/today.bin", method="DELETE")
