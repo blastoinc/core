@@ -1,0 +1,18 @@
+import { postForm } from "blasto:http";
+import { minify } from "blasto:json";
+import { answered, failed, field, record } from "./answers.blasto";
+
+// Asks Cloudflare about one completed challenge. turnstileVerdict in ../turnstile.blasto judges the
+// answer. The host adds the site secret and the visitor's response to the form.
+export interface Challenge { ip: string; }
+
+export function verifyChallenge(challenge: Challenge): string {
+    const fields = challenge.ip === "" ? "{}" : record([field("remoteip", challenge.ip)]);
+    if (const reply = postForm("https://challenges.cloudflare.com/turnstile/v0/siteverify", fields,
+        { bodyEnv: { secret: "TURNSTILE_SECRET", response: "TURNSTILE_RESPONSE" }, timeoutMs: 10000 })) {
+        const json = minify(reply) ?? "";
+        return json.startsWith("{") ? answered(json) : failed("the reply is not a JSON object");
+    } else (const reason) {
+        return failed(reason);
+    }
+}

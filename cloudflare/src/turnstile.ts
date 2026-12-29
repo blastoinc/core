@@ -1,11 +1,11 @@
 /** Optional Cloudflare Turnstile checks and public-form rate limits. */
 
 import { allows, decide, verdict } from "./blasto-policy"
+import { callService } from "./services"
 import { BlastoRuntimeError, isBlastoRuntimeError } from "./blasto-runtime"
 import { t } from "./i18n"
 import type { Language } from "./languages"
 
-export const SITEVERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
 export const TOKEN = "cf-turnstile-response"
 export interface TurnstileEnv {
   TURNSTILE_SITE_KEY?: string
@@ -88,10 +88,8 @@ export async function verifyTurnstile(token: unknown, env: TurnstileEnv, ip: str
   if (state === "misconfigured") return { status: 503, code: "TURNSTILE_MISCONFIGURED" as const }
   if (typeof token !== "string" || !token.trim()) return { status: 400, code: "TURNSTILE_FAILED" as const }
   try {
-    const body = new URLSearchParams({ secret: secretKey(env), response: token.trim() })
-    if (ip) body.set("remoteip", ip)
-    const response = await fetch(SITEVERIFY, { method: "POST", body, redirect: "manual" })
-    const result = await response.json<{ success?: boolean; hostname?: string; action?: string }>()
+    const result = await callService("turnstile", { ip }, { TURNSTILE_SECRET: secretKey(env), TURNSTILE_RESPONSE: token.trim() }) as
+      { success?: boolean; hostname?: string; action?: string }
     if (!allows("turnstileVerdict", { success: result.success, result_hostname: result.hostname, result_action: result.action,
       hostname, expected_action: expectedAction })) return { status: 403, code: "TURNSTILE_FAILED" as const }
     return null

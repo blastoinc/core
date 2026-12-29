@@ -1,0 +1,48 @@
+import { failed } from "./answers.blasto";
+import { Letter, accountId, cloudflareMessage, deliver, graphMessage, message, sender } from "./mail.blasto";
+import { Challenge, verifyChallenge } from "./turnstile.blasto";
+
+// The calls that Core makes to other services. ../main.blasto decides first and has no network.
+function call(op: string, value: string): string {
+    if (op === "mail") {
+        if (const letter: Letter = JSON.parse(value)) { return deliver(letter); } else { return failed("the message is not valid"); }
+    }
+    if (op === "turnstile") {
+        if (const challenge: Challenge = JSON.parse(value)) { return verifyChallenge(challenge); } else { return failed("the challenge is not valid"); }
+    }
+    return failed("the call is not known");
+}
+
+function main(op: string, value: string): void { console.log(call(op, value)); }
+
+// Tests never open a connection, so a well-formed call ends with that reason.
+function letterJson(provider: string, account: string, name: string): string {
+    return `{"provider":"${provider}","account":"${account}","to":"ana@example.org","from":"core@example.org","name":"${name}",` +
+        `"replyTo":"help@example.org","subject":"Hello","text":"Hi","html":"<p>Hi</p>"}`;
+}
+function sample(name: string): Letter {
+    const letter: Letter = JSON.parse(letterJson("smtp", "", name));
+    return letter;
+}
+function offline(): string { return "{\"error\":\"the network is off in tests\"}"; }
+test(call("mail", letterJson("cloudflare", "0a1B", "Core")) === offline());
+test(call("mail", letterJson("gmail", "", "Core")) === offline());
+test(call("mail", letterJson("microsoft", "", "Core")) === offline());
+test(call("mail", letterJson("smtp", "", "Core")) === offline());
+test(call("mail", letterJson("cloudflare", "../zones", "Core")) === "{\"error\":\"the Cloudflare account ID is not valid\"}");
+test(call("mail", letterJson("cloudflare", "", "Core")) === "{\"error\":\"the Cloudflare account ID is not valid\"}");
+test(call("mail", letterJson("apple", "", "Core")) === "{\"error\":\"the mail provider is not known\"}");
+test(call("mail", "{}") === "{\"error\":\"the message is not valid\"}");
+test(call("turnstile", "{\"ip\":\"192.0.2.1\"}") === offline());
+test(call("turnstile", "{\"ip\":\"\"}") === offline());
+test(call("turnstile", "[]") === "{\"error\":\"the challenge is not valid\"}");
+test(call("other", "{}") === "{\"error\":\"the call is not known\"}");
+test(sender(sample("Core")) === "Core <core@example.org>");
+test(sender(sample("")) === "core@example.org");
+test(sender(sample("Core <x@evil.test>")) === "Core x@evil.test <core@example.org>");
+test(message(sample("Core")).startsWith("{\"from\":\"Core <core@example.org>\",\"to\":\"ana@example.org\",\"replyTo\":\"help@example.org\"") === true);
+test(graphMessage(sample("Core")).includes("\"toRecipients\":[{\"emailAddress\":{\"address\":\"ana@example.org\"}}]") === true);
+test(graphMessage(sample("Core")).includes("core@example.org") === false);
+test(cloudflareMessage(sample("Core")).startsWith("{\"to\":[\"ana@example.org\"],\"from\":{\"address\":\"core@example.org\",\"name\":\"Core\"}") === true);
+test(accountId("0123456789abcdef") === true);
+test(accountId("a/b") === false);

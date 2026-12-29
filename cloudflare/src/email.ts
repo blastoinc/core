@@ -1,5 +1,6 @@
 import { allows, ask, decide, holds } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
+import { callService } from "./services"
 import { endSessions, hash, passwordHash, random, type Owner } from "./auth"
 import type { Fleet } from "./fleet"
 import { databaseChoice, metadata } from "./contract"
@@ -69,9 +70,6 @@ const SECRETS = ["token", "password", "app_password", "api_token"]
 const PUBLIC = ["provider", "from", "from_name", "reply_to", "username", "smtp_host", "smtp_port", "transport", "account_id"]
 const CONTEXT = "system_email"
 export const outbox: (Payload & { kind: string })[] = []
-export const transport = {
-  smtp: smtpDeliver as (config: Record<string, any>, payload: Payload) => Promise<boolean>,
-}
 export function address(value: unknown) {
   if (typeof value === "string" && value.length <= 20_000 && holds("mailAddress", value))
     return value.trim().toLowerCase()
@@ -206,99 +204,21 @@ function payloadFor(env: MailEnv, to: string, kind: keyof typeof subjects, messa
     text: subject + "\n\n" + message, html: '<h2 style="color:#4255ce">' + subject + "</h2><p>" + safe + "</p>" }
 }
 
-function mime(payload: Payload) {
-  return "From: " + payload.from.name + " <" + payload.from.email + ">\r\nTo: " + payload.to +
-    "\r\nReply-To: " + payload.replyTo + "\r\nSubject: " + payload.subject +
-    "\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=blasto\r\n\r\n" +
-    "--blasto\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n" + payload.text +
-    "\r\n--blasto\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n" + payload.html + "\r\n--blasto--"
-}
-
-function base64(value: string) {
-  return btoa(unescape(encodeURIComponent(value)))
-}
-
-function b64url(value: string) {
-  return base64(value).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")
-}
-
-type Wire = { readable: ReadableStream<Uint8Array>, writable: WritableStream<Uint8Array>, startTls(): Wire, close(): Promise<void> }
-type Connect = (address: { hostname: string, port: number }, options: { secureTransport: "starttls", allowHalfOpen: boolean }) => Wire
-
-export async function smtpDeliver(config: Record<string, any>, payload: Payload, connect?: Connect) {
-  const spec = config.provider === "apple" ? catalogEntry("apple")?.endpoints?.smtp || "smtp.mail.me.com:587" :
+/** Where a mail provider answers and how Core signs in there. Only the compiled host of blasto/services reads these values. */
+function connection(config: Record<string, any>, payload: Payload): { provider: string, secrets: Record<string, string> } {
+  const operation = (provider: string, fallback: string) => new URL(catalogEntry(provider)?.operations?.["mail/send"] || fallback).origin
+  if (config.provider === "cloudflare")
+    return { provider: "cloudflare", secrets: { MAIL_TOKEN: config.api_token || config.token } }
+  if (config.provider === "gmail" && config.transport !== "smtp" && config.token)
+    return { provider: "gmail", secrets: { MAIL_URL: operation("google", "https://www.googleapis.com"), MAIL_TOKEN: config.token } }
+  if (config.provider === "microsoft" && config.transport !== "smtp" && config.token)
+    return { provider: "microsoft", secrets: { MAIL_URL: operation("microsoft", "https://graph.microsoft.com"), MAIL_TOKEN: config.token } }
+  const server = config.provider === "apple" ? catalogEntry("apple")?.endpoints?.smtp || "smtp.mail.me.com:587" :
     config.provider === "gmail" ? catalogEntry("google")?.endpoints?.smtp || "smtp.gmail.com:587" :
     config.provider === "microsoft" ? catalogEntry("microsoft")?.endpoints?.smtp || "smtp.office365.com:587" :
     String(config.smtp_host) + ":" + String(config.smtp_port || 587)
-  const [hostname, portText] = spec.split(":")
-  const port = Number(portText || 587)
-  // Only a Worker has these sockets.
-  connect ??= (await import("cloudflare:sockets").catch(() => { throw Error("smtp") })).connect as unknown as Connect
-  let socket = connect({ hostname, port }, { secureTransport: "starttls", allowHalfOpen: false })
-  let reader = socket.readable.getReader()
-  let writer = socket.writable.getWriter()
-  let decoder = new TextDecoder()
-  const encoder = new TextEncoder()
-  let buffer = ""
-  const line = async () => {
-    let end: number
-    while ((end = buffer.indexOf("\n")) < 0) {
-      const { value, done } = await reader.read()
-      if (done || buffer.length > 100_000) throw Error("smtp")
-      buffer += decoder.decode(value, { stream: true })
-    }
-    const out = buffer.slice(0, end).replace(/\r$/, "")
-    buffer = buffer.slice(end + 1)
-    return out
-  }
-  const lines: Record<string, () => string> = {
-    hello: () => "EHLO blasto.core",
-    encrypt: () => "STARTTLS",
-    "hello again": () => "EHLO blasto.core",
-    "sign in": () => "AUTH LOGIN",
-    user: () => base64(config.username || config.from || payload.from.email),
-    password: () => base64(config.password || config.app_password),
-    from: () => "MAIL FROM:<" + payload.from.email + ">",
-    to: () => "RCPT TO:<" + payload.to + ">",
-    data: () => "DATA",
-    // A line with only a dot ends the message, so a line of the text that starts with one gets a second.
-    message: () => mime(payload).replace(/\r?\n/g, "\r\n").replace(/^\./gm, "..") + "\r\n.",
-    goodbye: () => "QUIT",
-  }
-  const say = (step: string) => writer.write(encoder.encode(lines[step]() + "\r\n"))
-  try {
-    // The policy checks each reply and names the next step. "goodbye" comes only after the server accepted the message.
-    for (let step = "greeting"; step !== "goodbye";) {
-      let next = "more"
-      while (next === "more") {
-        const answer = (await line()).slice(0, 4)
-        next = decide("mailStep", { step, line: answer, early: buffer !== "" })
-      }
-      if (!next) throw Error("smtp")
-      if (step === "encrypt") {
-        reader.releaseLock()
-        writer.releaseLock()
-        socket = socket.startTls()
-        reader = socket.readable.getReader()
-        writer = socket.writable.getWriter()
-        decoder = new TextDecoder()
-      }
-      await (next === "goodbye" ? say(next).catch(() => {}) : say(next))
-      step = next
-    }
-    return true
-  } finally {
-    socket.close().catch(() => {})
-  }
-}
-
-async function post(url: string, token: string, body: unknown) {
-  const response = await fetch(url, { method: "POST", redirect: "manual",
-    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-    body: JSON.stringify(body) })
-  if (!response.ok) throw Error("send")
-  const text = await response.text()
-  return text ? JSON.parse(text) : { ok: true }
+  return { provider: "smtp", secrets: { SMTP_URL: "smtp://" + server,
+    SMTP_USER: config.username || config.from || payload.from.email, SMTP_PASSWORD: config.password || config.app_password } }
 }
 
 export async function send(env: MailEnv, to: string, kind: keyof typeof subjects, message: string,
@@ -315,33 +235,15 @@ export async function deliver(env: MailEnv, config: Record<string, any>, to: str
     return true
   }
   try {
-    if (config.provider === "cloudflare") {
-      if (env.EMAIL && typeof env.EMAIL === "object") {
-        await env.EMAIL.send(payload)
-        return true
-      }
-      const result = await post(
-        "https://api.cloudflare.com/client/v4/accounts/" + config.account_id + "/email/sending/send",
-        config.api_token || config.token, { to: [to], from: { address: payload.from.email, name: payload.from.name },
-          reply_to: payload.replyTo, subject: payload.subject, text: payload.text, html: payload.html })
-      return result.success === true
-    }
-    if (config.provider === "gmail" && config.transport !== "smtp" && config.token) {
-      const url = catalogEntry("google")?.operations?.["mail/send"] ||
-        "https://www.googleapis.com/gmail/v1/users/me/messages/send"
-      await post(url, config.token, { raw: b64url(mime(payload)) })
+    // GAP-03: no Blasto module can use the send_email binding yet, so this one call stays here.
+    if (config.provider === "cloudflare" && bound(env)) {
+      await env.EMAIL!.send(payload)
       return true
     }
-    if (config.provider === "microsoft" && config.transport !== "smtp" && config.token) {
-      const url = catalogEntry("microsoft")?.operations?.["mail/send"] ||
-        "https://graph.microsoft.com/v1.0/me/sendMail"
-      await post(url, config.token, { message: { subject: payload.subject,
-        body: { contentType: "HTML", content: payload.html },
-        toRecipients: [{ emailAddress: { address: to } }],
-        replyTo: [{ emailAddress: { address: payload.replyTo } }] } })
-      return true
-    }
-    return await transport.smtp(config, payload)
+    const { provider, secrets } = connection(config, payload)
+    await callService("mail", { provider, account: String(config.account_id ?? ""), to, from: payload.from.email, name: payload.from.name,
+      replyTo: payload.replyTo, subject: payload.subject, text: payload.text, html: payload.html }, secrets)
+    return true
   } catch (error) {
     if (isBlastoRuntimeError(error)) throw error
     // Log the failure, but never the recipient, the message, or any code.

@@ -21,8 +21,8 @@
   },
   "architecture": {
     "boundaries": [
-      "Cloudflare Worker business rules live in Blasto modules compiled to program.wasm, with SHA-256 checksums checked in CI: cloudflare/blasto for Core, and the blasto directories of cloudflare/sso-broker, cloudflare/oauth-broker and cloudflare/telemetry-tail. They must not move back to TypeScript or JavaScript.",
-      "cloudflare/blasto decides routes, access and RBAC, MFA, sign-in, the identity provider and SSO, licensing, tenants, trust, schedules, connections and connectors, invites, updates and rollouts, VCS, workspaces, remote desktop, email, storage, the app switcher and node claims. TypeScript hosts the WASI module and handles Cloudflare bindings, persistence, network I/O, cryptography and page rendering. A policy that cannot run never allows a request.",
+      "Cloudflare Worker business rules live in Blasto modules compiled to program.wasm, with SHA-256 checksums checked in CI: cloudflare/blasto and cloudflare/blasto/services for Core, and the blasto directories of cloudflare/sso-broker, cloudflare/oauth-broker and cloudflare/telemetry-tail. They must not move back to TypeScript or JavaScript.",
+      "cloudflare/blasto decides routes, access and RBAC, MFA, sign-in, the identity provider and SSO, licensing, tenants, trust, schedules, connections and connectors, invites, updates and rollouts, VCS, workspaces, remote desktop, email, storage, the app switcher and node claims. cloudflare/blasto/services sends mail over HTTPS and SMTP and asks Turnstile about a challenge. Its compiled host adds each password, key or token, so the program never receives one. TypeScript hosts the WASI modules and handles Cloudflare bindings, including the send_email binding, persistence, other network I/O, cryptography and page rendering. A policy that cannot run never allows a request.",
       "Core owns job queues, routing, review, workers and access; web and mobile apps use only its HTTP API.",
       "For users, Core's dashboard is overall system configuration. It includes the Machines page, which serves both Blasto Vibe and Blasto Bots. Blasto Vibe owns the project and coding screens.",
       "Core keeps the job engine, worker protocol, scheduler and every existing API for Vibe, Bots, workers, the CLI and un-updated clients.",
@@ -361,7 +361,7 @@
     },
     {
       "id": "email-delivery-preferences",
-      "rule": "Email goes through a configured delivery provider: Cloudflare Email Sending (send_email binding or REST), Gmail, Microsoft 365 Graph or SMTP, Apple iCloud SMTP, or custom SMTP, with a standalone outbox fallback. Provider credentials are stored encrypted. SMTP switches to verified encryption with STARTTLS before it signs in, and stops when the server cannot. Delivery honors per-user preferences; verification and security email cannot be opted out.",
+      "rule": "Email goes through a configured delivery provider: Cloudflare Email Sending (send_email binding or REST), Gmail, Microsoft 365 Graph or SMTP, Apple iCloud SMTP, or custom SMTP, with a standalone outbox fallback. Provider credentials are stored encrypted. SMTP switches to verified encryption with STARTTLS before it signs in, and stops when the server cannot. A refused or unconfirmed message is a failed delivery. A mail program that stops is a server error. Delivery honors per-user preferences; verification and security email cannot be opted out.",
       "severity": "must"
     },
     {

@@ -11,6 +11,7 @@ const helper = buildSync({ entryPoints: [import.meta.dirname + "/../src/turnstil
   format: "esm", write: false }).outputFiles[0].text
 const turnstile = await import("data:text/javascript;base64," + Buffer.from(helper).toString("base64"))
 
+const siteverifyUrl = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
 const origin = "https://dashboard.test"
 const keys = { TURNSTILE_SITE_KEY: "site-key", TURNSTILE_SECRET_KEY: "secret-key" }
 const credentials = { username: "owner", password: randomUUID() }
@@ -19,7 +20,7 @@ const challenge = verifier => createHash("sha256").update(verifier).digest("base
 function siteverify(result = {}) {
   const next = typeof result === "function" ? result : () => result
   return async request => {
-    if (request.url !== turnstile.SITEVERIFY) return Response.error()
+    if (request.url !== siteverifyUrl) return Response.error()
     const body = await request.text()
     const action = next(body)
     return Response.json({ success: true, hostname: "dashboard.test", action: "login", ...action })
