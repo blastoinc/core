@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 51,
+  "revision": 52,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -287,6 +287,11 @@
     {
       "id": "storage-decoupling",
       "rule": "Business logic does not depend on a specific durable or blob backend.",
+      "severity": "must"
+    },
+    {
+      "id": "bundled-s3-server",
+      "rule": "The optional Compose profile minio runs an S3 server at http://minio:9000 on the internal network, with its files in the minio-data volume. MINIO_ROOT_USER is blasto by default and the installer writes MINIO_ROOT_PASSWORD to .env. The image is pinned by release and digest. CI starts the profile and saves files through Core's image.",
       "severity": "must"
     },
     {

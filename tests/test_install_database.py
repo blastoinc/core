@@ -88,6 +88,13 @@ class InstallDatabaseTests(unittest.TestCase):
         self.assertEqual(services["core"]["MYSQL_URL"],
                          f"mysql://blasto:{settings['MYSQL_PASSWORD']}@mysql:3306/core")
 
+    def test_the_bundled_file_server_has_a_user_name_and_a_password(self):
+        settings, services = self.install()
+        self.assertEqual(services["minio"], {"MINIO_ROOT_USER": "blasto", "MINIO_ROOT_PASSWORD": settings["MINIO_ROOT_PASSWORD"]})
+        self.assertTrue(settings["MINIO_ROOT_PASSWORD"])
+        _, services = self.install(env="MINIO_ROOT_USER=cafe\nMINIO_ROOT_PASSWORD=placeholder\n")
+        self.assertEqual(services["minio"], {"MINIO_ROOT_USER": "cafe", "MINIO_ROOT_PASSWORD": "placeholder"})
+
     def test_d1_is_only_for_core(self):
         settings, services = self.install("--database", "d1", env=D1)
         self.assert_companions_use_mysql(settings, services)
