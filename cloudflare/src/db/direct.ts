@@ -25,7 +25,8 @@ import { outboxFor, renewFirst, type Effect } from "./outbox"
 import { licenseKeys } from "./license_keys"
 import { carriesUpdateReport } from "../worker_updates"
 import { publishOutbox, type QueuedOutbox } from "./outbox_queue"
-import { orderedWrites, workOn } from "./request"
+import { workOn } from "./request"
+import { storeQueue } from "./store_queue"
 import { withDirectActivity } from "./reverse_freeze"
 import { reverseSource } from "./reverse_source"
 import { databaseSso } from "./sso"
@@ -65,7 +66,12 @@ const CONNECTION_LIST_SECTIONS = ["cred:owner", "cred:users", "cred:user_prefere
 const LEASE_SECTIONS = ["cred:owner", "cred:users", "cred:preferred_language", "doc:config", "doc:projects",
   "doc:tokens", "doc:nodes", "doc:queues", "doc:worker_updates", "doc:recoveries", "doc:workspaces", "doc:trust"]
 // Parallel claims on the same isolate would otherwise all read the same queue head.
-const leaseWrite = orderedWrites()
+const leaseWrite = storeQueue()
+
+// Keep short requests from opening a connection each while a hot project
+// revision is contended. Separate readers from writers so a retrying write
+// cannot hold up the next read. Never queue waits, streams or provider calls.
+const reads = storeQueue(4), reports = storeQueue(4)
 
 // Only static sections. Caller-specific records must be discovered from the
 // authenticated identity for this transaction, never from another request.
@@ -525,7 +531,10 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
     if (kind === "reverse-source") return await reverseSource(request, env)
     // Keep admission, the handler and release alive on a dropped client. Without
     // waitUntil the runtime can cancel the request after the ticket was committed.
-    const work = directRequest(request, env, exec, kind, url)
+    const queue = kind === "introspect" || kind === "job" ? reads :
+      kind === "heartbeat" || kind === "telemetry" ? reports : undefined
+    const run = () => directRequest(request, env, exec, kind, url, !!queue)
+    const work = queue ? queue(env, run) : run()
     exec.waitUntil(work.then(() => {}, () => {}))
     return await work
   } catch (error) {
@@ -533,10 +542,10 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   }
 }
 
-async function directRequest(request: Request, env: Env, exec: ExecutionContext, kind: string, url: URL) {
+async function directRequest(request: Request, env: Env, exec: ExecutionContext, kind: string, url: URL, short: boolean) {
   // Short operations can use one connection for admission, work and release.
   // A wait or stream must not hold a database connection between polls.
-  const shared = ["introspect", "job", "heartbeat", "telemetry"].includes(kind) ? await openStore(env) : undefined
+  const shared = short ? await openStore(env) : undefined
   try {
     return await withDirectActivity(() => openStore(env), "request", exec, async (tracked, uncertain, cancelled) => {
       try {

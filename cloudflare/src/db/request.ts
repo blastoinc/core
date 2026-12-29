@@ -7,6 +7,7 @@ import { seal, unseal } from "../vault"
 import { decide, holds } from "../blasto-policy"
 import { Conflict, insertIfAbsent, openStore, retrying, type Store } from "./store"
 import { NotLoaded, Unit, type Tools, type WorkScope } from "./unit"
+import { storeQueue } from "./store_queue"
 
 /**
  * What a request's state needs from the service. File server secrets are encrypted the way Fleet
@@ -93,40 +94,9 @@ export async function workOn<T>(store: Store, env: Env, kind: string, work: (fle
   return value
 }
 
-// A local queue shares only a completion signal, never a store or request
-// data. Other isolates can still race. The database guards every commit.
-export function orderedWrites() {
-  const writers = new WeakMap<Env, { tail: Promise<void>, completed: number }>()
-  return async function ordered<T>(env: Env, work: () => Promise<T>) {
-    const queue = writers.get(env) ?? { tail: Promise.resolve(), completed: 0 }
-    const prior = queue.tail
-    let release!: () => void
-    const done = new Promise<void>(resolve => { release = resolve })
-    queue.tail = done
-    writers.set(env, queue)
-    try {
-      // If the predecessor was cancelled and no writer makes progress, fall back
-      // to the normal optimistic transaction instead of holding the isolate up.
-      for (;;) {
-        const before = queue.completed
-        let timer: ReturnType<typeof setTimeout> | null = null
-        try {
-          const idle = new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(true), 10_000) })
-          if (!await Promise.race([prior, idle]) || before === queue.completed) break
-        } finally { clearTimeout(timer) }
-      }
-      return await work()
-    } finally {
-      queue.completed++
-      release()
-      if (writers.get(env)?.tail === done) writers.delete(env)
-    }
-  }
-}
-
 // Distinct owners can submit tasks to the same project during intake.
 // Let the first attempts run concurrently and order only contending retries.
-const intakeRetry = orderedWrites()
+const intakeRetry = storeQueue()
 
 /** withFleet on a store that is already open. `names` grows by what the work reached for. */
 function onStore<T>(store: Store, env: Env, tools: Tools, names: Set<string>, work: (fleet: Fleet, unit: Unit) => T | Promise<T>,
