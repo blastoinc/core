@@ -56,16 +56,18 @@ The Core Worker is moving from its Durable Object to its own tables on D1 or on 
 - **D1.** Set `"migrations_dir": "../migrations/d1"` on the `DB` binding in `cloudflare/wrangler.jsonc`. From `cloudflare/`, run `npx wrangler d1 migrations apply core --remote`. The storage tables from earlier releases are now `0000_storage.sql` in the same directory. Wrangler runs that file once more under its new name, which changes nothing.
 - **MySQL 8.** Run `mysql --host=HOST --user=USER --password core < migrations/mysql/001_direct.sql`. The tables need MySQL 8.0.19 or later. Set `transaction_isolation = READ-COMMITTED` on the server, because Hyperdrive resets session settings between transactions. Turn caching off in the Hyperdrive configuration.
 
+In database mode, Core records a component update lease or Core deployment before calling its adapter. The minute clock recovers expired component leases. Workspace commands are recorded as running before dispatch. A workspace command with an unknown outcome remains recorded for inspection.
+
 **One database.** `BLASTO_DATABASE` selects `hyperdrive_mysql` or `d1`. Core never falls back to the other one. A missing binding or an unreachable database answers 503 with `Retry-After`.
 
 **What moves where.** `cloudflare/src/db/legacy.ts` turns everything the Durable Object stored into rows, and a rule in `cloudflare/blasto/storage.blasto` names the table for each piece. The move stops at any field, key or table it does not know, so nothing is dropped without notice. It also stops at a record it cannot read and at text too long for its MySQL column, such as a task ID over 191 characters, on both databases and before anything is written. It can stop and continue, and it reads every row back afterwards.
 
-**Reading it back.** `cloudflare/src/db/unit.ts` uses the same mapping in reverse. A request loads only the parts of the state it needs, and writes back only the rows that changed. A row that another request changed in the meantime fails the whole write, so the request starts again from fresh data. This part is built and tested on both databases. The fleet logic now reaches its state through one interface, `cloudflare/src/fleet_state.ts`, with the Durable Object behind it today and a request's own state behind it next. Its first methods are tested on both databases. The routes move onto it in a later change.
+**Reading it back.** `cloudflare/src/db/unit.ts` uses the same mapping in reverse. A request loads only the parts of the state it needs, and writes back only the rows that changed. D1 groups its reads into batches. MySQL reads in order on the request's connection at READ COMMITTED. A row that another request changed in the meantime fails the whole write, so the request starts again from fresh data. This part is built and tested on both databases. The fleet logic now reaches its state through one interface, `cloudflare/src/fleet_state.ts`, with the Durable Object behind it today and a request's own state behind it next. Its first methods are tested on both databases. The routes move onto it in a later change.
 
 **The move, in two releases.**
 
 1. Freeze the Durable Object, copy its data to the selected database, check it and serve from the database. The frozen Durable Object stays as the way back.
-2. In a later release, after the retention period and a new backup, delete the Durable Object class. Cloudflare removes its data for good at that point, so this step is never in the release that copies the data.
+2. After the retention period, a verified new backup and operator approval, a later release can remove the `CORE_STATE` binding from standard database deployments. Keep `ForemanState` available to managed Cloud workspaces, which still use it as their coordinator. Deleting the class permanently removes its Cloudflare data and requires those workspaces to migrate first.
 
 **Running the first step.** The copy and the check are ready. Serving from the database covers only the first routes (see below), so for now run this only to rehearse the move, and thaw Core afterwards.
 
@@ -92,15 +94,45 @@ The Core Worker is moving from its Durable Object to its own tables on D1 or on 
 
 Set the Worker variable `BLASTO_SERVE_FROM` to `database` to answer from the database. Core then checks three things: the variable, the mark, and that the Durable Object is still frozen by the same freeze. If one of them fails, every request answers `503` with `{"error":"storage_unavailable"}`. Core never switches back by itself. To go back, remove the variable and run the script with `--unfreeze`. A Worker that was serving the database checks again every 30 seconds, so it stops within half a minute of a thaw.
 
-Do not set it in production yet. Only these routes have moved: issuing a worker token, registering a worker, a worker's heartbeat, a worker claiming a job, reading its secrets and completing it, submitting tasks and reading one job. Every other route, including the dashboard and sign-in, answers `503` in this mode. So a worker can run a job that needs saved accounts, but nobody can sign in to look at it yet. The steps of the move keep working in both modes.
+Keep this setting off in production until the full migration is ready. Database mode serves worker and job routes, Core browser and GitHub sign-in, account recovery, accounts and access settings, MFA, QR, OpenID Connect, broker sign-in, dashboard data, sync heartbeats and the event stream. Routes still being moved answer `503`. The steps of the move work in both modes.
+
+
+In database mode, `GET /api/state` and `GET /api/workers` accept an optional `limit` from 1 to 100. Follow the `Link` response header for the next page. The state page limits jobs, and its counts describe those jobs. Requests without pagination parameters get the full response. Authorized event streams reconnect after 55 seconds. Job waits use the existing `after` revision and `wait` parameters.
+
+Local connector catalogs, accounts, GitHub status, version-control bindings and AI settings use the database in this mode. GitHub repository lists are fresh for five minutes per user and selected connection. When a list expires, Core serves it while one refresh runs under a 60-second lease. Creating a repository or editing saved connections invalidates the affected cache.
 
 Email and the renewal of OAuth tokens no longer happen inside the request. Core writes them to the `core_outbox` table together with the change they follow, and does them right after. If one fails, the cron trigger tries it again a minute later, up to five times. After that the row stays in the table with the status `dead`, for you to look at. An email can arrive twice if Core stops right after sending it.
+
+Connections OAuth retains in-flight consent across the move. The callback page checks its state cookie and continues with a POST. That POST spends the pending record before sending the code to the provider, so two database Workers cannot send it twice.
+
+Connector Hub OAuth keeps its own in-flight consent in the encrypted connector record. Its authenticated callback spends that state before exchange and retains the browser redirect or JSON response for the requested method.
+
+Hub provider reads and actions use their saved account and Trust approval when the database serves Core. The approval commits before the call. A per-account lease serializes refresh and revoke with provider operations and the GitHub renewal outbox.
+
+Shared connector actions commit the request to the connector owner's history, then recheck the live recipient, grant and saved account before the provider call. If the grant is revoked during the call, Core refuses the result.
+
+1Password status, vault and item listings read the owner's encrypted workspace settings from the database. The service rechecks access and configuration after the provider responds. Item listings expose the same metadata and password and OTP presence flags as before.
+
+Blasto Pulse and Blasto Command Center can use `POST /api/v1/ai/route` in database mode. Each provider attempt has its own committed Trust usage reservation. Core saves observed usage after the call and rechecks the caller before returning the result.
+
+Worker model requests through `POST /api/nodes/ai-chat` and `POST /api/nodes/workers-ai` also reserve usage in the database before contacting a provider. The reservation checks the current worker token, node and any active job lease. If that lease ends during the call, the completed usage belongs to the job owner and the reply is refused.
+
+Database mode supports model-server registration and lets workers reserve and release capacity. The server revision guards each reservation and release, so concurrent Workers share the configured capacity.
+
+Core encrypts new outbox payloads before saving them and reads existing rows queued before encryption. It uses the first configured key in this order, `BLASTO_MASTER_KEY`, `CORE_SECRET_KEY`, `FOREMAN_SECRET_KEY`, `BLASTO_CONNECTOR_KEY`. Without a deployment key, it uses the local vault key saved with Core's credentials.
+
+Sign-out revokes the session and its grants before Core sends back-channel logout to registered apps. The next introspection reads the session directly from the selected database and sees the revocation.
+The database telemetry repository gives each authenticated user 20 uploads per ten-second window in `core_rate_limits`. It stores only normalized, redacted events and occurrence counts in `core_telemetry`. Intake changes, the batch and its counter can commit in the same database write.
+
+Core keeps file and checkpoint data scoped to the authenticated account or the current worker lease. The storage settings API reports the selected database and can probe the selected object store. Binary intake attachments are staged with the intake record and delivered to the bound object store by the outbox. A transient object-store error leaves the same attachment available for retry.
 
 The Worker now has a cron trigger that runs every minute. While the Durable Object serves, it does nothing. When the database serves, it gives back the jobs of workers that stopped reporting, removes the live text of jobs nobody runs any more and does the outbox work that waits. The trigger is a change to the Worker configuration, so the next release needs a configuration review.
 
 Scheduled task routes use the same API and permission checks on both stores. The minute trigger looks up due schedules by deadline when the verified database serves Core. Each run records its history, queues its job and advances the deadline in one commit.
 
-When the verified database serves Core, an hourly trigger moves up to 25 completed or stopped jobs older than seven days. It keeps their events, dependencies and split records under the original job IDs. Jobs imported without a recorded finish or update time stay in the live table until Core has recorded a time for them.
+When the verified database serves Core, an hourly trigger moves up to 25 completed or stopped jobs older than seven days. It keeps their events, dependencies and split records under the original job IDs. Jobs imported without a recorded finish or update time stay in the live table until Core has recorded a time for them. The job API still serves archived results and events with the same access checks.
+
+Browser streams check their viewer access and reload the session on each frame. Remote desktop frames have a one-minute lifetime. Emergency stops write synced worker commands together with the policy and lease changes. Workspace execution sends the command to its executor only after Core records it as running.
 
 **The backup.** The files are under `cutover/<Durable Object ID>/<freeze time>/` in the object store. `manifest.json` lists them, with the rows and SHA-256 of every table. Each export writes its files into a folder of its own and replaces `manifest.json` last, so an export that fails leaves the one before it readable. Files that `manifest.json` no longer lists belong to an earlier export and can be deleted. The table `cutover_live` holds what was only in memory at the freeze: the text agents were writing and the last report of each sync worker. Each file holds lines of JSON and is encrypted with AES-256-GCM. Its first 12 bytes are the nonce. The key is derived from the migration secret with HKDF-SHA-256, the salt in the manifest and the label `blasto-core-cutover-backup`. Keep the secret for as long as you keep the backup.
 

@@ -234,4 +234,22 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
     provider.meanwhile = undefined
     assert.deepEqual(await saved(), [["theirs", "refresh-theirs"]])
   })
+
+  await t.test("a one-time code is sealed in storage and opened for delivery", async () => {
+    const code = "one-time-code-7342"
+    const id = await queue({ topic: "email", payload: { to: address, kind: "password_reset", message: code } }, "password-reset")
+    const [row] = await ok("query", ["SELECT payload FROM core_outbox WHERE id=?", [id]])
+    assert.doesNotMatch(row.payload, /one-time-code-7342|dana@example\.test/)
+    assert.ok(JSON.parse(row.payload).sealed.data)
+    assert.equal(await drain([id]), 1)
+    assert.match(sent.at(-1).text, /one-time-code-7342/)
+  })
+
+  await t.test("mail already queued before encryption can still be delivered", async () => {
+    const id = "older-email"
+    await ok("run", ["INSERT INTO core_outbox (id, topic, dedupe_key, status, due_at, attempts, payload) VALUES (?,?,?,'pending',?,0,?)",
+      [id, "email", id, Date.now(), JSON.stringify(email("Queued before the upgrade").payload)]])
+    assert.equal(await drain([id]), 1)
+    assert.match(sent.at(-1).text, /Queued before the upgrade/)
+  })
 })

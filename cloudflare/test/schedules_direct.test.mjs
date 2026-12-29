@@ -39,6 +39,12 @@ for (const [backend, skip] of backends) test("a database schedule slot runs once
   assert.ok(Number(advanced.next_run_at) > now)
   assert.equal(Number(advanced.revision), 1)
 
+  // READ COMMITTED may see a due record and the winning attempt's history in different reads.
+  await run("UPDATE core_schedules SET next_run_at=?, data=? WHERE id=?", [past, JSON.stringify(active), active.id])
+  assert.equal(await dispatch(slot), null)
+  assert.equal((await runs(active.id)).length, 1)
+  await run("UPDATE core_schedules SET next_run_at=?, data=? WHERE id=?", [future, JSON.stringify(seed("active", future)), active.id])
+
   const different = past + 10
   revised.next_run_at = new Date(different).toISOString()
   await run("UPDATE core_schedules SET next_run_at=?, data=?, revision=revision+1 WHERE id=?", [different, JSON.stringify(revised), revised.id])

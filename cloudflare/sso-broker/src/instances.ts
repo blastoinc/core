@@ -2,6 +2,7 @@ import { random, digest } from "./keys"
 import { check, required, usable, type Data, type Store } from "./store"
 import { validatePolicy } from "./validate"
 import { allows, urlFacts } from "./blasto-policy"
+import { callService } from "./services"
 
 const loopback = "http://127.0.0.1:*/auth/callback"
 
@@ -40,8 +41,8 @@ export async function authenticate(db: Store, input: Data) {
 }
 
 export async function verifyDomain(db: Store, client: Data) {
-  const response = await fetch(client.origin+"/.well-known/blasto-sso-verification", { redirect:"error" })
-  check(response.ok && (await response.text()).trim() === client.verification)
+  const proof = await callService("page",{ url:client.origin+"/.well-known/blasto-sso-verification" })
+  check(typeof proof === "string" && proof.trim() === client.verification)
   db.put("client:"+client.client_id, { ...db.get("client:"+client.client_id), verified:true })
 }
 

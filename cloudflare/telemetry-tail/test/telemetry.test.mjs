@@ -157,9 +157,49 @@ test("bounds batches, flushes the remainder and clamps large limits below Core's
   await tail(rows, { ...env, MAX_BATCH_SIZE: "2", MAX_EVENTS_PER_FLUSH: "5" })
   assert.deepEqual(calls.map(c => c.body.events.length), [2, 2, 1])
   calls = []
+  await tail(rows, { ...env, MAX_EVENTS_PER_FLUSH: "52" })
+  assert.deepEqual(calls.map(c => c.body.events.length), [25, 25, 2])
+  calls = []
   await tail(rows, { ...env, MAX_BATCH_SIZE: "999", MAX_EVENTS_PER_FLUSH: "999" })
-  assert.deepEqual(calls.map(c => c.body.events.length), [25, 25, 25, 25])
-  for (const { body } of calls) assert.ok(Buffer.byteLength(JSON.stringify(body)) < 16_000_000)
+  assert.deepEqual(calls.map(c => c.body.events.length), [26, 26, 26, 22])
+})
+
+test("large escaped records leave room for Core's Blasto intake input and output", async () => {
+  const logs = "\u0001".repeat(510) + "😀"
+  const rows = Array.from({ length: 70 }, (_, i) => trace(200, { scriptName: "slow-" + i, wallTime: 2500,
+    logs: [{ message: logs }] }))
+  const settings = { ...env, MAX_BATCH_SIZE: "26", MAX_EVENTS_PER_FLUSH: "70" }
+  await tail(rows, settings)
+  const byBytes = sent(intake)
+  assert.ok(byBytes[0].body.events.length > 1 && byBytes[0].body.events.length < 26)
+  calls = []
+  await tail(rows.map(row => ({ ...row, logs: [] })), settings)
+  const byFields = sent(intake)
+  assert.deepEqual(byFields.map(({ body }) => body.events.length), [26, 26, 18])
+
+  // Read the other Worker's real Wasm program through its existing Node adapter.
+  const fixture = name => fileURLToPath(new URL("../../test/fixtures/" + name, import.meta.url))
+  const { outputFiles } = await build({
+    stdin: { contents: 'export { intakePlan } from "./intake-bridge"',
+      resolveDir: fileURLToPath(new URL("../../src/", import.meta.url)) },
+    alias: { "#blasto-program": new URL("../../src/blasto-node.mjs", import.meta.url).href,
+      // Reading intake never calls another service, so the shared stand-ins are enough.
+      "#blasto-services": fixture("services.mjs"), "cloudflare:sockets": fixture("sockets.mjs") },
+    external: ["file:*"], bundle: true, format: "esm", write: false,
+  })
+  const { intakePlan } = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"))
+  for (const uploads of [byBytes, byFields]) {
+    assert.deepEqual(uploads.flatMap(c => c.body.events.map(e => e.service)), rows.map(row => row.scriptName))
+    assert.ok(uploads.every(({ body }) => Buffer.byteLength(JSON.stringify(body)) <= 64 * 1024))
+    let store = { rows: [], tasks: [], triage: [], hits: [] }
+    for (const { body } of uploads) {
+      const plan = await intakePlan(new URL(intake), "POST", body, "owner", "owner", false, true, "en",
+        { max_pending_queue_depth: 100 }, store, []).catch(error => assert.fail(error.message + " " + (error.stderr ?? "").slice(0, 400)))
+      assert.equal(plan.status, 200)
+      store = plan.store
+    }
+    assert.equal(store.rows.length, 70)
+  }
 })
 
 test("a missing breaker rule is non-fatal and delivery continues", async () => {
@@ -211,6 +251,17 @@ test("a 429 is repeated with the same events after Retry-After, given in seconds
   assert.deepEqual(seconds(sent(intake)), [0, 7, 12])
   assert.deepEqual(sent(intake)[2].body, sent(intake)[0].body)
   assert.deepEqual(sent(breaker).map(c => c.body.count), [2])
+  assert.deepEqual(warnings, [])
+})
+
+test("short or invalid retry hints leave exponential delay and jitter in place", async t => {
+  t.mock.method(Math, "random", () => 0.5)
+  const waits = ["1", "Infinity"]
+  respond = ({ url }) => url === intake && waits.length
+    ? new Response(null, { status: 429, headers: { "Retry-After": waits.shift() } }) : Response.json({ ok: true })
+  await tail([trace(500)])
+  assert.deepEqual(seconds(sent(intake)), [0, 2.5, 7])
+  assert.deepEqual(sent(intake).map(c => c.body), Array(3).fill(sent(intake)[0].body))
   assert.deepEqual(warnings, [])
 })
 
@@ -491,6 +542,7 @@ test("the shipped program answers every policy operation", () => {
   const core = { protocol: "https:", credentials: false, token: true }, source = { account: true, token: true, scripts: 1 }
   const defaults = JSON.parse(invoke("policy", "{}"))
   assert.equal(defaults.scripts.length, 9)
+  assert.equal(defaults.max_batch, 25)
   const { operations } = replay(new URL("../", import.meta.url), invoke, { cases: {
     core: [[core, true], [{ ...core, protocol: "http:" }, false], [{ ...core, credentials: true }, false], [{ ...core, token: false }, false]],
     source: [[source, true], [{ ...source, account: false }, false], [{ ...source, token: false }, false], [{ ...source, scripts: 0 }, false]],
@@ -501,7 +553,7 @@ test("the shipped program answers every policy operation", () => {
     turn: [[{ now: 5, started: 5, progress: 5, next_at: 0, lease: 0, own: false, poll: false }, '{"action":"send","wait_ms":0,"next_at":11005,"lease":12005}']],
     pace: [[{ kind: "events", status: 429, retry_after: 2, failures: 0, jitter: 5 }, '{"action":"retry","wait_ms":2005,"failures":1}']],
     health: [["", '{"ok":true,"service":"blasto-cf-telemetry-tail"}']],
-    policy: [[{ TELEMETRY_SCRIPTS: "a, b", MAX_BATCH_SIZE: "99" }, JSON.stringify({ ...defaults, scripts: ["a", "b"], max_batch: 25 })]],
+    policy: [[{ TELEMETRY_SCRIPTS: "a, b", MAX_BATCH_SIZE: "99" }, JSON.stringify({ ...defaults, scripts: ["a", "b"], max_batch: 26 })]],
     plan: [[{ policy: defaults, source: "cf_tail", samples: [] }, '{"events":[],"accepted":0}']],
   } })
   assert.equal(operations.length, 11)

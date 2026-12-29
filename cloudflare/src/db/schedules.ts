@@ -29,7 +29,7 @@ export function runScheduleSlot(store: Store, env: Env, slot: ScheduleSlot, lice
       { sql: "UPDATE core_changes SET revision=revision+1 WHERE project_id=?", params: [slot.project], requireChanges: 1 },
     ])
     return run
-  }, slot.id)
+  }, { scheduleId: slot.id })
 }
 
 export async function runDueSchedules(store: Store, env: Env) {

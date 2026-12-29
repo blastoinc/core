@@ -1,7 +1,10 @@
 // A Worker that exposes the direct store to the contract tests in test/direct_*.test.mjs. It opens
 // one store per request and closes it afterwards, the way the service does. Nothing imports it, so it
 // is never part of a deployed bundle.
-import { drain, queued, renewFirst } from "./outbox"
+import { drain, outboxFor, renewFirst } from "./outbox"
+import { claimGitHubRepoRefresh, failGitHubRepoRefresh, invalidateGitHubRepoCache, publishGitHubRepoRefresh,
+  readGitHubRepoCache } from "./github_cache"
+import { authorizeCheckpoint } from "./checkpoints"
 import { ask, decide } from "../blasto-policy"
 import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown } from "./legacy"
 import {
@@ -14,12 +17,18 @@ import { Hub } from "../connectors"
 import { Fleet } from "../fleet"
 import { unitState } from "../fleet_state"
 import type { Env } from "../index"
-import { fleetCalls, withFleet } from "./request"
+import { fleetCalls, withFleet, workOn } from "./request"
 import { updateReviews } from "../review"
 import { hash } from "../auth"
+import { readJobDetail } from "./job_detail"
 import { archiveJobs } from "./job_archive"
 import { scheduled } from "../background"
 import { dueSchedules, runScheduleSlot } from "./schedules"
+import { loadSyncWorker, readSyncCommands, syncCommandWrites, syncHeartbeatWrites } from "./sync_workers"
+import { syncHeartbeat } from "./sync_service"
+import { admitTelemetry, processedTelemetry } from "./telemetry"
+import { intakePlan, intakeReply, telemetryBusy } from "../intake-bridge"
+import { localObjects } from "./objects"
 
 type Row = Record<string, SqlValue>
 // A statement as the tests write it: plain SQL, or one of the portable builders.
@@ -68,6 +77,15 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
   dueSchedules: (store, now) => dueSchedules(store, now),
   runScheduleSlot: (store, { slot, valid = true }, env) => runScheduleSlot(store, env as Env, slot, { valid }),
 
+  async jobDuringArchive(store, { project, task, current, now }) {
+    let reads = 0
+    const detail = await readJobDetail(store, project, task, async row => {
+      if (++reads === 1 && now) await archiveJobs(store, now)
+      return row.owner_user_id === current
+    })
+    return { detail, reads }
+  },
+
   async archive(store, { now, change }) {
     let raced = false
     return archiveJobs({ ...store, async atomic(statements) {
@@ -80,6 +98,63 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
       }
       return store.atomic(statements)
     } }, now)
+  },
+
+  githubCacheRead: (store, { scope, now }) => readGitHubRepoCache(store, scope, now),
+  githubCacheClaim: (store, { scope, now }) => claimGitHubRepoRefresh(store, scope, now),
+  githubCacheInvalidate: (store, { scope }) => invalidateGitHubRepoCache(store, scope),
+  githubCacheFail: (store, { lease, status, now }) => failGitHubRepoRefresh(store, lease, status, now),
+  async githubCachePublish(store, { lease, repos, now, invalidateAfterStage, observeAfterStage }) {
+    let whileStaged
+    const racing: Store = { ...store, async atomic(statements) {
+      const result = await store.atomic(statements)
+      if (statements[0]?.sql.startsWith("UPDATE core_github_cache SET lease_until=lease_until")) {
+        if (observeAfterStage) whileStaged = await readGitHubRepoCache(store, lease.scope, now)
+        if (invalidateAfterStage) await invalidateGitHubRepoCache(store, lease.scope)
+      }
+      return result
+    } }
+    const published = await publishGitHubRepoRefresh(racing, lease, repos, () => now)
+    return observeAfterStage ? { published, whileStaged } : published
+  },
+  async checkpointAccess(store, { token, digest, scope, lease, commit, race }) {
+    const access = await authorizeCheckpoint(store, token, digest, scope, lease)
+    if (commit && access?.guard) {
+      if (race === "role") await store.run("UPDATE core_node_tokens SET data=?,revision=revision+1 WHERE id=?",
+        [JSON.stringify({ role: "file_server" }), token])
+      if (race === "revoked") await store.run("UPDATE core_nodes SET revoked=1,revision=revision+1 " +
+        "WHERE id=(SELECT node_id FROM core_node_tokens WHERE id=?)", [token])
+      await store.atomic([access.guard])
+    }
+    return access?.owner ?? null
+  },
+
+  async localObject(store, { method, key, text }) {
+    const objects = localObjects(store)
+    if (method === "LIST") return objects.list(key)
+    if (method === "GET") return (await objects.read(key)) ?? null
+    if (method === "HEAD") return objects.exists(key)
+    if (method === "DELETE") await objects.remove(key)
+    else if (method === "PUT") await objects.write(key, text)
+    else throw new TypeError("invalid test operation")
+    return { ok: true }
+  },
+  async telemetry(store, { owner, now, body, saved = {}, rollback = false }) {
+    return retrying(async () => {
+      const permit = await admitTelemetry(store, owner, now)
+      if (!permit.allowed) {
+        const busy = telemetryBusy(permit.retryAfter, "en")
+        return { ...await plain(busy), retryAfter: busy.headers.get("Retry-After") }
+      }
+      const plan = await intakePlan(new URL("https://core.example/api/intake/telemetry"), "POST", body, owner,
+        "owner", false, true, "en", saved, { rows: [], tasks: [], triage: [], hits: [] }, [])
+      const write = plan.batch && plan.status < 400 ? await processedTelemetry(store, permit, plan.batch) : []
+      const unit = await Unit.open(store, [], tools())
+      unit.beside([...permit.statements, ...write])
+      if (rollback) unit.beside([{ sql: "UPDATE core_rate_limits SET count=count+1 WHERE bucket=?", params: ["missing"], requireChanges: 1 }])
+      await unit.commit()
+      return plain(intakeReply(plan, "en"))
+    })
   },
 
   // Methods of the fleet logic called one after another on the request's store, each its own piece of work.
@@ -115,9 +190,28 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
     return { status: response?.status ?? 0, body: response ? await response.json() : null, tries }
   },
 
+  async syncHeartbeat(store, { scope, write, beforeCommands }) {
+    const before = await loadSyncWorker(store, scope, write.jobs.map((job: { task_id: string }) => job.task_id))
+    if (beforeCommands) await store.atomic(await syncCommandWrites(store, before, beforeCommands))
+    const { statements, remaining } = await syncHeartbeatWrites(store, before, write)
+    await store.atomic(statements)
+    return { writes: statements.length, pending: remaining, stored: await readSyncCommands(store, scope.worker) }
+  },
+
+  async syncService(store, { body, owner = "owner", refuseWrite }, env) {
+    return workOn(store, env as Env, "sync-service", async (fleet, unit) => {
+      const mail: { message: string, category?: string }[] = []
+      const response = await syncHeartbeat(store, unit, fleet, body, { email: "sync@example.test" },
+        (_to, _kind, message, category) => { mail.push({ message, category }) }, owner)
+      if (refuseWrite) unit.beside([{ sql: "UPDATE core_changes SET revision=revision+1 WHERE project_id=?",
+        params: ["no-such-sync-project"], requireChanges: 1 }])
+      return { status: response.status, answer: await response.json(), mail }
+    })
+  },
+
   // Work for the outbox, queued as a request queues it beside its change, and the pass that does it.
-  async outboxQueue(store, { effect, key }) {
-    const { id, statement } = queued(store.dialect, effect, key)
+  async outboxQueue(store, { effect, key }, env) {
+    const { id, statement } = await outboxFor(env as Env, store).queue(effect, key)
     await store.atomic([statement])
     return id
   },
@@ -212,11 +306,22 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
   // One request's state: the loaded fields of the fleet document and the loaded credentials.
   // `between` is another request that commits after the rows are read and before their split values are.
   async unitRead(store, { sections, initial, between }) {
-    let reads = 0
-    const racing: Store = { ...store, atomic: async statements => {
-      if (between && ++reads === 2) await operations.unitWrite(store, between)
-      return store.atomic(statements)
-    } }
+    const beforeParts = async (sql: string) => {
+      if (!between || !sql.startsWith("SELECT * FROM core_object_chunks")) return
+      const write = between
+      between = undefined
+      await operations.unitWrite(store, write)
+    }
+    const racing: Store = { ...store,
+      async atomic(statements) {
+        if (statements[0]) await beforeParts(statements[0].sql)
+        return store.atomic(statements)
+      },
+      async query(sql, params) {
+        await beforeParts(sql)
+        return store.query(sql, params)
+      },
+    }
     const unit = await Unit.open(racing, sections, tools({ initial }))
     return { doc: JSON.parse(unit.doc), credentials: credentials(unit, sections) }
   },

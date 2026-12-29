@@ -56,6 +56,24 @@ const MAX_CLOSED = 20  // closed sessions kept for inspection
 const VIEW_TTL_S = 300
 const escape = (text: string) => text.replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";")
 
+/** A frame reader can reopen its storage and check access every time the client pulls. */
+export function browserFrames(read: () => Promise<Data | null>) {
+  const encoder = new TextEncoder()
+  let started = false, open = true
+  return new Response(new ReadableStream<Uint8Array>({
+    pull: async (controller) => {
+      if (started) await new Promise((done) => setTimeout(done, 1000))
+      started = true
+      if (!open) return
+      const frame = await read()
+      if (!open) return
+      if (frame) controller.enqueue(encoder.encode("data: " + JSON.stringify(versioned(frame)) + "\n\n"))
+      if (!frame || frame.status !== "active") controller.close()
+    },
+    cancel: () => { open = false },
+  }), { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
+}
+
 /** Tracks navigation and input without a browser binary or network access. */
 export class MockBrowserDriver implements BrowserDriver {
   async open(session: Session) {
@@ -305,22 +323,7 @@ export class BrowserSessions {
 
   /** Send frames until the session closes, the viewer's token expires or the viewer leaves. */
   private watch(id: string, token: string) {
-    const encoder = new TextEncoder()
-    let started = false, open = true
-    return new Response(new ReadableStream<Uint8Array>({
-      pull: async (controller) => {
-        if (started) await new Promise((done) => setTimeout(done, 1000))
-        started = true
-        if (!open) return
-        const frame = await this.frame(id, token)
-        if (!open) return
-        controller.enqueue(encoder.encode("data: " + JSON.stringify(versioned(frame)) + "\n\n"))
-        if (frame.status !== "active" || (token && !(await this.mayView(id, token)))) controller.close()
-      },
-      cancel: () => {
-        open = false
-      },
-    }), { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
+    return browserFrames(async () => token && !(await this.mayView(id, token)) ? null : this.frame(id, token))
   }
 
   /** Serve /api/browser/sessions*. Streams also accept a view token instead of an administrator. */

@@ -40,9 +40,9 @@ export class Connector {
     check(allows("onePasswordEndpoint", { token: !!token, url: urlFacts(base) }))
     const res = await fetch(
       base.href.replace(/\/$/, "") + "/v1/vaults" + (v ? "/" + v + "/items" : "") + (id ? "/" + id : ""),
-      { headers: { Authorization: "Bearer " + token }, redirect: "error" },
+      { headers: { Authorization: "Bearer " + token }, redirect: "manual" },
     )
-    check(res.ok)
+    check(allows("providerHttpSuccess", res.status))
     return res.json()
   }
   async vaults() {
@@ -52,7 +52,8 @@ export class Connector {
     v ||= (await this.vaults())[0].id
     return normalize(await this.read(v, id), v)
   }
-  async handle(state: Data, method: string, path: string, b: Data, q: Data, now: number) {
+  async handle(state: Data, method: string, path: string, b: Data, q: Data, now: number,
+    verify?: (probe: () => Promise<number>) => Promise<number>) {
     check(holds("onePasswordRoute", method + " " + path))
     if (method === "DELETE") {
       state.config = {}
@@ -61,7 +62,8 @@ export class Connector {
     const mode = this.mode
     if (["status", "configure"].includes(path)) {
       try {
-        const count = mode ? (await this.vaults()).length : 0
+        const vaultCount = async () => (await this.vaults()).length
+        const count = mode ? await (verify ? verify(vaultCount) : vaultCount()) : 0
         if (path === "configure") {
           check(mode)
           state.config = b

@@ -1,4 +1,6 @@
 import { ask } from "../blasto-policy"
+import type { AuthFlowKind, OidcGrantKind } from "../fleet_state"
+import type { WorkerModelScope } from "../ai_provider"
 import { CHUNKS, EVENT_KEY, homeOf, KEYS, legacyRows, LISTS, sha256, SPLIT, type Row } from "./legacy"
 import { Conflict, lockGuard, retrying, type SqlValue, type Statement, type Store } from "./store"
 
@@ -19,8 +21,18 @@ type Found = Record<string, any>
 /** One read. `extra` rows help rebuild the state but belong to another section, so they are never written. */
 type Read = { table: string, columns?: string, where?: string, params?: SqlValue[], order?: string, extra?: boolean }
 type Synced = { worker: string | null, data: string }
-type Loaded = { doc: Record<string, any>, credentials: Map<string, unknown>, jobs: Map<string, Synced>, archives: Map<string, string> }
+type Loaded = { doc: Record<string, any>, credentials: Map<string, unknown>, jobs: Map<string, Synced>, latestJob?: number, archives: Map<string, string> }
 type Shape = { reads: Read[], build(found: Found[][], state: Loaded): void }
+export type WorkScope = { scheduleId?: string; intake?: boolean }
+
+/** D1 batches reads in one call. At MySQL's READ COMMITTED isolation each SELECT gets its own snapshot. */
+async function readBatch(store: Store, selects: Statement[]): Promise<Found[][]> {
+  if (store.dialect === "d1") return (await store.atomic(selects)).map(result => result.rows)
+  const rows: Found[][] = []
+  for (const { sql, params } of selects) rows.push(await store.query(sql, params))
+  return rows
+}
+
 export type Tools = {
   /** LICENSE_TENANT_ID, or "owner". */
   tenant: string
@@ -31,12 +43,12 @@ export type Tools = {
   initial?: Record<string, unknown>
   /** Names in core_locks. A commit moves each one on, so of two requests that hold the same name only one commits. */
   locks?: string[]
-  /** An individual schedule request reads and writes only that record and its history. */
-  scheduleId?: string
+  scope?: WorkScope
 }
 
 /** Fields of the fleet document that are stored with another piece of state. */
 const TOGETHER: Record<string, string> = { jobs: "doc:queues", workspaceHomes: "doc:workspaces", tenant_users: "cred:users" }
+const AUTH_DELETES = new Set(["core_sessions", "core_oidc_grants", "core_auth_flows", "core_sso_links"])
 /** The section that holds a field of the fleet document. */
 export const docSection = (field: string) => TOGETHER[field] ?? "doc:" + field
 
@@ -60,9 +72,25 @@ const same = (saved: unknown, value: unknown) => value === null || value === und
   : saved !== null && saved !== undefined && String(saved) === String(value)
 const where = (table: string, row: Found) =>
   ({ sql: KEYS[table].map(column => column + "=?").join(" AND "), params: KEYS[table].map(column => row[column] as SqlValue) })
+type DeleteKey = ReturnType<typeof where>
+
+function intakeShape(read: Read): Shape {
+  return { reads: [read], build: ([rows], state) => {
+    const intake: Record<string, any> = {}
+    for (const row of rows) {
+      const entry = intake[row.owner_user_id === "owner" ? "intake" : "intake:" + encodeURIComponent(row.owner_user_id)] ??= {}
+      const data = parse(row.data)
+      if (row.kind === "settings") entry.settings = data
+      else if (row.kind === "row") ((entry.store ??= {}).rows ??= []).push(data)
+      else if (row.kind === "store") (entry.store ??= {})[row.id] = data
+      else entry[row.id] = data
+    }
+    if (rows.length) Object.assign(state.doc.intake ??= {}, intake)
+  } }
+}
 
 /** How one section is read and how its rows become state again: the reverse of legacyRows. */
-async function shape(name: string, scheduleId?: string): Promise<Shape> {
+async function shape(name: string, { intake, scheduleId }: WorkScope = {}): Promise<Shape> {
   const cut = name.indexOf(":"), kind = name.slice(0, cut), id = name.slice(cut + 1)
   const all = (table: string, order?: string): Read => ({ table, order })
   const one = (table: string, where: string, params: SqlValue[], order?: string): Read => ({ table, where, params, order })
@@ -80,6 +108,22 @@ async function shape(name: string, scheduleId?: string): Promise<Shape> {
   })
   const unknown = () => new RangeError("no such state: " + name)
 
+  const trust = (appendFor?: string): Shape => ({
+    // Intake only appends audit records. Unit.commit preserves list rows it did not load.
+    reads: appendFor === undefined
+      ? [all("core_trust"), all("core_trust_leases"), one("core_audit", "kind=?", ["trust"], "id")]
+      : [one("core_trust", "user_id=?", [appendFor]), one("core_trust_leases", "user_id=?", [appendFor])],
+    build: ([users, leases, audit = []], state) => {
+      const trust: Record<string, any> = {}
+      for (const row of users) trust["u:" + row.user_id] = parse(row.data)
+      // A row whose record is gone belongs to nothing and is left out.
+      for (const row of leases) if (trust["u:" + row.user_id]) (trust["u:" + row.user_id].leases ??= []).push(parse(row.data))
+      for (const row of audit) if (trust["u:" + row.user_id]) (trust["u:" + row.user_id].audit ??= []).push(parse(row.data))
+      if (users.length) Object.assign(state.doc.trust ??= {}, trust)
+    },
+  })
+  if (kind === "intake-trust") return trust(id)
+  if (kind === "intake") return intakeShape(one("core_intake", "owner_user_id=?", [id], "created_at, id"))
   if (kind === "doc") switch (id) {
     case "nodes": return table(all("core_nodes"), "id", field(id), true)
     case "tokens": return table(all("core_node_tokens"), "id", field(id), true)
@@ -112,30 +156,18 @@ async function shape(name: string, scheduleId?: string): Promise<Shape> {
       for (const row of rows) (runs[row.schedule_id] ??= []).push(parse(row.data))
       if (rows.length) state.doc.schedule_runs = runs
     } }
-    case "trust": return {
-      reads: [all("core_trust"), all("core_trust_leases"), one("core_audit", "kind=?", ["trust"], "id")],
-      build: ([users, leases, audit], state) => {
-        const trust: Record<string, any> = {}
-        for (const row of users) trust["u:" + row.user_id] = parse(row.data)
-        // A row whose record is gone belongs to nothing and is left out.
-        for (const row of leases) if (trust["u:" + row.user_id]) (trust["u:" + row.user_id].leases ??= []).push(parse(row.data))
-        for (const row of audit) if (trust["u:" + row.user_id]) (trust["u:" + row.user_id].audit ??= []).push(parse(row.data))
-        if (users.length) state.doc.trust = trust
-      },
-    }
-    case "intake": return { reads: [all("core_intake", "owner_user_id, created_at, id")], build: ([rows], state) => {
-      const intake: Record<string, any> = {}
-      for (const row of rows) {
-        const entry = intake[row.owner_user_id === "owner" ? "intake" : "intake:" + encodeURIComponent(row.owner_user_id)] ??= {}
-        const data = parse(row.data)
-        if (row.kind === "settings") entry.settings = data
-        else if (row.kind === "row") ((entry.store ??= {}).rows ??= []).push(data)
-        else if (row.kind === "store") (entry.store ??= {})[row.id] = data
-        else entry[row.id] = data
-      }
-      if (rows.length) state.doc.intake = intake
-    } }
+    case "trust": return trust()
+    case "intake": return intakeShape(all("core_intake", "owner_user_id, created_at, id"))
     case "queues": {
+      if (intake) return { reads: [
+        { table: "core_projects", columns: "id", extra: true },
+        { table: "core_jobs", columns: "MAX(created_at) AS newest", where: "project_id='default'", order: "newest", extra: true },
+      ], build: ([projects, [newest]], state) => {
+        // Intake only adds jobs. Existing task IDs and quota counts are read separately.
+        state.doc.queues = Object.fromEntries(projects.map(row => [row.id, {}]))
+        state.doc.queues.default ??= {}
+        state.latestJob = Number(newest?.newest ?? 0)
+      } }
       // Every project has a queue, even an empty one. The dependency rows only index what each job holds.
       const live = "(project_id, task_id) IN (SELECT project_id, task_id FROM core_jobs)"
       return {
@@ -246,6 +278,11 @@ export class Unit {
   private sealed = new Map<string, unknown>()
   private locks = new Map<string, number>()
   private counted = new Set<string>()
+  private spentAuth: string[] = []
+  private heldRows = new Set<string>()
+  private latestJob = 0
+  private intakeOwners = new Set<string>()
+  private intakeTrustOwners = new Set<string>()
   private changed = false
   private done = false
   private extra: Statement[] = []
@@ -263,10 +300,11 @@ export class Unit {
 
   /** Load `sections` in one read. A section with nothing stored reads as empty, not as missing. */
   static async open(store: Store, sections: Iterable<string>, tools: Tools) {
-    // Jobs are read last. A request that changes them moves the revision of a row read before, so a count of
-    // jobs is never older than the revision that guards it, also where one batch does not see one moment.
-    const names = [...new Set(sections)].sort((a, b) => Number(a === "doc:queues") - Number(b === "doc:queues"))
-    const shapes = await Promise.all(names.map(name => shape(name, tools.scheduleId)))
+    // Read projects before job counts, and model servers before their reservations. A request changing
+    // either count moves the corresponding revision, including where one batch does not see one moment.
+    const order = (name: string) => name === "doc:queues" ? 2 : name === "doc:reservations" ? 1 : 0
+    const names = [...new Set(sections)].sort((a, b) => order(a) - order(b))
+    const shapes = await Promise.all(names.map(name => shape(name, tools.scope)))
     // A split value is read after the row that points to it. If that row changed in between, the read lost a
     // race, and the storeRetry rule says whether it starts again.
     return retrying(async () => {
@@ -278,37 +316,42 @@ export class Unit {
 
   private static async load(store: Store, names: string[], shapes: Shape[], tools: Tools) {
     const unit = new Unit(store, tools)
-    const reads = shapes.flatMap(item => item.reads), locks = [...new Set(tools.locks ?? [])]
+    const reads = shapes.flatMap(item => item.reads), intake = names.filter(name => name.startsWith("intake:"))
+    const locks = [...new Set([...(tools.locks ?? []), ...intake])].sort()
     const asked = (read: Read): Statement => ({
       sql: "SELECT " + (read.columns ?? "*") + " FROM " + read.table + (read.where ? " WHERE " + read.where : "") +
         " ORDER BY " + (read.order ?? KEYS[read.table].join(", ")),
       params: read.params,
     })
-    // A batch holds as many statements as the storeBatch rule allows. The reads of one section always share a
-    // batch, since its rows are put together. Two sections in different batches may be read a moment apart, and
-    // what is written is still guarded row by row.
+    // Keep a section's reads together within the storeBatch limit. D1 takes one read snapshot per batch.
+    // MySQL reads in order at READ COMMITTED. Writes on either engine check the revisions that were read.
     const room = Number(ask("storeBatch", store.dialect))
     if (reads.length + locks.length && !(room >= 1)) throw new RangeError("no batch size for " + store.dialect)
     const batches: Statement[][] = [[]]
-    for (const together of [...shapes.map(item => item.reads.map(asked)),
-      locks.map(name => ({ sql: "SELECT revision FROM core_locks WHERE name=?", params: [name] }))]) {
+    // Read the locks first. At READ COMMITTED a lock read after its rows might already include a concurrent write
+    // that the earlier SELECTs did not see.
+    for (const together of [...locks.map(name => [{ sql: "SELECT revision FROM core_locks WHERE name=?", params: [name] }]),
+      ...shapes.map(item => item.reads.map(asked))]) {
       if (batches.at(-1)!.length && batches.at(-1)!.length + together.length > room) batches.push([])
       batches.at(-1)!.push(...together)
     }
-    const found: Awaited<ReturnType<Store["atomic"]>> = []
-    for (const batch of batches) if (batch.length) found.push(...await store.atomic(batch))
+    const found: Found[][] = []
+    for (const batch of batches) if (batch.length) found.push(...await readBatch(store, batch))
     // A lock nobody has held yet reads as -1 and is created by the commit.
-    locks.forEach((name, index) => unit.locks.set(name, Number(found[reads.length + index].rows[0]?.revision ?? -1)))
+    locks.forEach((name, index) => unit.locks.set(name, Number(found[index][0]?.revision ?? -1)))
 
     // A value that was split into parts is read whole before anything is rebuilt. The stored row keeps its pointer.
     const state: Loaded = { doc: {}, credentials: new Map(), jobs: new Map(), archives: new Map() }
     const split: { table: string, row: Found, column: string, pointer: string, held?: Map<string, Found> }[] = []
-    let next = 0
+    let next = locks.length
     const rows = shapes.map((item, index) => {
-      const under = names[index].startsWith("under:"), whole = new Map<string, Found>()
-      if (under) unit.prefixes.add(names[index].slice(6))
-      else unit.stored.set(names[index], whole)
-      return item.reads.map(read => found[next++].rows.map(row => {
+      const name = names[index], under = name.startsWith("under:"), scoped = name.startsWith("intake:")
+      const scopedTrust = name.startsWith("intake-trust:")
+      const whole = under ? new Map<string, Found>() : unit.section(scoped ? "doc:intake" : scopedTrust ? "doc:trust" : name)
+      if (under) unit.prefixes.add(name.slice(6))
+      if (scoped) unit.intakeOwners.add(name.slice(7))
+      if (scopedTrust) unit.intakeTrustOwners.add(name.slice("intake-trust:".length))
+      return item.reads.map(read => found[next++].map(row => {
         // Under a prefix each key is a section of its own, as it is when loaded alone.
         const held = under ? unit.section("cred:" + row.original_key) : whole
         if (!read.extra) held.set(keyOf(read.table, row), { ...row })
@@ -324,7 +367,7 @@ export class Unit {
     const parts: Found[][] = [], pointing: Found[][] = []
     for (let start = 0; start < split.length; start += most) {
       const group = split.slice(start, start + most)
-      const answers = await store.atomic([
+      const answers = await readBatch(store, [
         ...group.map(({ pointer }) => ({ sql: "SELECT * FROM core_object_chunks WHERE object_hash=? ORDER BY part", params: [pointer.split(":")[1]] })),
         ...group.map(({ table, row }) => {
           const key = where(table, row)
@@ -332,8 +375,8 @@ export class Unit {
         }),
       ])
       for (const index of group.keys()) {
-        parts.push(answers[index].rows)
-        pointing.push(answers[group.length + index].rows)
+        parts.push(answers[index])
+        pointing.push(answers[group.length + index])
       }
     }
     for (const [index, { row, column, pointer, held }] of split.entries()) {
@@ -356,6 +399,7 @@ export class Unit {
     unit.credentials = state.credentials
     unit.synced = state.jobs
     unit.archives = state.archives
+    unit.latestJob = state.latestJob ?? 0
     return unit
   }
 
@@ -364,6 +408,14 @@ export class Unit {
   archivedDependency(project: string, task: string) {
     if (!this.has("doc:queues")) throw this.miss("doc:queues")
     return this.archives.get(jobKey(project, task))
+  }
+
+  useIntake(owner: string) {
+    if (!this.intakeOwners.has(owner)) throw this.miss("intake:" + owner)
+  }
+
+  useIntakeTrust(owner: string) {
+    if (!this.intakeTrustOwners.has(owner)) throw this.miss("intake-trust:" + owner)
   }
 
   private section(name: string) {
@@ -392,6 +444,31 @@ export class Unit {
     this.counted.add(project)
   }
 
+  guardOidcGrant(kind: OidcGrantKind, digest: string) {
+    this.spentAuth.push(keyOf("core_oidc_grants", { kind, token_hash: digest }))
+  }
+
+  guardAuthFlow(kind: AuthFlowKind, id: string) {
+    this.spentAuth.push(keyOf("core_auth_flows", { kind, id }))
+  }
+
+  private holdRow(section: string, table: string, keys: Record<string, SqlValue>) {
+    const rows = this.stored.get(section)
+    if (!rows) throw this.miss(section)
+    const id = keyOf(table, keys)
+    if (!rows.has(id)) throw new Conflict("revision")
+    this.heldRows.add(id)
+  }
+
+  holdNode(id: string) { this.holdRow("doc:nodes", "core_nodes", { id }) }
+
+  /** A worker token, node and active claim authorize a model request. */
+  holdModelWorker({ node, token, claim }: WorkerModelScope) {
+    this.holdNode(node)
+    this.holdRow("doc:tokens", "core_node_tokens", { id: token })
+    if (claim) this.holdRow("doc:queues", "core_jobs", { project_id: claim.project, task_id: claim.task })
+  }
+
   /**
    * Statements for rows outside the state, written in the same atomic write as the state: all of
    * it is kept, or none. Without a change to the state they are written on their own.
@@ -400,16 +477,26 @@ export class Unit {
     this.extra.push(...statements)
   }
 
+  /** Fence a write that is authorized by an unchanged, loaded secret. */
+  guardSecret(id: string) {
+    if (!this.holds(id)) throw this.miss("cred:" + id)
+    const row = [...this.section("cred:" + id).entries()].find(([key]) => key.startsWith("core_secrets\0"))?.[1]
+    if (!row) throw new Conflict("revision")
+    this.beside([{ sql: "UPDATE core_secrets SET revision=revision+1 WHERE key_hash=? AND revision=?",
+      params: [row.key_hash, row.revision], requireChanges: 1 }])
+  }
+
   /** Make changes that are kept together or not at all. If `change` throws, the state is as it was before. */
   atomic<T>(change: () => T): T {
     const doc = this.current, changed = this.changed, credentials = new Map(this.credentials), synced = new Map(this.synced)
-    const extra = this.extra.length
+    const extra = this.extra.length, spent = this.spentAuth.length
     try {
       return change()
     } catch (error) {
       this.current = doc
       this.changed = changed
       this.extra.length = extra
+      this.spentAuth.length = spent
       this.credentials = credentials
       this.synced = synced
       throw error
@@ -495,12 +582,13 @@ export class Unit {
     }
 
     const now = Date.now(), deletes: Statement[] = [], updates: Statement[] = [], inserts: { table: string, row: Found }[] = []
+    const authDeletes = new Map<string, DeleteKey[]>()
     for (const [section, before] of this.stored) {
       const after = wanted.get(section)!, unchanged = new Set<Row>(), touched = new Set<Row>()
       // A row that gains or changes something of its own answers for it: its job, its trust record, the row that points to its parts.
       const touch = (item: Row) => { for (let parent = item.parent; parent; parent = parent.parent) touched.add(parent) }
       // A new job goes behind every job already queued, also one that another request queued a moment ago.
-      let place = now
+      let place = Math.max(now, this.latestJob + 1)
       for (const [id, saved] of before) if (id.startsWith("core_jobs\0")) place = Math.max(place, Number(saved.created_at) + 1)
       for (const [id, item] of after) {
         const { table, row } = item
@@ -525,6 +613,7 @@ export class Unit {
       }
       this.lists(before, after, deletes, inserts, touch)
       for (const item of unchanged) if (item.table === "core_projects" && this.counted.has(String(item.row.id))) touched.add(item)
+      for (const item of unchanged) if (this.heldRows.has(keyOf(item.table, item.row))) touched.add(item)
       // Parts, events and the like have no revision of their own. A change to one moves the revision of the row
       // it belongs to, so it fails if that row was changed or deleted in the meantime.
       for (const parent of touched) {
@@ -539,26 +628,60 @@ export class Unit {
       for (const [id, saved] of before) {
         const table = id.slice(0, id.indexOf("\0"))
         if (LISTS[table] || after.has(id)) continue
-        const key = where(table, saved), revised = "revision" in saved
-        deletes.push({
-          sql: "DELETE FROM " + table + " WHERE " + key.sql + (revised ? " AND revision=?" : ""),
-          params: [...key.params, ...(revised ? [Number(saved.revision)] : [])],
-          requireChanges: revised || once(table) ? 1 : undefined,
-        })
+        const key = where(table, saved), revised = "revision" in saved, spent = this.spentAuth.includes(id)
+        const predicate = {
+          sql: key.sql + (revised ? " AND revision=?" : "") + (spent ? " AND expires_at>?" : ""),
+          params: [...key.params, ...(revised ? [Number(saved.revision)] : []), ...(spent ? [now] : [])],
+        }
+        const requireChanges = revised || once(table) ? 1 : undefined
+        if (requireChanges && AUTH_DELETES.has(table)) {
+          const group = authDeletes.get(table) ?? []
+          group.push(predicate)
+          authDeletes.set(table, group)
+        } else deletes.push({ ...predicate, sql: "DELETE FROM " + table + " WHERE " + predicate.sql, requireChanges })
       }
     }
 
     await this.checkArchiveIDs(inserts)
-    const statements = [...deletes, ...updates, ...this.inserted(inserts)]
+    const statements = [...deletes, ...this.deletedAuth(authDeletes), ...updates, ...this.inserted(inserts)]
     if (!statements.length) {
       if (this.extra.length) await this.store.atomic(this.extra)
       return this.extra.length
     }
     statements.push(...this.extra)
-    for (const [name, revision] of this.locks) statements.push(revision < 0
-      ? { sql: "INSERT INTO core_locks (name, revision) VALUES (?, 1)", params: [name] } : lockGuard(name, revision))
-    await this.store.atomic(statements)
-    return statements.length
+    const guards = [...this.locks].map(([name, revision]): Statement => {
+      if (revision >= 0) return lockGuard(name, revision)
+      const insert = "INSERT INTO core_locks (name, revision) VALUES (?, 1)"
+      // Both databases report one inserted row. An existing row reports zero on D1 and
+      // two on MySQL, so the guard rolls back the batch and retries with a fresh revision.
+      const sql = this.store.dialect === "d1" ? insert + " ON CONFLICT(name) DO NOTHING"
+        : insert + " ON DUPLICATE KEY UPDATE revision=core_locks.revision+1"
+      return { sql, params: [name], requireChanges: 1 }
+    })
+    await this.store.atomic([...guards, ...statements])
+    return guards.length + statements.length
+  }
+
+  /** A logout or expiry cleanup can remove many auth rows. Check every key and revision together. */
+  private deletedAuth(groups: Map<string, DeleteKey[]>): Statement[] {
+    const statements: Statement[] = [], most = Number(rule("storeValues", this.store.dialect))
+    for (const [table, predicates] of groups) {
+      let clauses: string[] = [], params: SqlValue[] = []
+      const flush = () => {
+        if (!clauses.length) return
+        statements.push({ sql: "DELETE FROM " + table + " WHERE " + clauses.join(" OR "), params, requireChanges: clauses.length })
+        clauses = []
+        params = []
+      }
+      for (const predicate of predicates) {
+        if (predicate.params.length > most) throw new RangeError("no statement size for " + this.store.dialect)
+        if (params.length + predicate.params.length > most) flush()
+        clauses.push("(" + predicate.sql + ")")
+        params.push(...predicate.params)
+      }
+      flush()
+    }
+    return statements
   }
 
   private async checkArchiveIDs(inserts: { table: string, row: Found }[]) {

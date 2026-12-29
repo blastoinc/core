@@ -97,7 +97,7 @@ type Submit = (record: Data) => string | null
 export function fire(state: Data, record: Data, now: number, manual: boolean, submit: Submit, slot?: { due: number; id: string }) {
   if (!manual) {
     if (!record || !allows("scheduleDue", { status: record.status, next: Date.parse(record.next_run_at), now,
-      ...(slot && { expected: slot.due }) })) return
+      ...(slot && { expected: slot.due, recorded: (state.schedule_runs?.[record.id] ?? []).some((run: Data) => run.run_id === slot.id) }) })) return
     record.next_run_at = nextRun(record.trigger, now)
   }
   const run: Data = { run_id: !manual && slot ? slot.id : crypto.randomUUID(),

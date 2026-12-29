@@ -37,7 +37,7 @@ export function scheduleDue(value: string): boolean {
     const m = parsed(value);
     const next = whole(m, "/next", 0 - 1);
     return text(m, "/status") === "active" && next >= 0 && next <= whole(m, "/now", 0 - 1) &&
-        (unset(m, "/expected") || whole(m, "/expected", 0 - 1) === next);
+        (unset(m, "/expected") || (whole(m, "/expected", 0 - 1) === next && !yes(m, "/recorded")));
 }
 
 export function clock(value: string): boolean {

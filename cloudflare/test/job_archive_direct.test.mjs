@@ -52,7 +52,17 @@ for (const [backend, skip] of backends) test("the job archive moves an eligible 
     ["chunks:" + dataHash + ":1", cutoff - 1000, now])
   assert.equal(Number(first[2].finished_at), cutoff - 998)
   assert.deepEqual(await query("SELECT task_id FROM core_job_live WHERE project_id=? AND task_id=?", [project, prereq]), [])
-  assert.equal(await ok("archive", { now }), 2)
+  const moving = { project, task: bulk[23], current }
+  const { detail, reads } = await ok("jobDuringArchive", { ...moving, now })
+  assert.equal(reads, 2)
+  assert.equal(detail.source, "archive")
+  assert.equal(detail.job.task_id, moving.task)
+  const archivedKey = { project, task: prereq, current }
+  const saved = await ok("jobDuringArchive", archivedKey)
+  assert.equal(saved.detail.source, "archive")
+  assert.equal(saved.detail.job.task_id, prereq)
+  assert.deepEqual(saved.detail.job.events, [{ message: "kept" }])
+  assert.equal((await ok("jobDuringArchive", { ...archivedKey, current: "other" })).detail, null)
   assert.equal(await marker(), before + 2)
   assert.equal(await ok("archive", { now }), 0)
   assert.deepEqual((await query("SELECT task_id FROM core_jobs WHERE project_id=? AND task_id LIKE ? ORDER BY task_id", [project, prefix + "%"]))
