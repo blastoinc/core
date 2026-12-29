@@ -2,7 +2,7 @@ import catalog from "../../blasto_node/catalog.json"
 import { allows, decide, holds, verdict } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import type { Env } from "./index"
-import { grantDue, GrantError, refreshGrant, type Grant } from "./oauth"
+import { grantDue, refreshGrant, type Grant } from "./oauth"
 
 type Data = Record<string, any>
 type Fields = Record<string, string>
@@ -274,16 +274,12 @@ export class Connections {
     return this.redact({ project, connections, custom_secrets, prompt_snippet })
   }
 
-  /** The accounts whose token is about to run out and can be renewed. */
-  due(env: Env, origin: string, app?: Data) {
-    return this.accounts.filter(a => a.oauth && grantDue(a.auth_mode, a.oauth, oauthClient(env, origin, a.provider, app)))
-  }
-
-  /** Renew the tokens that are due. `failed` hears the status of each refusal, 0 when the provider did not answer. */
-  async refresh(env: Env, origin: string, app?: Data, failed?: (status: number) => void) {
+  /** Renew the tokens that are about to run out. */
+  async refresh(env: Env, origin: string, app?: Data) {
     let changed = false
-    for (const a of this.due(env, origin, app)) {
-      const g = a.oauth!, client = oauthClient(env, origin, a.provider, app)!
+    for (const a of this.accounts) {
+      const g = a.oauth, client = oauthClient(env, origin, a.provider, app)
+      if (!g || !client || !grantDue(a.auth_mode, g, client)) continue
       try {
         const next: Grant = await refreshGrant(client, g)
         a.env[client.oauth.env_var] = next.access_token
@@ -292,7 +288,6 @@ export class Connections {
       } catch (e) {
         if (isBlastoRuntimeError(e)) throw e
         // Keep the stored token. The provider call reports any other failure.
-        failed?.(e instanceof GrantError ? e.status : 0)
       }
     }
     return changed

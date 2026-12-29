@@ -74,7 +74,7 @@ const script = buildSync({
           const { s } = this.fleet.read(), text = "\u{1f680}".repeat(250000)
           s.long = ["", "x"].map(first => first + text)
           this.fleet.write(JSON.stringify(s))
-          const parts = this.fleet.sql.exec("SELECT data FROM fleet ORDER BY part").toArray()
+          const parts = this.sql.exec("SELECT data FROM fleet ORDER BY part").toArray()
           return Response.json({ same: this.fleet.read().s.long.every((value, i) => value === s.long[i]), parts: parts.length,
             whole: parts.every(({ data }) => data.isWellFormed()) })
         }

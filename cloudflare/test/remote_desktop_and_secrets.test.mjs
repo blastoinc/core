@@ -143,6 +143,17 @@ test("1Password mock and Connect list and detail", async (t) => {
     assert.equal((await api(op + "/status")).configured, false)
   }
 })
+test("a 1Password redirect is refused and never followed", async (t) => {
+  const { api } = await setup()
+  const calls = []
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push([String(url), options.redirect])
+    return new Response("[]", { status: 302, headers: { Location: "https://other.example/v1/vaults" } })
+  })
+  await assert.rejects(api(op + "/configure", { mode: "connect", connect_url: "https://connect.example.org", connect_token: token }))
+  assert.deepEqual(calls, [["https://connect.example.org/v1/vaults", "manual"]])
+})
+
 test("WebAuthn resolution and timeout", async () => {
   const { api, p } = await setup()
   const path = p + "/webauthn/challenges"

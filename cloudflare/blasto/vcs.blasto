@@ -1,7 +1,7 @@
 // Pull requests and pipelines on GitHub, Bitbucket and Origin. src/vcs.ts sends the requests.
 import {
     parsed, text, given, isText, isList, isNull, units, truthy, yes, filled, alnum, numeric, choice, item, quoted,
-    unset, optionalText, isFlag, hasControl, trimmed, isWhole, whole, madeOf
+    unset, optionalText, isFlag, hasControl, trimmed, whole, madeOf
 } from "./facts.blasto";
 
 /// The host of a clone URL, or nothing for a plain owner/name.
@@ -164,70 +164,11 @@ export function providerHttpSuccess(value: string): boolean {
     return status >= 200 && status < 300;
 }
 
-/// Bound repository listing work. GitHub returns up to 100 repositories in each page.
-export function githubRepoPaging(_value: string): string {
-    return "{\"pageSize\":100,\"maxPages\":100,\"parallel\":4,\"waitMs\":5000,\"pollMs\":250}";
-}
-
-/// A last-page hint can describe only the same GitHub repository listing.
-export function githubRepoPageLink(value: string): boolean {
-    const m = parsed(value);
-    if (text(m, "/origin") !== "https://api.github.com" || text(m, "/path") !== "/user/repos") { return false; }
-    return isWhole(m, "/page_size") && text(m, "/per_page") === whole(m, "/page_size", 0).toString() &&
-        whole(m, "/page", 0) > 1;
-}
-
-/// A repository page must be an array. Keep the positions of records with a nonempty string full name.
-export function githubRepoPageResult(value: string): string {
-    const m = parsed(value);
-    if (!isList(m, "")) { return "null"; }
-    let positions: string[] = [];
-    for (let i: i64 = 0; i < units(m, ""); i++) {
-        if (whole(m, item("", i), 0) > 0) { positions.push(i.toString()); }
-    }
-    return "[" + positions.join(",") + "]";
-}
-
 /// True when full_name contains q, ignoring case. Empty q matches every name.
 export function githubMatch(value: string): boolean {
     const m = parsed(value);
     const q = text(m, "/q").toLowerCase();
     return q === "" || text(m, "/full_name").toLowerCase().includes(q);
-}
-
-export function githubCacheFreshMs(): i64 { return 300000; }
-
-/// Every record must have a nonempty string name that fits the database's repository key.
-export function githubCacheRecords(value: string): boolean {
-    const m = parsed(value);
-    if (!isList(m, "")) { return false; }
-    for (let i: i64 = 0; i < units(m, ""); i++) {
-        const length = whole(m, item("", i), 0);
-        if (length < 1 || length > 255) { return false; }
-    }
-    return true;
-}
-
-/// Cache freshness and refresh ownership windows, in milliseconds.
-export function githubCacheWindow(use: string): string {
-    if (use === "fresh") { return githubCacheFreshMs().toString(); }
-    if (use === "lease") { return "60000"; }
-    return "";
-}
-
-/// A saved snapshot remains readable after its freshness window closes.
-export function githubCacheState(value: string): string {
-    const m = parsed(value);
-    if (unset(m, "/fetched_at")) { return "cold"; }
-    if (isWhole(m, "/now") && isWhole(m, "/fetched_at") &&
-        whole(m, "/fetched_at", 0) > whole(m, "/now", 0) - githubCacheFreshMs()) { return "fresh"; }
-    return "stale";
-}
-
-/// Record only an HTTP status from a failed refresh.
-export function githubCacheFailure(value: string): string {
-    const status = whole(parsed(value), "/status", 0);
-    return status >= 100 && status <= 599 ? status.toString() : "refresh_failed";
 }
 
 /// The GitHub account action for a method and path suffix, or nothing.

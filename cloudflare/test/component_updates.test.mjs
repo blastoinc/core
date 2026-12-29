@@ -47,6 +47,18 @@ test("ordered rollout skips unconfigured adapters before taking slots", async ()
   assert.ok(!JSON.stringify(s).includes("private-"))
 })
 
+test("an update adapter redirect is refused and never followed", async t => {
+  const { configs, store } = fixture()
+  const calls = []
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push(options.redirect)
+    return Response.json({ ok: true, snapshot_id: "x" }, { status: 307, headers: { Location: "https://other.example" } })
+  })
+  const result = await new ComponentUpdates(store, configs).handle("POST", "updates/rollout")
+  assert.equal(result.ok, false)
+  assert.ok(calls.length && calls.every(redirect => redirect === "manual"))
+})
+
 test("migration checksums, compatibility, dry run and replay", async () => {
   const { health, calls, post, status } = fixture()
   const script = "add_title"

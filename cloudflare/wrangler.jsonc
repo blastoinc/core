@@ -15,21 +15,6 @@
   // Optional: run npx wrangler email sending enable blasto.dev and verify DNS before uncommenting.
   // "send_email": [{ "name": "EMAIL" }],
   "observability": {"enabled": true},
-  // Timed work once the database holds Core's data (BLASTO_SERVE_FROM). Until then the Durable Object's alarm does it and this does nothing.
-  "triggers": {"crons": ["* * * * *", "0 * * * *"]},
-  // Optional after the queues exist. Cron drains pending outbox rows without these bindings.
-  // "queues": {
-  //   "producers": [
-  //     {"binding":"CORE_JOBS","queue":"blasto-core-jobs"},
-  //     {"binding":"CORE_TELEMETRY","queue":"blasto-core-telemetry"},
-  //     {"binding":"CORE_JOBS_DLQ","queue":"blasto-core-jobs-dlq"},
-  //     {"binding":"CORE_TELEMETRY_DLQ","queue":"blasto-core-telemetry-dlq"}
-  //   ],
-  //   "consumers": [
-  //     {"queue":"blasto-core-jobs","max_batch_size":20,"max_retries":20,"dead_letter_queue":"blasto-core-jobs-dlq"},
-  //     {"queue":"blasto-core-telemetry","max_batch_size":20,"max_retries":20,"dead_letter_queue":"blasto-core-telemetry-dlq"}
-  //   ]
-  // },
   // Optional storage bindings. Replace example IDs and uncomment the desired lines.
   // "d1_databases": [{"binding":"DB","database_name":"core","database_id":"YOUR_D1_ID","migrations_dir":"../migrations/d1"}],
   // "r2_buckets": [{"binding":"STORAGE_BUCKET","bucket_name":"blastoinc-core"}],

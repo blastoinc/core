@@ -7,8 +7,7 @@ export const API = { api_version: "2026-12-22", capabilities: [
   "component_auto_updates", "versioned_migrations", "crash_recovery_rollback",
 ] }
 type Data = Record<string, any>
-export type ComponentStore = { get(key: string): any, put?(key: string, value: unknown): void,
-  compareAndPut?(key: string, revision: string | undefined, value: Data): Promise<void> }
+type Store = { get(key: string): any, put(key: string, value: unknown): void }
 const key = "component-updates"
 export class Busy extends Error {}
 class Timeout extends Error {}
@@ -45,12 +44,12 @@ export async function plan(component: Data, migrations: Data[]) {
 }
 
 export class ComponentUpdates {
-  constructor(private store: ComponentStore, private configs: Data = {}, private call = adapter,
+  constructor(private store: Store, private configs: Data = {}, private call = adapter,
     private clock = () => Date.now() / 1000, private schedule = (_expires: number) => {},
     private alertHook?: string) {}
 
-  private async load(): Promise<Data> {
-    const s = await this.store.get(key) ?? { components: {}, snapshots: [], migrations: [], incidents: [], active: null }
+  private load(): Data {
+    const s = this.store.get(key) ?? { components: {}, snapshots: [], migrations: [], incidents: [], active: null }
     for (const name of ORDER) {
       const cfg = this.configs[name] ?? {}
       const c = s.components[name] ??= {
@@ -66,25 +65,21 @@ export class ComponentUpdates {
     return s
   }
 
-  private async save(s: Data) {
-    const previous = s.revision
+  private save(s: Data) {
+    // Synchronous Durable Object SQL operations cannot interleave across requests.
+    if (this.store.get(key)?.revision !== s.revision) throw new Busy()
     s.revision = crypto.randomUUID()
-    if (this.store.compareAndPut) await this.store.compareAndPut(key, previous, s)
-    else {
-      // Synchronous Durable Object SQL operations cannot interleave across requests.
-      if (this.store.get(key)?.revision !== previous) throw new Busy()
-      this.store.put!(key, s)
-    }
+    this.store.put(key, s)
   }
 
-  private async checkpoint(s: Data, component: string | null, timeout: number) {
+  private checkpoint(s: Data, component: string | null, timeout: number) {
     Object.assign(s.active, { component, expires: this.clock() + timeout })
-    await this.save(s)
+    this.save(s)
     this.schedule(s.active.expires)
   }
 
   async expire() {
-    const s = await this.load()
+    const s = this.load()
     if (s.active) {
       if (s.active.expires <= this.clock()) await this.recover(s, "slot timeout")
       else this.schedule(s.active.expires)
@@ -92,7 +87,7 @@ export class ComponentUpdates {
   }
 
   private async invoke(a: Data, component: string, action: string, data: Data = {}) {
-    if ((await this.store.get(key))?.active?.id !== a.id) throw new Busy()
+    if (this.store.get(key)?.active?.id !== a.id) throw new Busy()
     a.action = action
     const remaining = (a.expires - this.clock()) * 1000
     if (remaining <= 0) throw new Timeout()
@@ -118,7 +113,7 @@ export class ComponentUpdates {
       const c = s.components[name], old = snap.manifest[name]
       try {
         if (snap.backups[name]) {
-          await this.checkpoint(s, name, 30)
+          this.checkpoint(s, name, 30)
           await this.invoke(s.active, name, "restore", { snapshot_id: snap.backups[name], safe_mode: safe,
             target_version: old.current_version, schema_version: old.schema_version })
         } else if (safe || c.current_version !== old.current_version || c.update_adapter_configured) throw Error()
@@ -146,13 +141,13 @@ export class ComponentUpdates {
       incident.restore_failed = await this.restore(s, snap, a.touched, true)
     }
     s.active = null
-    await this.save(s)
+    this.save(s)
     return { ok: false, incident }
   }
 
   async handle(method: string, path: string, b: Data = {}): Promise<Data> {
     if (!holds("componentRoute", method + " " + path)) throw Error()
-    const s = await this.load()
+    const s = this.load()
     if (method === "GET") return { ...API, ok: true,
       components: ORDER.map(component => ({component, ...s.components[component]})),
       snapshots: s.snapshots.map(({backups, ...rest}: Data) => rest),
@@ -177,7 +172,7 @@ export class ComponentUpdates {
       c.crashes.push(this.clock())
       Object.assign(c, { crash_count: c.crashes.length, health_status: "crashed" })
       if (!allows("crashLoop", { crash_count: c.crash_count, safe_mode: c.safe_mode })) {
-        await this.save(s)
+        this.save(s)
         return { ok: true, ...c }
       }
       c.safe_mode = true
@@ -191,7 +186,7 @@ export class ComponentUpdates {
       const scope = name ?? snap?.component
       a.snapshot_id = sid ?? null
       a.touched = snap ? (scope ? [scope] : [...ORDER]) : []
-      await this.checkpoint(s, name, 30)
+      this.checkpoint(s, name, 30)
       if (crash) {
         const result = await this.recover(s, "crash loop")
         return { ...result, ok: !!snap && !result.incident.restore_failed.length, ...c }
@@ -203,7 +198,7 @@ export class ComponentUpdates {
         return this.recover(s, "restore failed")
       }
       s.active = null
-      await this.save(s)
+      this.save(s)
       return { ok: true, snapshot_id: sid }
     }
 
@@ -216,11 +211,11 @@ export class ComponentUpdates {
       snap.manifest[n] = { current_version, schema_version, checksums: {...checksums} }
     }
     a.snapshot_id = snap.id
-    await this.checkpoint(s, null, timeout)
+    this.checkpoint(s, null, timeout)
     const steps = []
     try {
       for (const n of names) {
-        await this.checkpoint(s, n, timeout)
+        this.checkpoint(s, n, timeout)
         const backup = await this.invoke(a, n, "snapshot")
         const token = backup.snapshot_id, row = s.components[n]
         const version = backup.version ?? row.current_version
@@ -236,14 +231,14 @@ export class ComponentUpdates {
         if (names.includes(n) && !row.safe_mode && row.health_status !== "crashed")
           row.last_known_good_snapshot_id = snap.id
       }
-      await this.save(s)
+      this.save(s)
       if (path === "updates/rollout") {
         for (const n of ORDER) {
           if (!names.includes(n)) {
             steps.push({ component: n, status: "skipped" })
             continue
           }
-          await this.checkpoint(s, n, timeout)
+          this.checkpoint(s, n, timeout)
           const row = s.components[n], cfg = this.configs[n]
           a.action = "target validation"
           const target = b.targets?.[n] ?? b.target_version ?? row.target_version
@@ -254,7 +249,7 @@ export class ComponentUpdates {
           for (const migration of pending)
             if ((await this.invoke(a, n, "dry-run", { migration })).backward_compatible !== true) throw Error()
           a.touched.push(n)
-          await this.save(s)
+          this.save(s)
           for (const migration of pending) {
             await this.invoke(a, n, "migrate", { migration })
             row.checksums[migration.version] = migration.checksum
@@ -271,7 +266,7 @@ export class ComponentUpdates {
         }
       }
       s.active = null
-      await this.save(s)
+      this.save(s)
       return { ok: true, snapshot_id: snap.id, steps }
     } catch (e) {
       if (e instanceof Busy) throw e

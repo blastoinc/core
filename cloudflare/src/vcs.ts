@@ -4,11 +4,6 @@ export const providers = ["github", "bitbucket", "origin"]
 export const products = ["core", "vibe", "bots", "blasto"]
 type Data = Record<string, any>
 
-type ProviderRequest = { url: string; method: string; token: string; body: string | undefined }
-type Dispatch = (request: ProviderRequest, perform: () => Promise<any>) => Promise<any>
-export type VcsRequestEffect = (scope: { user: string; project: string; account: string },
-  request: ProviderRequest, perform: () => Promise<any>) => Promise<any>
-
 export function repository(repo: string, provider?: string) {
   const { error, ...target } = verdict<{ provider: string, repo: string, error?: string }>("vcsRepository", { repo, provider })
   if (error) throw Error(error)
@@ -18,7 +13,7 @@ export function repository(repo: string, provider?: string) {
 export const detectProvider = (repo: string, provider?: string) => repository(repo, provider).provider
 
 export async function execute(provider: string, repo: string, token: string, method: string, path: string,
-                              data: Data, originUrl = "https://api.origin.cursor.com/v1", dispatch?: Dispatch) {
+                              data: Data, originUrl = "https://api.origin.cursor.com/v1") {
   const bb = provider === "bitbucket", origin = provider === "origin"
   const root = bb ? "https://api.bitbucket.org/2.0/repositories" : origin ?
     originUrl.replace(/\/+$/, "") + "/origin/repos" : "https://api.github.com/repos"
@@ -30,18 +25,14 @@ export async function execute(provider: string, repo: string, token: string, met
     return data[key]
   }
   async function call(route: string, body?: Data, verb = method): Promise<any> {
-    const request = { url: root + "/" + repo + "/" + route, method: verb, token, body: JSON.stringify(body) }
-    const perform = async () => {
-      const response = await fetch(request.url, {
-        // Workerd supports manual redirects. The status check below rejects them without forwarding the token.
-        method: request.method, redirect: "manual", body: request.body,
-        headers: { Authorization: "Bearer " + request.token, Accept: "application/json",
-          "Content-Type": "application/json", "User-Agent": "blasto-node" },
-      })
-      if (!allows("providerHttpSuccess", response.status)) throw Error("VCS request failed")
-      return JSON.parse(await response.text() || '{"ok":true}')
-    }
-    return dispatch ? dispatch(request, perform) : perform()
+    const response = await fetch(root + "/" + repo + "/" + route, {
+      // Workerd supports manual redirects. The status check below rejects them without forwarding the token.
+      method: verb, redirect: "manual", body: JSON.stringify(body),
+      headers: { Authorization: "Bearer " + token, Accept: "application/json",
+        "Content-Type": "application/json", "User-Agent": "blasto-node" },
+    })
+    if (!allows("providerHttpSuccess", response.status)) throw Error("VCS request failed")
+    return JSON.parse(await response.text() || '{"ok":true}')
   }
   async function listing(route: string, key: string) {
     const result = await call(route)

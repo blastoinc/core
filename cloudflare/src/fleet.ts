@@ -1,13 +1,13 @@
-import { durableState, type AuthFlowKind, type FleetState, type OidcGrantKind } from "./fleet_state"
-import { intakePlan, intakeReply, intakeUploads, writeUploads, type IntakeBatch, type IntakeUpload } from "./intake-bridge"
+import { durableState, type FleetState } from "./fleet_state"
+import { intakePlan, intakeReply, writeUploads } from "./intake-bridge"
 import * as schedules from "./schedules"
-import { hasPermission, Refused, usersOf, type User } from "./rbac"
+import { hasPermission, Refused, type User } from "./rbac"
 import { Trust, Reject, context, surface, control, prepare } from "./trust"
 import { scrub } from "./redaction"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import { boundAttachments, contextOptions, enforceContext, jobAttachments } from "./context_limit"
 import { aiFailure, aiMessages, aiReply, type Plan } from "./ai_route"
-import { fetchChat, type ModelEffects, type ModelMetering, type WorkerModelScope, type ChatAnswer, type ChatResult } from "./ai_provider"
+import { fetchChat, type ChatAnswer } from "./ai_provider"
 import { seal, unseal } from "./vault"
 import type { Language } from "./languages"
 import { t } from "./i18n"
@@ -31,14 +31,13 @@ const verdictLimit = (license: Data, usage: { daily: number, burst: number[] }, 
   })
 import { checkpointKey, scopeId } from "./state_sync"
 import * as vcs from "./vcs"
-import { fetchGitHubRepositories, type GitHubRepoConnection, type GitHubRepoHooks, type GitHubRepoPaging } from "./github_repos"
 import { advertisement, matches, registry } from "./toolchains"
 import { WorkspaceManager } from "./workspaces"
 import type { Env } from "./index"
 import { equal, hash, cookie, setCookie, startSession, legacyGithub, type Owner, type Session } from "./auth"
 import { Connections, definition, githubAppId, oauthClient, options, publicCatalog, secretValues } from "./connections"
 import { AIKeys, keyId, keyProvider } from "./ai_keys"
-import { authorize, continueWithPost, exchange, exchangeGrant, type ConnectionOAuthEffects, type PendingConnection } from "./oauth"
+import { authorize, continueWithPost, exchange, exchangeGrant, type PendingConnection } from "./oauth"
 import { sessionLoads, versioned } from "./browser"
 import { WORK_TYPES, defaultTiers, effective, candidates, resolveRoute, isPaid, isRouted, meets, nodeStatus, requirements, selectWorker, wantsRepo, workerReport,
   automatic, inferProvider, modelCatalog, offered, smartRouting, canonicalModel, migrateConfig,
@@ -47,31 +46,8 @@ import { taskTitle } from "./titles"
 import { resolveVoice, updateVoice } from "./voice"
 import { ensureReview, updateReviews, type ReviewJob } from "./review"
 import { launchWorkerContainer } from "./container_launch"
-import type { BrokerEffects } from "./sso"
 
 type Data = Record<string, any>
-export interface GithubBrowserFlow { state: string; expires: number }
-export interface GithubBrowserEffects {
-  run: BrokerEffects["run"]
-  takeFlow(matches: (flow: GithubBrowserFlow) => boolean): Promise<boolean>
-  tookFlow(): boolean
-}
-
-type IntakeSubmission = { existing: Set<string>, active: number }
-
-type GitHubPullRequest = { project: string; path: string; sha?: string;
-  link?: { task: string; pr?: string; head?: string; unlinked?: boolean } }
-export interface GitHubPullHooks {
-  renew(): Promise<void>
-  request(connection: GitHubRepoConnection, request: GitHubPullRequest, send: () => Promise<Data>): Promise<Data>
-}
-
-export interface IntakeOptions {
-  jobs: (linked: string[]) => Promise<Data[]>
-  submission: (ids: string[], countActive: boolean) => Promise<IntakeSubmission>
-  accepted?: (batch: IntakeBatch) => Promise<void>
-  uploads?: (uploads: IntakeUpload[]) => Promise<void>
-}
 const DEFER_S = 30 // how long a job waits for a better worker to claim it
 function redirect(location: string, header: string) {
   return new Response(null, { status: 302, headers: {
@@ -322,7 +298,7 @@ function normalizeJob(s: Data, j: Data, now: number) {
     j.model = canonicalPick(config, j.provider, j.model)
   }
 }
-export function jobTombstone(pid: string, id: string, row: Data) {
+function jobTombstone(pid: string, id: string, row: Data) {
   if (!allows("tombstoneLive", { expires: row.expires, now: Date.now() })) return
   return { task_id: id, project: pid, status: "deleted", deleted: true, cancelled: row.cancelled,
     previous_status: row.previous_status, events: [],
@@ -406,22 +382,20 @@ function modelPool(s: Data, now: number, ttl: number, user?: Data) {
 
 function liveClaim(s: Data, node: string, d: Data, now: number) {
   const jobs = Object.entries<Data>(s.queues).flatMap(([project, queue]) =>
-    Object.entries<Data>(queue).filter(([, job]) => job.status === "running" && job.node_id === node &&
+    Object.values<Data>(queue).filter(job => job.status === "running" && job.node_id === node &&
       job.lease_id && job.lease_expires_at > now &&
       (d.task_id === undefined || d.task_id === job.task_id) &&
-      (d.lease_id === undefined || d.lease_id === job.lease_id)).map(([task, job]) => ({ project, task, job })))
+      (d.lease_id === undefined || d.lease_id === job.lease_id)).map(job => ({ project, job })))
   return jobs.length === 1 ? jobs[0] : undefined
 }
 
-function serveModel(s: Data, node: Data, path: string, d: Data, now: number, ttl: number, lang: Language, current: string, user?: Data,
-    hold?: (server: string) => void) {
+function serveModel(s: Data, node: Data, path: string, d: Data, now: number, ttl: number, lang: Language, current: string, user?: Data) {
   const fail = reject(lang)
   const { nodes } = s
   const c = userConfig(s, current)
   if (path === "/api/nodes/model-release") {
     const r = s.reservations?.[d.reservation_id]
     if (!r || r.worker !== node.node_id) return fail(403)
-    hold?.(r.server)
     if (d.failed) nodes[r.server].retry_at = now + 30
     delete s.reservations[d.reservation_id]
     return json({ ok: true })
@@ -441,7 +415,6 @@ function serveModel(s: Data, node: Data, path: string, d: Data, now: number, ttl
   if (!n) return json({ server: null })
   const timeout = d.timeout ?? Math.max(...eligible.map(([, p]) => p.options?.timeout ?? 120))
   valid(Number.isFinite(timeout) && timeout > 0)
-  hold?.(n.node_id)
   const reservation_id = crypto.randomUUID()
   s.reservations ??= {}
   s.reservations[reservation_id] = { server: n.node_id, worker: node.node_id, started: now, expires: now + Math.max(180, timeout + 60) }
@@ -510,27 +483,22 @@ async function githubCreateRepo(token: string, payload: Data, lang: Language) {
 }
 
 /** The document of a fleet that has stored nothing yet. */
-export const fresh = (): Data => ({
+const fresh = (): Data => ({
   nodes: {}, tokens: {}, config: structuredClone(defaults), config_version: 1, paused: false,
   projects: { default: project({ id: "default", name: "Default", repos: [] }) }, queues: { default: {} },
 })
 
 export class Fleet {
-  /** `state` is where everything is kept. Left out, it is the Durable Object's SQLite. */
+  private state: FleetState
+
   constructor(
-    private sql: SqlStorage,
+    sql: SqlStorage,
     private env: Env,
     ctx: DurableObjectState,
-    private state: FleetState = durableState(sql, () => ctx),
   ) {
-    this.ready = state.exists()
+    this.state = durableState(sql, () => ctx)
+    this.ready = this.state.exists()
     this.aiKeys = new AIKeys(env)
-  }
-
-  /** The fleet logic on state that is not the Durable Object's SQLite, such as one request's state from the database. */
-  static on(env: Env, state: FleetState) {
-    // Only what goes with the Durable Object reads the two that are left out here.
-    return new Fleet(undefined as never, env, undefined as never, state)
   }
 
   private cached: Connections["accounts"] = []
@@ -594,8 +562,7 @@ export class Fleet {
       this.state.create()
       this.ready = true
     }
-    // Old intake keys are cleared as part of bringing an old installation up to date.
-    if (!this.state.partial) for (const { id } of this.state.list("ai_key:intake")) this.clearKey(id)
+    for (const { id } of this.state.list("ai_key:intake")) this.clearKey(id)
   }
 
   // Volatile node liveness and live job output stay in memory; SQLite is updated at most once a minute.
@@ -622,23 +589,6 @@ export class Fleet {
     this.flushPending = false
   }
 
-  /**
-   * For the move to the database: save what heartbeats left in memory, and answer everything the
-   * move needs from here. Call it inside a storage transaction. It goes with the Durable Object.
-   */
-  settle() {
-    const { before, s } = this.read()
-    this.restore(s)
-    const after = JSON.stringify(s)
-    if (after !== before) this.write(after)
-    this.flushedOk()
-    const credentials = Object.fromEntries(this.sql.exec("SELECT id, data FROM credentials").toArray()
-      .map(row => [String(row.id), JSON.parse(String(row.data))])) // the move reads the Durable Object itself
-    return {
-      doc: s, credentials, partials: Object.fromEntries(this.partials),
-      seal: (value: unknown) => this.encrypt(value), open: (saved: any) => this.decrypt(saved),
-    }
-  }
   get(id: string) {
     if (!this.ready) return null
     return this.state.get(id)
@@ -646,15 +596,6 @@ export class Fleet {
   put(id: string, value: unknown) {
     this.state.put(id, value)
   }
-  spendOidcGrant(kind: OidcGrantKind, digest: string, grants: Data) {
-    delete grants[digest]
-    this.put(kind === "code" ? "idp_codes" : "idp_refresh", grants)
-    this.state.guardOidcGrant?.(kind, digest)
-  }
-  guardAuthFlow(kind: AuthFlowKind, id: string) {
-    this.state.guardAuthFlow?.(kind, id)
-  }
-
   get contextSecret() { return this.env.BLASTO_CONNECTOR_KEY }
 
   expireContextPreviews() {
@@ -739,61 +680,46 @@ export class Fleet {
   }
 
   // Called after worker authorization, outside the fleet storage transaction.
-  async workersAI({ model, messages, metering }: Data, lang: Language, current = "owner", effects?: ModelEffects) {
+  async workersAI({ model, messages, metering }: Data, lang: Language, current = "owner") {
     const ai = this.aiCredentials(current)
     const url = ai && "https://api.cloudflare.com/client/v4/accounts/" + ai.account_id + "/ai/v1/chat/completions"
-    return this.postChat(url ?? undefined, ai?.token ?? "", { model, messages }, metering, lang, current, "standard", effects)
+    return this.postChat(url ?? undefined, ai?.token ?? "", { model, messages }, metering, lang, current)
   }
 
-  async providerChat({ model, messages, metering, proxy, owner_user_id }: Data, lang: Language, effects?: ModelEffects) {
+  async providerChat({ model, messages, metering, proxy, owner_user_id }: Data, lang: Language) {
     const accounts = this.connections("", owner_user_id).selected(proxy.project) ?? []
     const target = this.aiKeys.proxy(proxy.name, proxy.spec, owner_user_id, accounts)
     const payload: Data = { model, messages }
     if (target?.provider.id === "openai" && ["fast", "speed"].includes(proxy.speed_mode))
       payload.service_tier = "priority"
-    return this.postChat(target?.url, target?.key ?? "", payload, metering, lang, owner_user_id, proxy.speed_mode, effects)
+    return this.postChat(target?.url, target?.key ?? "", payload, metering, lang, owner_user_id, proxy.speed_mode)
   }
 
   private async postChat(url: string | undefined, token: string, payload: Data, metering: Data, lang: Language,
-    current: string, mode = "standard", effects?: ModelEffects) {
-    let result: ChatAnswer
-    if (effects) {
-      const vault = this.connections("", current), signal = effects.signal()
-      const fingerprint = await hash(JSON.stringify([current, url, token, mode, payload, metering.worker]))
-      result = await effects.call("worker", fingerprint, current, metering as ModelMetering, async () =>
-        url ? fetchChat(url, token, payload, mode, message => scrub(vault.redact(message)), signal) : 503)
-    } else {
-      result = url ? await this.exchangeChat(url, token, payload, metering, current, mode) : 503
-    }
+    current: string, mode = "standard") {
+    const result = url ? await this.exchangeChat(url, token, payload, metering, current, mode) : 503
     return typeof result === "number" ? reject(lang)(result) : json({ choices: [{ message: result.message }] })
   }
 
   /** Answer an app's AI request with the first provider that has a key and replies in the expected shape. */
-  async routeAI(body: Data, plan: Plan, current: string, source: string, lang: Language, effects?: ModelEffects) {
-    const vault = this.connections("", current)
-    const accounts = vault.selected("default") ?? []
+  async routeAI(body: Data, plan: Plan, current: string, source: string, lang: Language) {
+    const accounts = this.connections("", current).selected("default") ?? []
     const targets = plan.providers.flatMap(id => {
       const { base_url } = keyProvider(id)!
       const target = this.aiKeys.proxy(id, { type: "openai_compatible", options: { base_url } }, current, accounts)
       return target ? [{ ...target, id, model: defaultTiers[new URL(base_url).hostname][plan.tier] }] : []
     })
     if (!targets.length) return aiFailure(undefined, lang)
-    const messages = aiMessages(body)
-    const signal = effects ? effects.signal(plan.timeout_ms) : AbortSignal.timeout(plan.timeout_ms)
+    const messages = aiMessages(body), signal = AbortSignal.timeout(plan.timeout_ms)
     for (const { id, model } of targets) enforceContext(messages.map(m => m.content).join("\n"), model, id)
-    const fingerprint = effects ? await hash(JSON.stringify([current, source, plan, body.task, messages,
-      targets.map(({ id, model, url, key }) => [id, model, url, key])])) : ""
     let status = 502
-    for (const [index, { id, model, url, key }] of targets.entries()) {
+    for (const { id, model, url, key } of targets) {
       // Every attempt can be billed, so each one needs its own reservation.
-      const reserve = () => this.trust(current, source, policy =>
+      const reserved = this.trust(current, source, policy =>
         policy.reserveRun({}, "model.infer", { task: body.task }, this.env as unknown as Data))
       const payload = { model, messages, max_completion_tokens: plan.max_tokens,
         ...(id === "openai" && { reasoning_effort: plan.effort, response_format: { type: "json_object" } }) }
-      const result = effects
-        ? await effects.call(String(index), fingerprint, current, { job: {}, reserve },
-          () => fetchChat(url, key, payload, "standard", message => scrub(vault.redact(message)), signal))
-        : await this.exchangeChat(url, key, payload, { job: {}, reserved: reserve() }, current, "standard", signal)
+      const result = await this.exchangeChat(url, key, payload, { job: {}, reserved }, current, "standard", signal)
       const reply = typeof result === "number" ? null : aiReply(body.task, String(result.message.content))
       if (reply && typeof result !== "number") {
         const { prompt_tokens = 0, completion_tokens = 0, prompt_tokens_details } = result.usage ?? {}
@@ -803,21 +729,18 @@ export class Fleet {
       }
       // The log names the provider and status only, never the request, the reply or the key.
       status = typeof result === "number" ? result : 502
-      if (!effects || effects.reportFailure(String(index))) console.warn("ai route failed", body.task, id, status)
+      console.warn("ai route failed", body.task, id, status)
       if (signal.aborted) break
     }
     return aiFailure(status, lang)
-  }
-
-  modelResult(current: string, job: Data, reserved: Data, result: ChatResult) {
-    this.trust(current, "worker", policy => policy.modelResult(job, reserved, result.usage ?? {}, result.message))
   }
 
   private async exchangeChat(url: string, token: string, payload: Data, metering: Data, current: string, mode: string,
     signal?: AbortSignal): Promise<ChatAnswer> {
     try {
       const result = await fetchChat(url, token, payload, mode, message => scrub(this.connections("", current).redact(message)), signal)
-      if (typeof result !== "number") this.modelResult(current, metering.job, metering.reserved, result)
+      if (typeof result !== "number") this.trust(current, "worker", policy =>
+        policy.modelResult(metering.job, metering.reserved, result.usage ?? {}, result.message))
       return result
     } catch (e) {
       // A policy runtime failure is a service failure, not an upstream AI failure.
@@ -851,24 +774,9 @@ export class Fleet {
   }
 
   private async renewOAuth(origin: string, current: string) {
-    const due = this.oauthDue(current)
-    if (await due.refresh(origin)) await this.oauthRenewed(due, current)
-  }
-
-  /**
-   * The first half of a renewal: the accounts of `current` as they are saved now, and the call to
-   * the providers. `refresh` reads and saves no state, so it may run after this instance is gone.
-   */
-  oauthDue(current: string) {
-    const vault = this.connections("", current), app = this.githubApp(), env = this.env
-    return {
-      vault, waits: (origin: string) => vault.due(env, origin, app).length > 0, before: new Map(vault.accounts.map(a => [a.id, a.oauth?.refresh_token])),
-      refresh: (origin: string, failed?: (status: number) => void) => vault.refresh(env, origin, app, failed),
-    }
-  }
-
-  /** The second half: save what the providers answered, for the accounts that did not change in the meantime. */
-  async oauthRenewed({ vault, before }: Pick<ReturnType<Fleet["oauthDue"]>, "vault" | "before">, current: string) {
+    const vault = this.connections("", current)
+    const before = new Map(vault.accounts.map(a => [a.id, a.oauth?.refresh_token]))
+    if (!await vault.refresh(this.env, origin, this.githubApp())) return
     // Reload after the network calls so concurrent vault edits survive.
     const latest = this.connections("", current)
     for (const account of latest.accounts) {
@@ -893,8 +801,8 @@ export class Fleet {
     })
   }
 
-  private pending(flow: string, url: URL, request: Request, admitted?: PendingConnection): PendingConnection | undefined {
-    const pending: PendingConnection | null = admitted ?? this.get(flow)
+  private pending(flow: string, url: URL, request: Request): PendingConnection | undefined {
+    const pending: PendingConnection | null = this.get(flow)
     if (!pending || pending.expires <= Date.now() ||
         pending.state !== cookie(request, flow) || pending.state !== url.searchParams.get("state")) return
     return pending
@@ -905,7 +813,7 @@ export class Fleet {
   }
 
   async connectionRequest(url: URL, request: Request, d: Data, admin: boolean, lang: Language = "en", current = "owner",
-      hub: Data[] = [], effects?: ConnectionOAuthEffects) {
+      hub: Data[] = []) {
     const fail = reject(lang)
     const { pathname: path, origin } = url, { method } = request
     const oauth = path.match(/^\/api\/connections\/oauth\/(\w+)\/(start|callback)$/)
@@ -915,7 +823,6 @@ export class Fleet {
       let flow = prefix + (current === "owner" ? "" : "." + await hash(current))
       const client = oauthClient(this.env, origin, provider, this.githubApp())
       if (!client) return fail(400)
-      const clientDigest = effects ? await hash(JSON.stringify(client)) : undefined
       if (oauth[2] === "start") {
         valid(method === "POST")
         const state = crypto.randomUUID()
@@ -923,8 +830,7 @@ export class Fleet {
         const project = url.searchParams.get("project") || d.project || "default"
         valid(safe(project))
         const sealed = start.verifier ? await this.encrypt(start.verifier) : undefined
-        this.put(flow, { state, owner_user_id: current, expires: Date.now() + 600000, sealed, options: options(d), project,
-          client_digest: clientDigest })
+        this.put(flow, { state, owner_user_id: current, expires: Date.now() + 600000, sealed, options: options(d), project })
         return Response.json({ url: start.url }, { headers: {
           "Set-Cookie": setCookie(flow, state, 600), "Cache-Control": "no-store",
         } })
@@ -940,32 +846,23 @@ export class Fleet {
           }
         }
       }
-      const pending = this.pending(flow, url, request, effects?.pending(flow))
+      const pending = this.pending(flow, url, request)
       if (!pending || (admin && (pending.owner_user_id ?? "owner") !== current)) return fail(403)
       current = pending.owner_user_id ?? "owner"
-      if (effects) {
-        const users = usersOf(this)
-        if (!allows("connectionCallback", { active: Object.hasOwn(users, current) && users[current].active,
-          same_client: pending.client_digest === undefined || pending.client_digest === clientDigest })) return fail(403)
-      }
       const project = pending.project === "default" ? "" : "?project=" + encodeURIComponent(pending.project)
       const code = url.searchParams.get("code")
       if (url.searchParams.get("error") || !code)
         return redirect("/" + project + (project ? "&" : "?") + "oauth=connect#settings", setCookie(flow, "", 0))
       if (method === "GET") return continueWithPost()
       valid(method === "POST")
-      const consume = () => this.put(flow, null)
-      if (!effects) consume()
+      this.put(flow, null)
       const verifier = pending.sealed ? await this.decrypt(pending.sealed) : pending.verifier
-      const perform = () => exchangeGrant(client, code, verifier)
-      const grant = effects ? await effects.exchange(flow, pending, await hash(JSON.stringify([flow, pending.state, current,
-        clientDigest, code])), consume, perform) : await perform()
+      const grant = await exchangeGrant(client, code, verifier)
       // Reload after the network call so concurrent account edits survive.
       const vault = this.connections("", current)
       vault.save({ ...pending.options, provider, env: { [client.oauth.env_var]: grant.access_token }, oauth: grant },
         undefined, true)
       await this.saveConnections(vault)
-      effects?.saved(current)
       return redirect("/" + project + "#settings", setCookie(flow, "", 0))
     }
     if (method === "GET" && path === "/api/connections/catalog")
@@ -997,7 +894,7 @@ export class Fleet {
     return { target: "https://github.com/login/oauth/authorize?" + params, header: setCookie("gh_flow", state, 600) }
   }
 
-  async vcs(url: URL, method: string, body: Data, pid: string, lang: Language = "en", current = "owner", effect?: vcs.VcsRequestEffect) {
+  async vcs(url: URL, method: string, body: Data, pid: string, lang: Language = "en", current = "owner") {
     const fail = reject(lang)
     const project = this.read().s.projects[pid]
     valid(safe(pid) && project)
@@ -1026,7 +923,6 @@ export class Fleet {
     const target = d.repo === undefined ? bindings[d.product] : vcs.repository(d.repo, d.provider)
     valid(target && (!project.repos.length || project.repos.includes(target.repo)))
     if (path === "bindings") {
-      this.state.hold?.(pid)
       bindings[d.product] = target
       this.put(key, bindings)
       return json(bindings)
@@ -1035,13 +931,11 @@ export class Fleet {
     const account = vault.vcs(pid, target.provider, d.account_id)
     if (!account) return fail(403)
     const token = account.env[target.provider.toUpperCase() + "_TOKEN"]
-    if (effect && method === "POST") this.state.hold?.(pid)
-    return json(vault.redact(await vcs.execute(target.provider, target.repo, token, method, path, d, this.env.ORIGIN_API_URL,
-      effect && ((request, send) => effect({ user: current, project: pid, account: account.id }, request, send)))))
+    return json(vault.redact(await vcs.execute(target.provider, target.repo, token, method, path, d, this.env.ORIGIN_API_URL)))
   }
 
   async github(url: URL, request: Request, d: Data, admin: boolean, notify?: Notify, lang: Language = "en", current = "owner",
-      hub: Data[] = [], repoHooks?: GitHubRepoHooks, pullHooks?: GitHubPullHooks, effects?: GithubBrowserEffects) {
+      hub: Data[] = []) {
     const fail = reject(lang)
     const owner: Owner | null = this.get("owner")
     const method = request.method
@@ -1058,7 +952,7 @@ export class Fleet {
       const deny = () => new Response(null, { status: 302, headers: {
         Location: "/?oauth=error", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
       } })
-      if (!owner || !app) return effects?.tookFlow() ? deny() : fail(403)
+      if (!owner || !app) return fail(403)
       if (action === "oauth/start" && id && secret) {
         const { target, header } = this.beginLogin(url, id)
         return redirect(target, header)
@@ -1066,7 +960,7 @@ export class Fleet {
       if (action !== "oauth/callback") return fail(403)
       const state = url.searchParams.get("state") ?? "", bound = cookie(request, "gh_flow")
       const code = url.searchParams.get("code"), error = url.searchParams.get("error")
-      const matches = (pending?: GithubBrowserFlow | null) => decide("githubBrowser", { step: "flow",
+      const matches = (pending?: { state: string; expires: number } | null) => decide("githubBrowser", { step: "flow",
         cookie_match: typeof pending?.state === "string" && bound === pending.state,
         state_match: typeof pending?.state === "string" && equal(state, pending.state),
         expires: pending?.expires, now: Date.now(),
@@ -1074,28 +968,17 @@ export class Fleet {
       // GitHub redirects with GET; only the same-origin POST consumes state (keeps GETs read-only).
       if (method === "GET") return matches(this.get("gh_flow")) && code && !error ? continueWithPost() : deny()
       const before = JSON.stringify(owner)
-      if (effects) {
-        const ownerDigest = await hash(before)
-        // Keep the owner check across the fresh database reads after each effect.
-        const taken = await effects.run("github-flow", null, async () => ({ ownerDigest, ok: await effects.takeFlow(matches) }))
-        if (decide("githubBrowser", { step: "consumed", taken: taken.ok,
-          owner_current: taken.ownerDigest === ownerDigest }) !== "ok") return deny()
-      } else {
-        if (!matches(this.get("gh_flow"))) return deny()
-        this.put("gh_flow", null)
-      }
+      if (!matches(this.get("gh_flow"))) return deny()
+      this.put("gh_flow", null)
       if (!code || error) return deny()
-      const fetchLogin = async () => {
-        const result = await fetch("https://github.com/login/oauth/access_token", {
-          method: "POST", redirect: "manual",
-          headers: { Accept: "application/json", "Content-Type": "application/json" },
-          body: JSON.stringify({ client_id: id, client_secret: secret, code, redirect_uri: url.origin + "/auth/github/callback" }),
-        })
-        valid(result.ok)
-        const { access_token } = await result.json<Data>()
-        return (await githubApi("user", access_token)).login
-      }
-      const login = effects ? await effects.run("github-user", null, fetchLogin) : await fetchLogin()
+      const result = await fetch("https://github.com/login/oauth/access_token", {
+        method: "POST", redirect: "manual",
+        headers: { Accept: "application/json", "Content-Type": "application/json" },
+        body: JSON.stringify({ client_id: id, client_secret: secret, code, redirect_uri: url.origin + "/auth/github/callback" }),
+      })
+      valid(result.ok)
+      const { access_token } = await result.json<Data>()
+      const { login } = await githubApi("user", access_token)
       if (decide("githubBrowser", { step: "account", login, expected: app.user,
         owner_current: JSON.stringify(this.get("owner")) === before,
       }) !== "ok") return deny()
@@ -1114,7 +997,6 @@ export class Fleet {
     const p = s.projects[pid]
     valid(safe(pid) && p)
     const link = action === "pulls/link", unlink = link && d.number === null
-    if (pullHooks && !unlink) await pullHooks.renew()
     const vault = this.connections("", current).link(hub)
     const accountId = url.searchParams.get("account_id") || d.account_id
     const account = vault.github(pid, accountId)
@@ -1133,7 +1015,6 @@ export class Fleet {
       if (unlink) {
         if (job.pr_url) job.pr_unlinked = true
         for (const k of ["pr", "pr_head", "branch", "pr_title", "merge_status", "merge_commit"]) delete job[k]
-        this.state.hold?.(pid)
         this.write(JSON.stringify(s))
         return json({ ok: true })
       }
@@ -1143,16 +1024,9 @@ export class Fleet {
       return fail(403)
     }
     const token = account.env.GITHUB_TOKEN
-    const connection = { id: account.id, source: account.source, updatedAt: account.updated_at, token }
     if (action === "repos" && method === "GET") {
       const q = url.searchParams.get("q") ?? ""
       if (!holds("githubQuery", q)) throw new Refused(t("github_invalid_query", lang), 400)
-      if (repoHooks) {
-        const timing = verdict<GitHubRepoPaging>("githubRepoPaging", {})
-        const decode = async () => vault.redact(await fetchGitHubRepositories(token, timing))
-        const repos = await repoHooks.list(connection, decode, timing)
-        return json(vault.redact(repos.filter(repo => allows("githubMatch", { full_name: repo.full_name, q }))))
-      }
       const repos = []
       for (let page = 1; page <= 100; page++) {
         const batch = await githubApi("user/repos?per_page=100&page=" + page, token)
@@ -1175,9 +1049,7 @@ export class Fleet {
           : plan.error === "private" || plan.error === "auto_init" ? "invalid_request" : "github_invalid_name"
         throw new Refused(t(key, lang), 400)
       }
-      const create = async () => vault.redact(await githubCreateRepo(token, plan, lang))
-      const created = repoHooks ? await repoHooks.create(connection, create) : await create()
-      const repo = githubRepoView(created)
+      const repo = githubRepoView(vault.redact(await githubCreateRepo(token, plan, lang)))
       return Response.json({ repo, full_name: repo.full_name, private: repo.private, html_url: repo.html_url },
         { status: 201, headers: { "Cache-Control": "no-store" } })
     }
@@ -1188,18 +1060,10 @@ export class Fleet {
       const plan = verdict<{ shas: string[] } | null>("githubFiles", { listed: p!.repos.includes(repo), sha: url.searchParams.get("sha") || null })
       if (!plan) return fail(400)
       const { shas } = plan
-      const send = () => shas.length ? githubTexts(repo, shas, token) : githubTree(repo, token)
-      return json(vault.redact(await (pullHooks
-        ? pullHooks.request(connection, { project: pid, path: "repos/" + repo + "/files", sha: shas.join() }, send) : send())))
+      return json(vault.redact(await (shas.length ? githubTexts(repo, shas, token) : githubTree(repo, token))))
     }
     const path = "repos/" + repo + "/pulls"
-    const sendPull = (endpoint: string, sha?: string) => {
-      const send = () => githubApi(endpoint, token, sha === undefined ? undefined : { sha })
-      return pullHooks ? pullHooks.request(connection, { project: pid, path: endpoint, sha,
-        ...(link && { link: { task: d.task_id, pr: job.pr, head: job.pr_head, unlinked: job.pr_unlinked } }),
-      }, send) : send()
-    }
-    if (action === "pulls") return json(vault.redact(await sendPull(path + "?per_page=100")))
+    if (action === "pulls") return json(vault.redact(await githubApi(path + "?per_page=100", token)))
     valid(positive(d.number))
     const pr = "https://github.com/" + repo + "/pull/" + d.number
     const same = (j: Data) => j.pr?.toLowerCase() === pr.toLowerCase()
@@ -1207,7 +1071,7 @@ export class Fleet {
     if (link) {
       valid(!job.repo || job.repo === repo)
       if (job.pr && !same(job)) return fail(409)
-      const pull = await sendPull(path + "/" + d.number)
+      const pull = await githubApi(path + "/" + d.number, token)
       valid(pull.number === d.number && ["open", "closed"].includes(pull.state) &&
         typeof pull.merged === "boolean" && typeof pull.head?.sha === "string" && pull.head.sha)
       update = {
@@ -1220,8 +1084,7 @@ export class Fleet {
       result = { ok: true }
     } else {
       valid(action === "pulls/merge" && typeof d.sha === "string" && d.sha)
-      if (pullHooks) this.state.hold?.(pid)
-      result = await sendPull(path + "/" + d.number + "/merge", d.sha)
+      result = await githubApi(path + "/" + d.number + "/merge", token, { sha: d.sha })
       if (result.merged !== true) return json(vault.redact(result))
       update = { merge_status: "merged", merge_commit: result.sha ?? null, pr_head: d.sha }
     }
@@ -1242,10 +1105,7 @@ export class Fleet {
     const linked = Object.values<Data>(jobs).filter(j => allowed(j, pid) && same(j))
     if (update.merge_status !== "merged" && linked.some(j => j.merge_status === "merged")) return fail(409)
     for (const j of linked) Object.assign(j, update)
-    if (linked.length) {
-      this.state.hold?.(pid)
-      this.write(JSON.stringify(latest))
-    }
+    if (linked.length) this.write(JSON.stringify(latest))
     return json(vault.redact(result))
   }
 
@@ -1260,7 +1120,6 @@ export class Fleet {
 
   private read() {
     const before = !this.ready ? "" : this.state.document()
-    if (this.state.partial) return { before, s: this.state.partial(JSON.parse(before)) as Data }
     const s: Data = before ? JSON.parse(before) : fresh()
     if (!s.projects) {
       s.projects = { default: project({ id: "default", name: "Default", repos: [] }) }
@@ -1327,25 +1186,15 @@ export class Fleet {
     return value
   }
 
-  snapshot() {
-    const { s } = this.read()
-    this.restore(s)
-    const { projects, queues, schedules, schedule_runs, intake } = s
-    return { state: { projects, queues, schedules, schedule_runs, intake }, health: { nodes: s.nodes, events: s.recoveries ?? [] } }
-  }
-
-  async intake(url: URL, method: string, data: Data, uid: string, user: User, bearer: boolean, lang: Language,
-      options?: IntakeOptions) {
+  async intake(url: URL, method: string, data: Data, uid: string, user: User, bearer: boolean, lang: Language) {
     const key = userKey("intake", uid)
     const vault = this.connections("", uid)
     const endpoint = new URL("/api/tasks/submit", url)
     const execute = async () => {
-      if (options) await this.state.useIntake?.(uid)
       const { s } = this.read()
       this.restore(s)
       const saved = s.intake?.[key] ?? {}
-      const jobs = options ? await options.jobs((saved.store?.rows ?? []).map((row: Data) => row.task_id).filter(Boolean))
-        : Object.values<Data>(s.queues.default).filter(j => (j.owner_user_id ?? "owner") === uid)
+      const jobs = Object.values<Data>(s.queues.default).filter(j => (j.owner_user_id ?? "owner") === uid)
       const { attachments, ...rest } = data
       const body = vault.redact(rest, true)
       if (attachments !== undefined) body.attachments = attachments
@@ -1356,19 +1205,13 @@ export class Fleet {
         const command = control(endpoint, "POST", body)!
         return { body, meta, command, prepared: await prepare(command) }
       }))
-      if (options && commands.length) this.state.useIntakeTrust?.(uid)
-      const submission = commands.length && options ? await options.submission(commands.map(({ body }) => body.id),
-        !!this.license && allows("freePremium", this.license)) : undefined
-      const bucket = this.env.STORAGE_BUCKET ?? this.env.R2_BUCKET, uploads = options?.uploads ? intakeUploads(plan) : []
-      const cleanup = options?.uploads ? undefined : await writeUploads(plan, bucket)
-      if (cleanup === null || (uploads.length && !bucket)) return intakeReply({ status: 503, code: "storage_unavailable" }, lang)
+      const cleanup = await writeUploads(plan, this.env.STORAGE_BUCKET ?? this.env.R2_BUCKET)
+      if (!cleanup) return intakeReply({ status: 503, code: "storage_unavailable" }, lang)
       try {
         this.state.atomic(() => {
-          if (commands.length) this.state.hold?.("default")
           for (const { body, meta, command, prepared } of commands) {
             new Trust(s, uid, Date.now() / 1000, "api", v => scrub(vault.redact(v, true))).gate(command, prepared)
-            const res = this.dispatch(s, endpoint, "POST", body, true, "", "", {}, () => true, lang, uid, "",
-              false, undefined, false, submission)
+            const res = this.dispatch(s, endpoint, "POST", body, true, "", "", {}, () => true, lang, uid, "")
             if (res?.status === 402) throw Object.assign(new Error("FREE_PREMIUM_LIMIT"), { response: res })
             if (!res?.ok) throw new Reject()
             Object.assign(s.queues.default[body.id], meta)
@@ -1378,11 +1221,9 @@ export class Fleet {
           this.write(JSON.stringify(s))
         })
       } catch (error) {
-        await cleanup?.()
+        await cleanup()
         throw error
       }
-      if (uploads.length) await options?.uploads?.(uploads)
-      if (plan.batch && (plan.status ?? 200) < 400) await options?.accepted?.(plan.batch)
       return intakeReply(plan, lang)
     }
     // Hold the DO input gate across WebCrypto and R2 awaits. Propagate failures
@@ -1404,7 +1245,7 @@ export class Fleet {
     return Object.values<Data>(s.schedules ?? {})
   }
 
-  async schedule(url: URL, method: string, data: Data, current: string, user?: User, blocked = false, due?: number) {
+  async schedule(url: URL, method: string, data: Data, current: string, user?: User, blocked = false) {
     const automatic = !user
     const id = url.pathname.split("/")[4]
     const prior: Data | undefined = method === "POST" && url.pathname.endsWith("/run")
@@ -1413,7 +1254,6 @@ export class Fleet {
     const body = prior && schedules.submission(prior)
     const command = body && control(endpoint, "POST", body)
     const prepared = command && await prepare(command)
-    const slot = due === undefined ? undefined : { due, id: await hash(JSON.stringify(["schedule-run", id, due])) }
     // Reload after hashing. Never submit a stale task or overwrite intervening queue changes.
     const execute = () => {
       const { s } = this.read()
@@ -1442,7 +1282,7 @@ export class Fleet {
         }
       }
       if (automatic) {
-        const run = schedules.fire(s, s.schedules?.[id], now, false, submit, slot)
+        const run = schedules.fire(s, s.schedules?.[id], now, false, submit)
         if (run) this.write(JSON.stringify(s))
         return Response.json({ run })
       }
@@ -1510,24 +1350,10 @@ export class Fleet {
     return jobTombstone(pid, id, row)
   }
 
-  /** Render a single authorized database job using the same view as the queue. */
-  indexedJob(pid: string, current: string, job: Data & ReviewJob, node?: Data) {
-    const { s } = this.read()
-    const now = Date.now() / 1000, config = userConfig(s, current)
-    if (node && job.node_id)
-      recoverOfflineWorkers({ nodes: { [job.node_id]: node } }, [job], now, this.ttl(), expire, release)
-    normalizeJob(s, job, now)
-    return json(this.connections("", current).redact(this.jobView(pid, job, config)))
-  }
-
   private jobView(pid: string, j: Data & ReviewJob, config: Data) {
     ensureReview(j, "fleet/" + pid + "/" + j.task_id)
     const { lost_lease, ...job } = j
     return { ...job, ...this.partial(j), resolved: resolved(config, j) }
-  }
-
-  requireProject(pid: string, exists: boolean) {
-    valid(safe(pid) && exists)
   }
 
   sharedJobs(current: string, s = this.read().s) {
@@ -1565,7 +1391,7 @@ export class Fleet {
     return Number.isFinite(deadline) ? deadline : Infinity
   }
 
-  expireStaleLeases(unfinished: string[] = []) {
+  expireStaleLeases() {
     this.initialize()
     const execute = () => {
       const { before, s } = this.read()
@@ -1573,13 +1399,7 @@ export class Fleet {
       const now = Date.now() / 1000
       const ttl = this.ttl()
       const all = Object.values<Data>(s.queues ?? {}).flatMap(queue => Object.values<Data>(queue))
-      const previous = Object.entries<Data>(s.nodes).map(([id, node]) =>
-        ({ node, drained: node.drained, more: unfinished.includes(id) }))
       recoverOfflineWorkers(s, all, now, ttl, expire, release)
-      // A bounded pass can leave leases for the next page. Keep the worker offline and eligible
-      // for another pass until its last lease has been considered.
-      for (const { node, drained, more } of previous)
-        if (allows("recoveryContinues", { more, revoked: !!node.revoked })) node.drained = drained
       for (const j of all) if (leaseExpired(j.lease_expires_at, now)) expire(j, now)
       const after = JSON.stringify(s)
       if (after !== before) this.write(after)
@@ -1611,23 +1431,21 @@ export class Fleet {
     return this.read().s.projects
   }
 
-  ensureProject(id: string, indexed = false) {
+  ensureProject(id: string) {
     valid(safe(id))
     if (id === "default") return
     const { s } = this.read()
     if (!s.projects?.[id]) {
       s.projects[id] = { ...s.projects.default, name: id, id, repos: [], primary_repo: null, tasks_url: null,
         max_active_tasks: null, provider: null, model: null, speed_mode: null }
-      // The database derives an empty queue from its project row when it next loads that queue.
-      if (!indexed) s.queues[id] = {}
+      s.queues[id] = {}
       this.write(JSON.stringify(s))
-      if (indexed) return true
     }
   }
 
   run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data,
     readable: (project: string) => boolean = () => true, current = "owner", ownerName?: string, lang: Language = "en",
-    origin = "", readSettings = false, github?: { owner: string; accounts: Data[] }, deferModelUsage = false) {
+    origin = "", readSettings = false, github?: { owner: string; accounts: Data[] }) {
     const { before, s } = this.read()
     this.restore(s)
     const heartbeat = method === "POST" && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(url.pathname)
@@ -1640,7 +1458,7 @@ export class Fleet {
     const previous = heartbeat && updateSnapshot()
     const recovery = s.recoveries?.at(-1)
     const tenant = admin ? tenantRoute(s, method, url.pathname, d, current, ownerName) : undefined
-    const response = tenant ?? this.dispatch(s, url, method, d, admin, token, digest, legacy, readable, lang, current, origin, readSettings, github, deferModelUsage)
+    const response = tenant ?? this.dispatch(s, url, method, d, admin, token, digest, legacy, readable, lang, current, origin, readSettings, github)
     if ((method === "GET" && url.pathname !== "/api/updates/status") || url.pathname === "/api/nodes/secrets") return response
     const changed = heartbeat && previous !== updateSnapshot()
     if (heartbeat && response?.ok && recovery === s.recoveries?.at(-1)) {
@@ -1677,31 +1495,18 @@ export class Fleet {
     return response
   }
 
-  finishCommand(id: string, command: string, result: Data, current?: string) {
+  finishCommand(id: string, command: string, result: Data) {
     const { s } = this.read()
     const workspace = s.workspaces?.[id]
     const record = workspace?.commands.find((r: Data) => r.id === command)
-    if (!record) return false
-    if (current !== undefined && !allows("workspaceCommandUpdate", { current, owner: workspace.owner_user_id,
-      before: record.status, after: result.status })) return false
+    if (!record) return
     Object.assign(record, result)
     this.write(JSON.stringify(s))
-    return true
   }
 
   private write(after: string) {
     this.state.replace(after)
     this.onJobs()
-  }
-
-  /** What one worker's agents were writing at its last heartbeat, by lease. Nothing if this instance heard none. */
-  heard(node: string) {
-    return this.partials.get(node)
-  }
-
-  /** Take over what another instance of Core heard from a worker. */
-  hear(node: string, partials: Record<string, string>) {
-    this.partials.set(node, partials)
   }
 
   /** The message the agent of a running job is writing now. */
@@ -1784,12 +1589,12 @@ export class Fleet {
     return this.env.LICENSE_TENANT_ID?.trim() || "owner"
   }
 
-  private freeLimit(s: Data, adding: number, lang: Language, concurrentOnly = false, alreadyActive = 0) {
+  private freeLimit(s: Data, adding: number, lang: Language, concurrentOnly = false) {
     if (!this.license || !allows("freePremium", this.license)) return
     const tenant = this.tenantId(), now = Date.now()
     const usage = usageWindow(s.free_premium_usage?.[tenant], now)
     const verdict = verdictLimit(this.license, concurrentOnly ? { day: usage.day, daily: 0, burst: [] } : usage,
-      alreadyActive + concurrentJobs(s.queues), adding)
+      concurrentJobs(s.queues), adding)
     if (verdict.allow) return
     return Response.json({ ok: false, code: "FREE_PREMIUM_LIMIT", error: t("free_premium_limit", lang) },
       { status: 402, headers: { "Cache-Control": "no-store" } })
@@ -1873,24 +1678,6 @@ export class Fleet {
     })
   }
 
-  /** The database supplies just the dashboard rows the caller may read. */
-  indexedDashboard(url: URL, pid: string, current: string, readable: (project: string) => boolean, readSettings: boolean,
-    nodes: Record<string, Data>, reservations: Data, jobs: (Data & ReviewJob)[], leases: Data[], legacy: Data, tokens: Data = {}) {
-    const { s } = this.read()
-    const now = Date.now() / 1000, ttl = this.ttl()
-    const state = { nodes, config: s.config, user_configs: s.user_configs, config_version: s.config_version,
-      tokens, reservations, paused: s.paused }
-    const config = userConfig(state, current)
-    const all = [...jobs, ...leases]
-    recoverOfflineWorkers({ nodes }, all, now, ttl, expire, release)
-    for (const job of all) normalizeJob(state, job, now)
-    const providers = () => readSettings ? Object.fromEntries(
-      modelCatalog(config, this.servedProviders(state, config, current, pid, now, ttl)).map(p => [p.provider, p])) : {}
-    return this.dashboardView(state, url, { pid, current, legacy, readable, allowed: this.jobAccess(current),
-      scoped: jobs, running: leases.filter(job => job.status === "running"), fleetHas: () => false,
-      config, providers, now, ttl })
-  }
-
   private dispatch(
     s: Data,
     url: URL,
@@ -1906,14 +1693,12 @@ export class Fleet {
     origin: string,
     readSettings = false,
     github?: { owner: string; accounts: Data[] },
-    deferModelUsage = false,
-    submission?: IntakeSubmission,
   ) {
     const fail = reject(lang)
     const path = url.pathname,
       now = Date.now() / 1000,
       ttl = this.ttl()
-    const nodes = submission ? {} : s.nodes, tokens = submission ? {} : s.tokens
+    const { nodes, tokens } = s
     const worker = path.match(/^\/api\/nodes\/([\w.-]+)\/(heartbeat|claim|complete)$/)
     const name = worker?.[1] ?? d.node_id
     const tokenId = token.split(".")[0], entry = tokens[tokenId]
@@ -1932,14 +1717,13 @@ export class Fleet {
         if (!entry.node_id || !node || ["model_server", "file_server"].includes(node.role) || node.revoked || now - node.last_heartbeat >= ttl)
           return fail(403)
         if (chat && (!d.lease_id || nodeStatus(node, now, ttl) === "offline")) return fail(403)
-        let uid = current, job: Data = {}, held: WorkerModelScope["claim"]
+        let uid = current, job: Data = {}
         if (path !== "/api/nodes/model-release" && ("lease_id" in d || "task_id" in d ||
             Object.values<Data>(s.queues).some(q => Object.values<Data>(q).some(j =>
               j.node_id === entry.node_id && j.status === "running")))) {
           const claim = liveClaim(s, entry.node_id, d, now)
           if (!claim) return fail(403)
           job = claim.job
-          held = { project: claim.project, task: claim.task, lease: job.lease_id }
           uid = job.owner_user_id ?? "owner"
           if (chat) {
             valid(modelId(d.model) && Array.isArray(d.messages) && d.messages.length)
@@ -1953,22 +1737,12 @@ export class Fleet {
         if (path !== "/api/nodes/model-release") {
           const vault = this.connections(token, uid)
           const policy = new Trust(s, uid, now, "worker", v => scrub(vault.redact(v, true)))
-          const reserve = () => policy.reserveRun(job, "model.infer", { model: d.model, messages: d.messages }, this.env)
-          d.metering = deferModelUsage ? {
-            job: context(job), worker: { node: entry.node_id, token: tokenId, claim: held },
-            reserve: () => {
-              const usage = reserve()
-              this.write(JSON.stringify(s))
-              return usage
-            },
-          } satisfies ModelMetering : { job: context(job), reserved: reserve() }
+          d.metering = { job: context(job),
+            reserved: policy.reserveRun(job, "model.infer", { model: d.model, messages: d.messages }, this.env) }
         }
         d.owner_user_id = uid
         if (chat) return json({ ok: true })
-        return serveModel(s, node, path, d, now, ttl, lang, uid, this.get("users")?.[uid], server => {
-          this.state.holdModelWorker?.({ node: entry.node_id, token: tokenId, claim: held })
-          this.state.holdNode?.(server)
-        })
+        return serveModel(s, node, path, d, now, ttl, lang, uid, this.get("users")?.[uid])
       }
       if (fetchSecrets) {
         const node = nodes[entry.node_id]
@@ -2058,17 +1832,15 @@ export class Fleet {
       heartbeat(nodes[name], d, now)
     }
     if (worker?.[2] === "claim") nodes[name].last_heartbeat = now
-    const maintain = method !== "POST" || path !== "/api/tasks/submit" ||
-      holds("submissionMaintenance", this.state.partial ? "database" : "durable-object")
-    const health = maintain ? recoverOfflineWorkers(s, all, now, ttl, expire, release, manual ? manual[1] : undefined) : undefined
-    if (health && (manual || (method === "GET" && path === "/api/health/fleet"))) {
+    const health = recoverOfflineWorkers(s, all, now, ttl, expire, release, manual ? manual[1] : undefined)
+    if (manual || (method === "GET" && path === "/api/health/fleet")) {
       const scopes = new Set(all.filter(j => allowed(j, j.project ?? "default")).map(scopeId))
       const events = health.events.map((event: Data) => ({
         ...event, scopes: event.scopes.filter((scope: string) => scopes.has(scope)),
       }))
       return visible({ ...metadata, ...health, events, providers: providers() })
     }
-    if (maintain) for (const j of all) normalizeJob(s, j, now)
+    for (const j of all) normalizeJob(s, j, now)
     const running = all.filter((j) => j.status === "running")
     if (path.startsWith("/api/updates/")) {
       if (method === "GET" && path === "/api/updates/policy" && url.searchParams.get("worker_id"))
@@ -2218,7 +1990,7 @@ export class Fleet {
       valid(typeof serial === "boolean" && Array.isArray(common) && common.every(safe))
       for (const item of [d, ...(d.tasks ?? [])]) boundAttachments(item)
       const adding = (d.tasks ?? [d]).length
-      const blocked = this.freeLimit(s, adding, lang, false, submission?.active)
+      const blocked = this.freeLimit(s, adding, lang)
       if (blocked) return blocked
       const task_ids: string[] = []
       for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, title: d.title, kind: d.kind, difficulty: d.difficulty,
@@ -2258,7 +2030,7 @@ export class Fleet {
           valid(permitted(c, provider, model))
         valid(repo === null || (repository(repo) && (!projects[pid].repos.length || projects[pid].repos.includes(repo))))
         valid(Array.isArray(dependencies) && dependencies.every(safe))
-        if (!allows("submissionIdAvailable", { queued: Boolean(jobs[id]), stored: submission?.existing.has(id) ?? false })) return fail(409)
+        if (jobs[id]) return fail(409)
         const depends_on = new Set([...dependencies, ...common])
         if (serial && task_ids.length) depends_on.add(task_ids[task_ids.length - 1])
         valid(!depends_on.has(id))
@@ -2496,7 +2268,7 @@ export class Fleet {
           const queue = queues[project]
           if (j.depends_on?.length) {
             const ready = dependencyStatuses ??= ask("jobDependencyStatuses", "").split(" ").filter(Boolean)
-            if (j.depends_on.some((id: string) => !ready.includes(queue[id]?.status ?? this.state.archivedDependency?.(project, id) ?? ""))) continue
+            if (j.depends_on.some((id: string) => !ready.includes(queue[id]?.status ?? ""))) continue
           }
           if (!canRun(n, j, current)) continue
           const homes = s.workspaceHomes ??= {} // workspace -> the worker that last ran it
@@ -2526,8 +2298,6 @@ export class Fleet {
           if (j.workspace_affinity) homes[j.workspace_affinity] = name
           const lease = { node_id: name, lease_id: crypto.randomUUID(), lease_expires_at: now + ttl }
           Object.assign(j, lease, { status: "running", events: [] })
-          this.state.holdNode?.(name)
-          if (projects[project]?.max_active_tasks) this.state.hold?.(project)
           const uid = j.owner_user_id ?? "owner"
           const { prompt_snippet } = this.connections("", uid).context(project, true)
           const task: Data = { ...j }

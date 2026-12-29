@@ -3,11 +3,10 @@ import { facts } from "./blasto-facts"
 
 export * from "./blasto-facts"
 
-// These pure rules see only resource metrics, storage layout or deployment settings.
+// These pure rules see only resource metrics or storage layout.
 // Use the exact serialized evidence, never request bodies, identities, tokens or permissions.
 // A change in any input goes through the compiled program again. A trap never populates the map.
-const reusable = new Set(["storagePolicy", "ramHealth", "storeBatch", "storeValues", "storeBackend",
-  "storeWiden", "storeSound", "storeServes", "storeAuthRuntime", "reverseFreezeStep"])
+const reusable = new Set(["storagePolicy", "ramHealth"])
 const answers = new Map<string, string>()
 function evaluate(op: string, input: string) {
   if (!reusable.has(op) || input.length > 512) return invoke(op, input)

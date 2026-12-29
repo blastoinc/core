@@ -1,8 +1,5 @@
 import { allows, ask, decide, holds, textKinds, urlFacts, verdict } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
-import { hash } from "./auth"
-import { isRequestEffectPause, RequestEffectChanged } from "./db/request_effects"
-import { Conflict, StorageUnavailable } from "./db/errors"
 import { userKey } from "./tenants"
 import { isMessage, t, type MessageKey } from "./i18n"
 import type { Language } from "./languages"
@@ -12,7 +9,7 @@ import shareFields from "../../blasto_node/share_fields.json"
 import shareActions from "../../blasto_node/share_actions.json"
 import catalog from "../../blasto_node/catalog.json"
 import { oauthClient } from "./connections"
-import { authorize, exchangeGrant, grantDue, granted, GrantError, refreshGrant, type Grant, type OAuthExchangeEffects } from "./oauth"
+import { authorize, exchangeGrant, grantDue, granted, GrantError, refreshGrant, type Grant } from "./oauth"
 import { appleToken, awsHeaders, cloudkitHeaders, googleAssertion, serviceAccount, type AwsKeys } from "./signing"
 import { testDatabase } from "./databases"
 import type { Fleet } from "./fleet"
@@ -25,42 +22,6 @@ interface Account {
   provider: string
   credentials: Data
   [key: string]: any
-}
-
-export interface HubOAuthPending {
-  owner_user_id?: string
-  custom?: string
-  exp: number
-  provider: string
-  verifier?: string
-  redirect: string
-  label?: string
-  client_digest?: string
-}
-
-export interface HubProviderTarget {
-  user: string
-  kind: "accounts" | "custom" | "saved"
-  id: string
-  version: string
-  credentialVersion: string
-}
-
-export interface HubProviderWrites {
-  save(credentials: Data): Promise<void>
-  remove(): Promise<void>
-}
-
-export type HubProviderCheck = (hub: Hub, account: Account) => {
-  recipient_allowed: boolean, grant_live: boolean, grant_unchanged: boolean
-}
-type HubProviderScope = { kind: HubProviderTarget["kind"], check: HubProviderCheck }
-
-export interface HubProviderEffects {
-  run<T>(target: HubProviderTarget, evidence: string, work: (writes: HubProviderWrites) => Promise<T>, check?: HubProviderCheck): Promise<T>
-  admit(record: () => Promise<void>): Promise<void>
-  removed(user: string, id: string): boolean
-  changed(user: string): void
 }
 
 const sharePermits = (op: string, facts: Data) => decide("sharePolicy", { op, ...facts }) === "ok"
@@ -618,19 +579,15 @@ export class Hub {
     private fleet: Fleet,
     private env: Env,
     private current = "owner",
-    private oauthEffects?: OAuthExchangeEffects<HubOAuthPending>,
-    private providerEffects?: HubProviderEffects,
   ) {}
   handle(url: URL, method: Method, body: Data, lang: Language = "en", current = this.current, gate?: () => void, delegated = false) {
     const task = this.queue.then(() => {
       // Check the live pause, lease and approval after earlier connector requests finish.
       gate?.()
-      return new Hub(this.fleet, this.env, current, this.oauthEffects, this.providerEffects)
-        .run(url, method, { ...Object.fromEntries(url.searchParams), ...body }, lang, delegated, !!gate)
+      return new Hub(this.fleet, this.env, current).run(url, method, { ...Object.fromEntries(url.searchParams), ...body }, lang, delegated, !!gate)
         .catch((e) => {
           // A policy runtime failure is a service failure, not a connector failure.
           if (isBlastoRuntimeError(e)) throw e
-          if (isRequestEffectPause(e) || e instanceof RequestEffectChanged || e instanceof Conflict || e instanceof StorageUnavailable) throw e
           return json({ error: e instanceof ConnectorError ? e.text(lang) : t("hub_failure", lang) }, 400)
         })
         .then((response) => {
@@ -671,25 +628,6 @@ export class Hub {
     }
     return rows()
   }
-  /** Due GitHub grants, with the account version the database must claim before exchange. */
-  async githubDue(origin: string) {
-    await this.load().catch(e => { if (isBlastoRuntimeError(e)) throw e })
-    const client = oauthClient(this.env, origin, "github", this.fleet.githubApp())
-    const due = Object.values<Account>(this.db.accounts ?? {})
-      .filter(a => a.provider === "github" && grantDue(a.auth_mode, a.credentials, client))
-    if (!client || !due.length) return
-    return Promise.all(due.map(async a => ({
-      target: await this.providerTarget(a),
-      refresh: async (failed: (status: number) => void, save: HubProviderWrites["save"]) => {
-        try {
-          if (await this.exchange(a, client, "before", 0, false, failed)) await save(a.credentials)
-        } catch (e) {
-          if (!(e instanceof ConnectorError)) throw e
-          // Keep the stored token. The GitHub call reports any failure.
-        }
-      },
-    })))
-  }
   private async load() {
     const saved = this.fleet.get(userKey("connectors", this.current))
     const secret = this.env.BLASTO_CONNECTOR_KEY
@@ -700,43 +638,6 @@ export class Hub {
     const sealed = await seal(this.db, this.env.BLASTO_CONNECTOR_KEY)
     this.fleet.initialize()
     this.fleet.put(userKey("connectors", this.current), sealed)
-  }
-
-  /** Recheck the actual saved account after obtaining its database lease. */
-  async providerDispatchFacts({ kind, id, version }: HubProviderTarget, check?: HubProviderCheck) {
-    await this.load()
-    const account = kind === "saved" ? this.savedShareAccounts().get(id) : this.db[kind][id]
-    return { kind, present: !!account, same_version: !!account && await hash(JSON.stringify(account)) === version,
-      shared: !!check, ...(account && check?.(this, account)) }
-  }
-
-  async keepProviderAccount(target: HubProviderTarget, credentials?: Data) {
-    await this.load()
-    const records: Record<string, Account> | undefined = this.db[target.kind]
-    const account = records && Object.hasOwn(records, target.id) ? records[target.id] : undefined
-    const change = decide("connectorProviderWrite", { kind: target.kind, present: !!account, replacement: !!credentials,
-      same_generation: !!account && await this.credentialVersion(account) === target.credentialVersion })
-    if (change === "replace" && account && credentials) account.credentials = credentials
-    else if (change === "remove" && records) delete records[target.id]
-    else throw new RequestEffectChanged()
-    await this.save()
-    return change === "replace" && account ? this.providerTarget(account, target.kind) : undefined
-  }
-
-  private credentialVersion({ account_label, updated_at, health, ...credential }: Account) {
-    // A label edit or health update can commit while an OAuth provider rotates a single-use refresh token.
-    return hash(JSON.stringify(credential, (_, value) => value && typeof value === "object" && !Array.isArray(value)
-      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value))
-  }
-
-  private async providerTarget(a: Account, kind: HubProviderTarget["kind"] = a.type ? "custom" : "accounts"): Promise<HubProviderTarget> {
-    return { user: this.current, kind, id: a.id,
-      version: await hash(JSON.stringify(a)), credentialVersion: await this.credentialVersion(a) }
-  }
-
-  private async dispatchProvider<T>(a: Account, evidence: unknown, work: (writes: HubProviderWrites) => Promise<T>,
-      scope?: HubProviderScope) {
-    return this.providerEffects!.run(await this.providerTarget(a, scope?.kind), await hash(JSON.stringify(evidence)), work, scope?.check)
   }
 
   private savedShareAccounts() {
@@ -766,27 +667,26 @@ export class Hub {
     const actor = this.current, owner = manage ? actor : d.owner ?? "owner"
     const users = usersOf(this.fleet)
     const denied = () => json({ error: t("share_denied", lang) }, 403)
-    const open = (people: ReturnType<typeof usersOf>) => typeof owner === "string" && sharePermits("open", { manage, delegated,
-      scoped, method, active: people[actor]?.active, ownerActive: people[owner]?.active, role: people[owner]?.core_role })
-    if (!open(users)) return denied()
-    const hub = new Hub(this.fleet, this.env, owner, undefined, this.providerEffects)
+    if (typeof owner !== "string" || !sharePermits("open", { manage, delegated, scoped, method,
+      active: users[actor]?.active, ownerActive: users[owner]?.active, role: users[owner]?.core_role })) return denied()
+    const hub = new Hub(this.fleet, this.env, owner)
     await hub.load()
-    const saved = hub.savedShareAccounts(), rows = new Map<string, Account>()
+    const rows = new Map<string, Account>()
     for (const a of [...Object.values<Account>(hub.db.accounts), ...Object.values<Account>(hub.db.custom)]) rows.set(a.id, a)
-    for (const [id, account] of saved) rows.set(id, account)
+    for (const [id, account] of hub.savedShareAccounts()) rows.set(id, account)
     const grants: Data = hub.db.shares ??= {}, history: Data[] = hub.db.share_history ??= []
     const audit = async (event: string, g: Data) => {
       history.push({ time: new Date().toISOString(), actor, event, ...g })
       hub.db.share_history = history.slice(-200)
       await hub.save()
     }
-    const live = (g: Data, people: ReturnType<typeof usersOf>, a?: Account) => {
-      const u = people[g.user_id]
+    const live = (g: Data) => {
+      const a = rows.get(g.account_id), u = users[g.user_id]
       return sharePermits("live", { same: g.user_id === actor, active: u?.active, joined: u?.created_at === g.joined,
         version: a?.updated_at === g.version, provider: a?.provider === g.provider })
     }
     if (method === "GET") {
-      const list = Object.values<Data>(grants).filter(g => manage || live(g, users, rows.get(g.account_id)))
+      const list = Object.values<Data>(grants).filter(g => manage || live(g))
       return json({ grants: list, ...(manage && { history, accounts: [...rows.values()]
         .filter(a => Object.hasOwn(shareActions, a.provider)).map(a => ({ id: a.id, label: a.account_label,
           provider: a.provider, actions: Object.keys((shareActions as Data)[a.provider]) })) }) })
@@ -809,15 +709,14 @@ export class Hub {
       await audit("grant", grant)
       return json({ grant })
     }
-    if (!Object.hasOwn(grants, d.id) || !live(grants[d.id], users, rows.get(grants[d.id].account_id))) return denied()
+    if (!Object.hasOwn(grants, d.id) || !live(grants[d.id])) return denied()
     const g = grants[d.id], a = rows.get(g.account_id)!, input = d.input ?? {}
     const [verb, route] = (shareActions as Data)[a.provider][g.action]
     if (!sharePermits("invoke", { route, input: Array.isArray(input) ? null : typeof input === "object" ? {} : null,
       confirm: input.confirm_send })) return denied()
     const client = a.auth_mode === "oauth" ? oauthClient(this.env, url.origin, a.provider, this.fleet.githubApp())
       : a.auth_mode === "oauth2_pkce" ? hub.customClient(a, url.origin) : undefined
-    if (hub.providerEffects) await hub.providerEffects.admit(() => audit("request", g))
-    else await audit("request", g)
+    await audit("request", g)
     try {
       const result = await hub.attempt(a, client, false, async () => {
         if (route === "github") return sharedGithub(a, g, input)
@@ -828,19 +727,11 @@ export class Hub {
           if (typeof input[k] === "string") args[k] = input[k]
         if (a.auth_mode === "device_bridge") return hub.db.snapshot?.[({ tasks: "reminders", "calendar/events": "events" } as Data)[route] ?? route] ?? []
         return hub.adapter(a, a.type === "mail_dav" ? g.action : route, a.type === "mail_dav" ? "GET" : verb, args)
-      }, [actor, g, input], {
-        kind: saved.has(a.id) ? "saved" : a.type ? "custom" : "accounts",
-        check: (fresh, account) => {
-          const people = usersOf(fresh.fleet), grant = fresh.db.shares?.[g.id]
-          return { recipient_allowed: open(people), grant_live: !!grant && live(grant, people, account),
-            grant_unchanged: JSON.stringify(grant) === JSON.stringify(g) }
-        },
       })
       await audit("completed", g)
       const safe = clean(result, a.credentials)
       return json(["github", "custom", "actions/invoke"].includes(route) ? { result: safe } : normalize(safe))
     } catch (e) {
-      if (isRequestEffectPause(e) || e instanceof RequestEffectChanged || e instanceof Conflict || e instanceof StorageUnavailable) throw e
       await audit("failed", g)
       if (isBlastoRuntimeError(e)) throw e
       return denied()
@@ -884,8 +775,8 @@ export class Hub {
     const accounts = this.db.accounts
     if (kind === "oauth") {
       check(parts.length === 3 && (m === "POST" || (m === "GET" && ["start", "callback"].includes(action))))
-      const pending: Record<string, HubOAuthPending> = this.db.pending
-      const flow = action === "callback" ? this.oauthEffects?.pending(d.state) ?? pending[d.state] : undefined
+      const pending: Data = this.db.pending
+      const flow = action === "callback" ? pending[d.state] : undefined
       const customAccount = id === "custom" ? this.db.custom[action === "callback" ? flow?.custom ?? "" : d.account_id] : null
       let c = client(id)
       if (customAccount) {
@@ -896,7 +787,6 @@ export class Hub {
       check(c)
       c.callback = c.callback.replace("/connections/", "/connectors/")
       if (!c.broker) c.redirect_uri = c.callback
-      const clientDigest = this.oauthEffects ? await hash(JSON.stringify([c, customAccount])) : undefined
       if (action === "start") {
         const state = crypto.randomUUID(),
           start = await authorize(c, state)
@@ -909,7 +799,6 @@ export class Hub {
           verifier: start.verifier,
           redirect: c.redirect_uri,
           label: d.account_label,
-          client_digest: clientDigest,
         }
         await this.save()
         return m === "GET"
@@ -917,11 +806,6 @@ export class Hub {
           : json({ authorize_url: start.url, state, oauth_mode: c.broker ? "broker" : "direct" })
       }
       if (action === "callback") {
-        if (this.oauthEffects && flow) {
-          const users = usersOf(this.fleet)
-          check(allows("connectionCallback", { active: Object.hasOwn(users, this.current) && users[this.current].active,
-            same_client: flow.client_digest === undefined || flow.client_digest === clientDigest }))
-        }
         if (m === "GET" && flow && (d.error || !d.code) && (flow.owner_user_id ?? "owner") === this.current &&
             flow.provider === id && flow.exp > Date.now() && flow.redirect === c.redirect_uri) {
           delete pending[d.state]
@@ -929,20 +813,15 @@ export class Hub {
           return redirect("/?oauth=connect#settings")
         }
         check((flow?.owner_user_id ?? "owner") === this.current && flow?.provider === id && flow.exp > Date.now() && d.code && flow.redirect === c.redirect_uri)
-        const consume = async () => {
-          delete pending[d.state]
-          await this.save()
-        }
-        const perform = () => exchangeGrant(c, d.code, flow.verifier)
-        const credentials = this.oauthEffects ? await this.oauthEffects.exchange(d.state, flow,
-          await hash(JSON.stringify([d.state, this.current, clientDigest, d.code])), consume, perform) : await consume().then(perform)
+        delete pending[d.state]
+        await this.save()
+        const credentials = await exchangeGrant(c, d.code, flow.verifier)
         if (customAccount) {
           Object.assign(customAccount.credentials, credentials)
           await this.save()
-          this.oauthEffects?.saved(this.current)
           return json({ connector: metadata(customAccount) })
         }
-        const answer = await this.edit("accounts", "POST", {
+        return this.edit("accounts", "POST", {
           provider: id,
           credentials,
           auth_mode: "oauth",
@@ -951,8 +830,6 @@ export class Hub {
           // QuickBooks names the company only in this redirect.
           ...(allows("callbackCompany", { provider: id, realm_id: d.realmId ?? null }) ? { settings: { realm_id: d.realmId } } : {}),
         })
-        this.oauthEffects?.saved(this.current)
-        return answer
       }
       if (customAccount) {
         const credentials = customAccount.credentials
@@ -961,39 +838,26 @@ export class Hub {
           delete credentials.refresh_token
           delete credentials.expires_at
           await this.save()
-          this.providerEffects?.changed(this.current)
         } else {
           check(action === "refresh")
-          check(await this.explicitRenewal(customAccount, c, d))
+          check(await this.renew(customAccount, c, "asked"))
         }
         return json({ connector: metadata(customAccount) })
       }
       const a = accounts[d.account_id]
-      if (!a && action === "revoke" && this.providerEffects?.removed(this.current, d.account_id)) return json({ ok: true })
       check(a?.provider === id && a.auth_mode === "oauth")
       if (action === "revoke") {
-        const configured = c
-        const revoke = async () => {
-          if (configured.oauth.revoke) await http(configured.oauth.revoke, "POST",
-            { "Content-Type": "application/x-www-form-urlencoded" }, new URLSearchParams({
-              token: a.credentials.access_token,
-              ...(id === "discord" ? { client_id: configured.id, client_secret: configured.secret } : {}),
-            }).toString())
-        }
-        if (this.providerEffects) {
-          await this.dispatchProvider(a, ["revoke", c, d], async writes => {
-            await revoke()
-            await writes.remove()
-          })
-        } else {
-          await revoke()
-          delete accounts[a.id]
-          await this.save()
-        }
+        if (c.oauth.revoke) await http(c.oauth.revoke, "POST",
+          { "Content-Type": "application/x-www-form-urlencoded" }, new URLSearchParams({
+            token: a.credentials.access_token,
+            ...(id === "discord" ? { client_id: c.id, client_secret: c.secret } : {}),
+          }).toString())
+        delete accounts[a.id]
+        await this.save()
         return json({ ok: true })
       }
       check(action === "refresh")
-      check(await this.explicitRenewal(a, c, d))
+      check(await this.renew(a, c, "asked"))
       return json({ account: metadata(a) })
     }
     if (path === "apple/device-bridge") {
@@ -1029,7 +893,7 @@ export class Hub {
         const result = await this.attempt(a, clientOf(a), test, () =>
           kind === "custom" && a.type !== "mail_dav"
             ? custom(a, test, d, local)
-            : this.adapter(a, test ? "test" : d.action, "GET", d), [m, path, d])
+            : this.adapter(a, test ? "test" : d.action, "GET", d))
         if (!test) return json({ result })
         a.health = "ok"
         await this.save()
@@ -1064,7 +928,7 @@ export class Hub {
           ),
         ),
       )
-    const result = await this.attempt(a, clientOf(a), false, () => this.adapter(a, route, m, d), [m, path, d])
+    const result = await this.attempt(a, clientOf(a), false, () => this.adapter(a, route, m, d))
     return json(route === "actions/invoke" ? { result } : normalize(result))
   }
   /** The OAuth client that a custom connection describes. */
@@ -1077,18 +941,7 @@ export class Hub {
       oauth: { authorize: authorize_url, token: token_url, pkce: true, scope: a.scopes.join(" "), env_var: "CUSTOM_TOKEN" } }
   }
   /** Renew a sign-in when the policy says so for this stage of a request. Returns whether it changed. */
-  private explicitRenewal(a: Account, client: ReturnType<typeof oauthClient>, input: Data) {
-    return this.providerEffects ? this.dispatchProvider(a, ["refresh", client, input], ({ save }) =>
-      this.renew(a, client, "asked", 0, false, save)) : this.renew(a, client, "asked")
-  }
-  private async renew(a: Account, client: ReturnType<typeof oauthClient>, stage: string, status = 0, retried = false,
-      save?: HubProviderWrites["save"]) {
-    if (!await this.exchange(a, client, stage, status, retried)) return false
-    await (save ? save(a.credentials) : this.save())
-    return true
-  }
-  /** The renewal without saving it. `failed` hears the status of a refusal, 0 when nobody answered. */
-  private async exchange(a: Account, client: ReturnType<typeof oauthClient>, stage: string, status: number, retried: boolean, failed?: (status: number) => void) {
+  private async renew(a: Account, client: ReturnType<typeof oauthClient>, stage: string, status = 0, retried = false) {
     const c = a.credentials
     const next = (failed: boolean) => decide("connectorRefresh", { auth_mode: a.auth_mode, refresh_token: !!c.refresh_token,
       client: !!client, expires_at: typeof c.expires_at === "number" ? c.expires_at : null, now: Date.now() / 1000,
@@ -1103,10 +956,10 @@ export class Hub {
       Object.assign(c, grant)
     } catch (e) {
       if (!(e instanceof GrantError)) throw e
-      failed?.(e.status)
       if (next(true) === "none") return false
       throw this.explain(a, new HttpError(e.status, {}, "refresh"))
     }
+    await this.save()
     return true
   }
   private explain(a: Account, e: HttpError, test = false) {
@@ -1116,24 +969,14 @@ export class Hub {
     return ok ? new Note(key) : new ConnectorError(key, e.status)
   }
   /** Send a request with a current sign-in and explain a refusal. */
-  private async attempt<T>(a: Account, client: ReturnType<typeof oauthClient>, test: boolean, work: () => Promise<T>,
-      evidence?: unknown, scope?: HubProviderScope) {
-    if (!this.providerEffects) return this.tryProvider(a, client, test, work)
-    const answer = await this.dispatchProvider(a, [client, evidence], async ({ save }) => {
-      const result = await this.tryProvider(a, client, test, work, save)
-      return result instanceof Note ? { note: result.key } : { result }
-    }, scope)
-    return answer.note ? new Note(answer.note) : answer.result
-  }
-  private async tryProvider<T>(a: Account, client: ReturnType<typeof oauthClient>, test: boolean, work: () => Promise<T>,
-      save?: HubProviderWrites["save"]) {
-    await this.renew(a, client, "before", 0, false, save)
+  private async attempt<T>(a: Account, client: ReturnType<typeof oauthClient>, test: boolean, work: () => Promise<T>) {
+    await this.renew(a, client, "before")
     for (let retried = false; ; retried = true)
       try {
         return await work()
       } catch (e) {
         if (!(e instanceof HttpError)) throw e
-        if (await this.renew(a, client, e.step || "service", e.status, retried, save)) continue
+        if (await this.renew(a, client, e.step || "service", e.status, retried)) continue
         const outcome = this.explain(a, e, test)
         if (outcome instanceof ConnectorError) throw outcome
         return outcome

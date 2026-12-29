@@ -13,7 +13,7 @@ const script = buildSync({
     export class Fixture extends ForemanState {
       async fetch(request) {
         if (new URL(request.url).pathname === "/api/fixture/reload-keys") {
-          const rows = this.fleet.sql.exec("SELECT data FROM credentials WHERE id GLOB 'ai_key:*'").toArray()
+          const rows = this.sql.exec("SELECT data FROM credentials WHERE id GLOB 'ai_key:*'").toArray()
           await this.fleet.loadConnections()
           return Response.json({ count: rows.length, sealed: rows.every(({ data }) => {
             const row = JSON.parse(data)

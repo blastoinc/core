@@ -302,9 +302,8 @@ function overview(u: Data, rows: Data[], active: string[], starts: number[]) {
   }
 }
 
-export function carriesUpdateReport(data: Data) {
-  return ["worker_classes", "installed_versions", "healthy", "update_result"].some(key => key in data)
-}
+const carriesUpdateReport = (data: Data) =>
+  ["worker_classes", "installed_versions", "healthy", "update_result"].some(key => key in data)
 
 export function run(s: Data, running: Data[], now: number, route = "status", data: Data = {}, worker?: string): Data {
   const nodes = Object.fromEntries(Object.entries<Data>(s.nodes).filter(([, n]) => n.role !== "model_server" && n.role !== "file_server"))

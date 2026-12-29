@@ -1,5 +1,4 @@
 import { TelemetryWindow } from "./intake-bridge"
-import { control } from "./trust"
 import { base as scheduleBase } from "./schedules"
 import { Hub } from "./connectors"
 import { Remote } from "./remote_desktop"
@@ -16,9 +15,7 @@ import { Fleet } from "./fleet"
 import { ComponentUpdates } from "./component_updates"
 import { StackUpdates } from "./stack_updates"
 import { Updater } from "./update"
-import { ensureReview } from "./review"
 import { JobWaits, revised } from "./job_waits"
-import { Cutover } from "./cutover"
 import { CoreService, readJob, ownsSyncWorker, syncedSnapshot, type Heartbeat, type Host } from "./core_service"
 import { reportedSyncJobs, reviewSyncJob, syncAudit, syncEventHistory, syncJobId, syncLiveReport, syncNotify,
   syncStatuses, syncStops, syncWorkerName } from "./sync_heartbeat"
@@ -43,18 +40,10 @@ export class ForemanState extends DurableObject<Env> {
     return (project, id) => mark(project, id) ?? this.syncedMark((project === "default" ? "" : project + "/") + id)
   })
   private encoder = new TextEncoder()
-  // The move to the database. It goes with this Durable Object.
-  private cutover: Cutover
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     this.fleet = new Fleet(this.sql, env, ctx)
-    this.cutover = new Cutover(ctx, env, this.fleet, {
-      initialize: () => this.initialize(), synced: () => Object.fromEntries(this.synced),
-      // In the order the rows were stored: queued commands are delivered in that order.
-      table: name => this.sql.exec("SELECT * FROM " + name + " ORDER BY rowid").toArray(),
-      wake: () => this.scheduleAlarm(Date.now()),
-    })
     this.fleet.onJobs = () => this.waits.check()
     ctx.blockConcurrencyWhile?.(() => this.fleet.loadConnections())
     this.hub = new Hub(this.fleet, env)
@@ -69,7 +58,7 @@ export class ForemanState extends DurableObject<Env> {
   private alarmWrite = Promise.resolve()
 
   scheduleAlarm(deadline: number) {
-    // Serialize read/compare/write across component expiry, backup and schedule requests.
+    // Serialize read/compare/write across component expiry and schedule requests.
     const write = this.alarmWrite.then(async () => {
       if (typeof this.ctx.storage.getAlarm !== "function" || typeof this.ctx.storage.setAlarm !== "function") return
       const pending = await this.ctx.storage.getAlarm()
@@ -103,10 +92,7 @@ export class ForemanState extends DurableObject<Env> {
       const storage = new Storage(this.env, this.ctx.storage, databaseConfig(this.env.BLASTO_DATABASE))
       await storage.test()
       this.initialize()
-      const saved = this.fleet.get("storage")
-      if (saved) return saved
-      this.fleet.put("storage", storage.config)
-      return storage.config
+      if (!this.fleet.get("storage")) this.fleet.put("storage", storage.config)
     } catch (e) {
       console.error("database setup", String(e))
     }
@@ -269,18 +255,6 @@ export class ForemanState extends DurableObject<Env> {
   }
 
   async alarm() {
-    // A frozen Core changes nothing. The thaw starts the alarm again.
-    if (this.cutover.held("alarm")) return
-    // The move waits for an alarm that is already at work.
-    this.cutover.inFlight++
-    try {
-      await this.tick()
-    } finally {
-      this.cutover.inFlight--
-    }
-  }
-
-  private async tick() {
     try {
       this.initialize()
       // Recover jobs first. A slow or failing component update must not delay them.
@@ -299,37 +273,17 @@ export class ForemanState extends DurableObject<Env> {
     } finally {
       await this.wakeSchedules()
     }
-    const config = this.fleet.get("storage") ?? await this.setupDatabase()
-    if (!config || config.database === "durable_object") return
-    const storage = new Storage(this.env, this.ctx.storage, config)
-    const { state, health } = this.fleet.snapshot()
-    await storage.save("state", "fleet", state)
-    await storage.save("health", "fleet", health)
+    if (!this.fleet.get("storage")) await this.setupDatabase()
   }
 
   async fetch(request: Request) {
     const url = new URL(request.url)
-    const moving = await this.cutover.answer(request)
-    if (moving) return moving
-    this.cutover.inFlight++
-    try {
-      const job = request.method === "GET" && url.pathname.match(/^\/api\/jobs\/([\w.-]+)$/)
-      if (!job) return await this.respond(request)
-      return await this.waits.answer(url.searchParams, job[1], async () => {
-        // A request that waited for its job answers after the freeze began.
-        const held = this.cutover.held("wait")
-        if (held) return { response: held, user: "" }
-        const reader = { user: "" }
-        return revised(await this.respond(request, reader), reader.user)
-      })
-    } finally {
-      this.cutover.inFlight--
-    }
-  }
-
-  /** For the Worker that answers from the database: whether this Durable Object is frozen, and by which freeze. */
-  moved() {
-    return this.cutover.moved()
+    const job = request.method === "GET" && url.pathname.match(/^\/api\/jobs\/([\w.-]+)$/)
+    if (!job) return this.respond(request)
+    return this.waits.answer(url.searchParams, job[1], async () => {
+      const reader = { user: "" }
+      return revised(await this.respond(request, reader), reader.user)
+    })
   }
 
   private respond(request: Request, reader?: { user: string }) {

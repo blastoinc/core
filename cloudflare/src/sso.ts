@@ -3,7 +3,6 @@ import type { Access, Caller } from "./access"
 import { allows, ask, textKinds, verdict } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import { clearSession, cookie, SESSION_COOKIE, sessionCookie, setCookie } from "./auth"
-import { Conflict, StorageUnavailable } from "./db/store"
 import type { Fleet } from "./fleet"
 import { saveUser } from "./rbac"
 import { digest, issuer, random, verifyJWT } from "../sso-broker/src/keys"
@@ -146,22 +145,7 @@ function handoff(c: Data, q: Data, origin: string) {
   return { uri, state:q.native_state, challenge:q.native_challenge }
 }
 
-export class BrokerPause extends Error {
-  constructor(readonly step: string, readonly input: string, readonly call: () => Promise<unknown>) {
-    super("broker work must run outside the database attempt")
-  }
-}
-
-export const isBrokerPause = (error: unknown): error is BrokerPause => error instanceof BrokerPause
-
-export interface BrokerEffects {
-  run<T>(step: string, input: unknown, call: () => Promise<T>): Promise<T>
-  takeFlow(state: string, validate: (pending: Data) => void): Promise<Data>
-  configure(revision: unknown, call: () => Promise<Data>): Promise<Data>
-}
-
-export async function route(fleet: Fleet, access: Access, request: Request, caller: Caller | null, error: string, effects?: BrokerEffects) {
-  const outside = <T>(step: string, input: unknown, call: () => Promise<T>) => effects ? effects.run(step,input,call) : call()
+export async function route(fleet: Fleet, access: Access, request: Request, caller: Caller | null, error: string) {
   const url = new URL(request.url), path = url.pathname, action = path.slice(prefix.length)
   const post = request.method === "POST", get = request.method === "GET"
   let c: Data = { ...defaults, ...fleet.get("sso") }
@@ -171,9 +155,7 @@ export async function route(fleet: Fleet, access: Access, request: Request, call
     if (path === adminPath) {
       check(caller?.user.core_role === "owner" && fleet.get("owner"))
       if (request.method === "PUT") {
-        const data = await request.json<Data>()
-        const update = () => configure(c,data)
-        const next = await outside("configure",[c,data],() => effects ? effects.configure(c.revision,update) : update())
+        const next = await configure(c,await request.json<Data>())
         check(c.revision === fleet.get("sso")?.revision)
         fleet.put("sso",c = next)
         fleet.put("sso_flows",{})
@@ -192,7 +174,7 @@ export async function route(fleet: Fleet, access: Access, request: Request, call
     if (post && action === "backchannel-logout") {
       const token = request.headers.get("Content-Type")?.startsWith("application/json") ?
         (await request.json<Data>()).logout_token : new URLSearchParams(await request.text()).get("logout_token")
-      const p = await outside("backchannel",[c,token],() => verify(required(token),c,null))
+      const p = await verify(required(token),c,null)
       fleet.put("sso_revoked",{ ...live(fleet,"sso_revoked"), [p.sid]:{ expires:now()+600 } })
       for (const key of ["sso_sessions","sso_handoffs"])
         fleet.put(key,Object.fromEntries(Object.entries(live(fleet,key)).filter(([,v])=>v.sid !== p.sid)))
@@ -208,7 +190,6 @@ export async function route(fleet: Fleet, access: Access, request: Request, call
       const challenge = await digest(required(data.verifier)), grants = live(fleet,"sso_handoffs"), grant = grants[key]
       check(grant && grant.state === data.state && grant.challenge === challenge)
       delete grants[key]
-      fleet.guardAuthFlow("sso_handoffs", key)
       fleet.put("sso_handoffs",grants)
       save(grant)
       return json({ token, expires_in:86400 })
@@ -224,7 +205,7 @@ export async function route(fleet: Fleet, access: Access, request: Request, call
         scope:"openid profile email", state, nonce, code_challenge:await digest(verifier), code_challenge_method:"S256" })
       for (const field of ["prompt","idp","ui_locales"]) if (q[field]) params.set(field,q[field])
       if (link) params.set("prompt","login")
-      const endpoint = (await outside("discovery",null,discovery)).authorization_endpoint
+      const endpoint = (await discovery()).authorization_endpoint
       const pending = { nonce, verifier, binding:await digest(binding), expires:now()+600, revision:c.revision,
         explicit:link ? caller?.user.id : undefined, created:link ? caller?.user.created_at : undefined,
         native:link ? undefined : handoff(c,q,url.origin),
@@ -235,26 +216,15 @@ export async function route(fleet: Fleet, access: Access, request: Request, call
     }
     check(get && action === "callback")
     const binding = await digest(required(cookie(request,"__Host-flow")))
-    const validate = (flow: Data | undefined) => check(flow && flow.binding === binding && flow.revision === c.revision)
-    if (effects) {
-      const state = required(q.state)
-      pending = await outside("flow",[state,binding],() => effects.takeFlow(state,validate))
-      validate(pending)
-    } else {
-      const flows = live(fleet,"sso_flows")
-      pending = flows[q.state]
-      validate(pending)
-      delete flows[q.state]
-      fleet.put("sso_flows",flows)
-    }
-    check(pending)
+    const flows = live(fleet,"sso_flows")
+    pending = flows[q.state]
+    check(pending && pending.binding === binding && pending.revision === c.revision)
+    delete flows[q.state]
+    fleet.put("sso_flows",flows)
     if (q.error) return redirect(back(pending,q.error))
-    const { verifier, nonce } = pending
-    const p = await outside("exchange",[c,q.code,callback,verifier,nonce],async () => {
-      const result = await broker("/token",new URLSearchParams({ grant_type:"authorization_code", code:required(q.code),
-        client_id:c.client_id, client_secret:c.client_secret, redirect_uri:callback, code_verifier:verifier }))
-      return verify(result.id_token,c,nonce)
-    })
+    const result = await broker("/token",new URLSearchParams({ grant_type:"authorization_code", code:required(q.code),
+      client_id:c.client_id, client_secret:c.client_secret, redirect_uri:callback, code_verifier:pending.verifier }))
+    const p = await verify(result.id_token,c,pending.nonce)
     const key = await digest(fleet.get("owner").key), code = random(), codeHash = await digest(code)
     check(fleet.get("sso")?.revision === c.revision && !live(fleet,"sso_revoked")[p.sid])
     if (pending.explicit) check(access.users()[pending.explicit]?.created_at === pending.created)
@@ -277,7 +247,7 @@ export async function route(fleet: Fleet, access: Access, request: Request, call
     return redirect(pending.next ?? "/",setCookie(SESSION_COOKIE,token,86400))
   } catch (e) {
     // A policy runtime failure is a service failure, not an invalid request or sign-in error.
-    if (isBlastoRuntimeError(e) || isBrokerPause(e) || e instanceof StorageUnavailable || e instanceof Conflict) throw e
+    if (isBlastoRuntimeError(e)) throw e
     if (action === "start") return redirect("/?sso=error")
     if (action === "callback") {
       fleet.put("sso_audit",[...(fleet.get("sso_audit") ?? []),{ event:"denied", time:now() }].slice(-500))

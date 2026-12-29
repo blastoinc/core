@@ -1,14 +1,4 @@
-import type { Unit } from "./db/unit"
-import type { WorkerModelScope } from "./ai_provider"
-
-export type OidcGrantKind = "code" | "refresh"
-export type AuthFlowKind = "qr_challenges" | "sso_handoffs"
-
-/**
- * Where the fleet logic keeps its state. Today that is the Durable Object's SQLite. Once Core
- * serves from the selected database, each request gets a state of its own, loaded from the tables.
- * The fleet logic only knows this interface, so the same rules run on both.
- */
+/** Where the fleet logic keeps its state: the Durable Object's SQLite. */
 export interface FleetState {
   /** Whether anything has been stored yet. Reading works before that and finds nothing. */
   exists(): boolean
@@ -29,29 +19,10 @@ export interface FleetState {
   syncedJobs(ids: string[]): (string | null)[]
   /** Replace the stored text of one of them. */
   saveSyncedJob(id: string, data: string): void
-  /** Read the status of an archived prerequisite of a job in the request's live queue. */
-  archivedDependency?(project: string, task: string): string | undefined
   /** Save every change made inside, or none of them. */
   atomic<T>(change: () => T): T
   /** Let no other request start until this has finished. */
   alone<T>(work: () => Promise<T>): Promise<T>
-  /** Only where requests run side by side: a job was started under this project's limit on running jobs. */
-  hold?(project: string): void
-  /** Require the selected credential to still be live when its redemption commits. */
-  guardOidcGrant?(kind: OidcGrantKind, digest: string): void
-  guardAuthFlow?(kind: AuthFlowKind, id: string): void
-  /** Fence worker claims and model reservations against a concurrent change to their node. */
-  holdNode?(id: string): void
-  /** Confirm the token, worker and any live job still authorize a model reservation. */
-  holdModelWorker?(worker: WorkerModelScope): void
-  useIntake?(owner: string): Promise<void>
-  useIntakeTrust?(owner: string): void
-  /**
-   * Only for a state that holds part of the document: wrap it so that a field that was not loaded
-   * is refused, not read as empty. Such a state is already in its current shape, so the fleet
-   * logic skips what it does to bring an old document up to date.
-   */
-  partial?<T extends Record<string, any>>(doc: T): T
 }
 
 /** The parts of a long text for one row each. Both halves of a character stay together. */
@@ -99,47 +70,5 @@ export function durableState(sql: SqlStorage, ctx: () => DurableObjectState): Fl
     saveSyncedJob(id, data) { sql.exec("UPDATE jobs SET data=? WHERE id=?", data, id) },
     atomic: change => ctx().storage.transactionSync(change),
     alone: work => ctx().blockConcurrencyWhile(work),
-  }
-}
-
-/**
- * One request's state, loaded from the tables of the selected database. Nothing is written until
- * the request commits its unit, and then all of it or none.
- */
-export function unitState(unit: Unit): FleetState {
-  return {
-    exists: () => true,
-    create() {},
-    document: () => unit.doc,
-    replace(text) { unit.doc = text },
-    get: id => unit.get(id),
-    put(id, value) { unit.put(id, value) },
-    remove(ids) { for (const id of ids) unit.delete(id) },
-    list: (name, own) => unit.list(name, own).map(({ id, value }) => ({ id, data: JSON.stringify(value) })),
-    expire(name, now) {
-      // Times are ISO text, which sorts by time.
-      let next: string | undefined
-      for (const { id, value } of unit.list(name)) {
-        const expiry = (value as { expires_at?: unknown })?.expires_at
-        if (typeof expiry !== "string") continue
-        if (expiry <= now) unit.delete(id)
-        else if (next === undefined || expiry < next) next = expiry
-      }
-      return Date.parse(String(next))
-    },
-    syncedJobs: ids => unit.jobs(ids),
-    saveSyncedJob(id, data) { unit.saveJob(id, data) },
-    archivedDependency: (project, task) => unit.archivedDependency(project, task),
-    atomic: change => unit.atomic(change),
-    // Requests do not wait for each other here. The commit decides which of two that clash is kept.
-    alone: work => work(),
-    hold(project) { unit.hold(project) },
-    guardOidcGrant: (kind, digest) => unit.guardOidcGrant(kind, digest),
-    guardAuthFlow: (kind, id) => unit.guardAuthFlow(kind, id),
-    holdNode(id) { unit.holdNode(id) },
-    holdModelWorker(worker) { unit.holdModelWorker(worker) },
-    useIntake: owner => unit.useIntake(owner),
-    useIntakeTrust: owner => unit.useIntakeTrust(owner),
-    partial: doc => unit.guarded(doc),
   }
 }

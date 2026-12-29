@@ -1,7 +1,7 @@
 // Worker workspaces. src/workspaces.ts stores the records and sends the commands.
 import {
     parsed, text, yes, isText, isFlag, isList, isNumber, isWhole, whole, amount, units, given, choice, item, safeId, alnum,
-    numeric, isAlnum, spaces, methodOf, pathOf, quoted, listHas, unset
+    numeric, isAlnum, spaces, methodOf, pathOf, quoted, listHas
 } from "./facts.blasto";
 
 export function variableName(value: string): boolean {
@@ -56,18 +56,6 @@ export function workspaceAction(method: string, parts: string[]): string {
     if (parts.length === 4) { action = method === "GET" ? "read" : method === "DELETE" ? "destroy" : ""; }
     if (parts.length === 5 && method === "POST" && (verb === "exec" || verb === "reset")) { action = verb; }
     return action;
-}
-
-/// The workspace owner can start its committed command once and save one final result.
-export function workspaceCommandUpdate(value: string): boolean {
-    const m = parsed(value);
-    const current = text(m, "/current");
-    const owner = unset(m, "/owner") ? "owner" : text(m, "/owner");
-    if (current === "" || current !== owner) { return false; }
-    const before = text(m, "/before");
-    const after = text(m, "/after");
-    return (before === "queued" && after === "running") ||
-        (before === "running" && (after === "completed" || after === "failed"));
 }
 
 /// A path inside the workspace. The host replaces NUL with a backslash, which is refused as well.
