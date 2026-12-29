@@ -21,7 +21,7 @@ import {
     parsed, text, given, isList, isText, units, item, whole, filled, trimmedSize, choice, alnum, within
 } from "./facts.blasto";
 import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordEndpoint } from "./vault.blasto";
-import { stackRoute, stackAllowed, stackVersion, stackReport, stackConnected, stackAction, stackPending, stackAutomatic, releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
+import { stackRoute, stackAllowed, stackVersion, stackReport, stackConnected, stackAction, stackPending, stackAutomatic, releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, deployDispatchOutcome, deployAcknowledgment, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
 import { workerNeeds, workerReport, syncJobStatus, syncReview, syncStorageJobs, syncSnapshotUnchanged, syncEventLimit, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
 import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubRepoPaging, githubMatch, githubCacheRecords, githubCacheWindow, githubCacheState, githubCacheFailure, githubRoute, githubAppId, githubCreate, githubCreateStatus, githubRepoPageLink, githubRepoPageResult, providerHttpSuccess } from "./vcs.blasto";
@@ -1584,6 +1584,19 @@ test(deployRun("{\"\":\"o3\",\"/status\":\"z\",\"/conclusion\":\"z\",\"/age\":\"
 test(deployRun("{\"\":\"o3\",\"/status\":\"s9:completed\",\"/conclusion\":\"z\",\"/age\":\"x\"}") === "failed");
 test(deployRun("{\"\":\"o3\",\"/status\":\"s9:completed\",\"/conclusion\":\"s7:success\",\"/age\":\"x\"}") === "rollout");
 test(deployRun("{\"\":\"o3\",\"/status\":\"s9:completed\",\"/conclusion\":\"s7:success\",\"/age\":\"i120001\"}") === "stale");
+test(deployDispatchOutcome("{\"\":\"o4\",\"/method\":\"s8:workflow\",\"/database\":\"t\",\"/prepared\":\"t\",\"/no_token\":\"t\"}") === "{\"state\":\"failed\",\"key\":\"deploy_connect\"}");
+test(deployDispatchOutcome("{\"\":\"o3\",\"/method\":\"s8:workflow\",\"/database\":\"t\",\"/prepared\":\"f\"}") === "{\"state\":\"failed\",\"key\":\"deploy_error\"}");
+test(deployDispatchOutcome("{\"\":\"o3\",\"/method\":\"s8:workflow\",\"/database\":\"t\",\"/prepared\":\"t\"}") === "null");
+test(deployDispatchOutcome("{\"\":\"o3\",\"/method\":\"s8:workflow\",\"/database\":\"f\",\"/prepared\":\"t\"}") === "{\"state\":\"failed\",\"key\":\"deploy_error\"}");
+test(deployDispatchOutcome("{\"\":\"o5\",\"/method\":\"s8:workflow\",\"/database\":\"t\",\"/prepared\":\"t\",\"/status\":\"i204\",\"/after\":\"i14\"}") === "null");
+test(deployDispatchOutcome("{\"\":\"o5\",\"/method\":\"s8:workflow\",\"/database\":\"f\",\"/prepared\":\"t\",\"/status\":\"i204\",\"/after\":\"i14\"}") === "{\"key\":\"deploy_wait\",\"after\":14}");
+test(deployDispatchOutcome("{\"\":\"o5\",\"/method\":\"s8:workflow\",\"/database\":\"t\",\"/prepared\":\"t\",\"/status\":\"i403\",\"/after\":\"i14\"}") === "{\"state\":\"failed\",\"key\":\"deploy_rejected\",\"value\":\"403\"}");
+test(deployDispatchOutcome("{\"\":\"o4\",\"/method\":\"s11:deploy_hook\",\"/database\":\"t\",\"/prepared\":\"t\",\"/status\":\"i200\"}") === "{\"key\":\"deploy_build\"}");
+test(deployDispatchOutcome("{\"\":\"o4\",\"/method\":\"s11:deploy_hook\",\"/database\":\"t\",\"/prepared\":\"t\",\"/status\":\"i500\"}") === "{\"state\":\"failed\",\"key\":\"deploy_hook\",\"value\":\"500\"}");
+test(deployAcknowledgment("{\"\":\"o3\",\"/conflict\":\"t\",\"/same_revision\":\"t\",\"/same_deployment\":\"t\"}") === "conflict");
+test(deployAcknowledgment("{\"\":\"o3\",\"/conflict\":\"t\",\"/same_revision\":\"f\",\"/same_deployment\":\"t\"}") === "latest");
+test(deployAcknowledgment("{\"\":\"o3\",\"/conflict\":\"f\",\"/same_revision\":\"f\",\"/same_deployment\":\"t\"}") === "latest");
+test(deployAcknowledgment("{\"\":\"o3\",\"/conflict\":\"t\",\"/same_revision\":\"f\",\"/same_deployment\":\"f\"}") === "original");
 test(syncJobStatus("{\"\":\"o2\",\"/status\":\"s7:running\",\"/previous\":\"z\"}") === "{\"audit\":\"reported\",\"mail\":\"\",\"stoppable\":true}");
 test(syncJobStatus("{\"\":\"o2\",\"/status\":\"s7:running\",\"/previous\":\"s7:running\"}") === "{\"audit\":\"\",\"mail\":\"\",\"stoppable\":true}");
 test(syncJobStatus("{\"\":\"o2\",\"/status\":\"s6:review\",\"/previous\":\"s7:running\"}") === "{\"audit\":\"finish\",\"mail\":\"activity\",\"stoppable\":false}");
@@ -3298,6 +3311,8 @@ function main(op: string, value: string): void {
     if (op === "updateWorkflow") { console.log(updateWorkflow(value)); }
     if (op === "deployState") { console.log(deployState(value)); }
     if (op === "deployRun") { console.log(deployRun(value)); }
+    if (op === "deployDispatchOutcome") { console.log(deployDispatchOutcome(value)); }
+    if (op === "deployAcknowledgment") { console.log(deployAcknowledgment(value)); }
     if (op === "componentRoute") { console.log(componentRoute(value)); }
     if (op === "componentName") { console.log(componentName(value)); }
     if (op === "migrationStep") { console.log(migrationStep(value)); }

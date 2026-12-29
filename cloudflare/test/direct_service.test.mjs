@@ -299,51 +299,55 @@ for (const [backend, skip] of backends) test("Core update reconciles a workflow 
   assert.deepEqual([job.after, job.run_id, job.run_url], [1, 2, runUrl])
 })
 
-for (const [backend, skip] of backends) test("component updates commit their lease before contacting the adapter on " + backend, { skip }, async t => {
-  let query, reached, release
-  const started = new Promise(resolve => { reached = resolve })
-  const continueSnapshot = new Promise(resolve => { release = resolve })
+for (const [backend, skip] of backends) test("component updates commit their lease before contacting the adapter on " + backend, { skip, timeout: 120_000 }, async t => {
+  const provider = providerGate(t)
+  const note = stage => { if (process.env.CI === "true") console.log(backend + " component fixture " + stage) }
   const calls = []
   const outbound = async request => {
     if (new URL(request.url).hostname !== "component.test") return
     const action = new URL(request.url).pathname.split("/").at(-1)
-    const [row] = await query("SELECT expires_at,data FROM core_components WHERE id='component-updates'")
+    const payload = await request.json()
+    calls.push(action)
+    note(action + " request received")
+    await provider.arrive({ action, payload })
+    return Response.json({ ok: true, snapshot_id: "fixture-backup", version: "1.0.0", schema_version: 0 })
+  }
+  const { database, late, run, sql, tick } = await pair(t, backend, { outbound, httpDispatch: true,
+    extraBindings: { BLASTO_UPDATE_ADAPTERS: JSON.stringify({ core: { url: "https://component.test", current_version: "1.0.0" } }) } })
+  const verifyLease = async ({ action, payload }) => {
+    const [row] = await sql("SELECT expires_at,data FROM core_components WHERE id='component-updates'")
     assert.ok(Number(row.expires_at) > Date.now())
     const stored = JSON.parse(row.data)
     assert.equal(stored.active.component, "core")
-    const payload = await request.json()
     assert.equal(payload.lease, stored.active.id)
     if (action === "restore") {
       assert.equal(payload.snapshot_id, "fixture-backup")
-      const audit = await query("SELECT data FROM core_audit WHERE user_id='owner' AND kind='trust'")
+      const audit = await sql("SELECT data FROM core_audit WHERE user_id='owner' AND kind='trust'")
       assert.ok(audit.map(entry => JSON.parse(entry.data)).some(entry =>
         entry.action === "deploy.prod" && entry.decision === "allow" && entry.outputs.committed === true))
     }
-    calls.push(action)
-    reached()
-    await continueSnapshot
-    return Response.json({ ok: true, snapshot_id: "fixture-backup", version: "1.0.0", schema_version: 0 })
+    note(action + " lease verified before the adapter reply")
   }
-  const { database, run, sql, tick } = await pair(t, backend, { outbound,
-    extraBindings: { BLASTO_UPDATE_ADAPTERS: JSON.stringify({ core: { url: "https://component.test", current_version: "1.0.0" } }) } })
-  query = sql
   for (const table of TABLES) await sql("DELETE FROM " + table)
   assert.equal((await run("--skip-backup")).code, 0)
   const endpoint = "/api/recovery/snapshots", settings = { method: "POST", body: { component: "core" } }
+  assert.equal((await database("/api/recovery/status")).body.active, null)
   assert.equal((await database(endpoint, { ...settings, token: "invalid" })).status, 401)
-  const snapshot = database(endpoint, settings)
-  try {
-    assert.equal(await Promise.race([started.then(() => "adapter"), snapshot.then(result => result.status)]), "adapter")
-    assert.equal((await database(endpoint, settings)).status, 409)
-  } finally { release() }
-  const result = await snapshot
+  const result = await provider.during(() => database(endpoint, settings), async call => {
+    assert.equal(call.action, "snapshot")
+    await verifyLease(call)
+    assert.equal((await late(endpoint, settings)).status, 409)
+  })
   assert.equal(result.status, 200, JSON.stringify(result.body))
   assert.equal(result.body.ok, true)
   assert.deepEqual(calls, ["snapshot"])
 
-  const restored = await database("/api/recovery/restore", { method: "POST", body: {
+  const restored = await provider.during(() => database("/api/recovery/restore", { method: "POST", body: {
     component: "core", snapshot_id: result.body.snapshot_id,
-  } })
+  } }), async call => {
+    assert.equal(call.action, "restore")
+    await verifyLease(call)
+  })
   assert.equal(restored.status, 200, JSON.stringify(restored.body))
   assert.equal(restored.body.ok, true)
   assert.deepEqual(calls, ["snapshot", "restore"])

@@ -1,4 +1,4 @@
-import { allows, ask, decide } from "./blasto-policy"
+import { allows, ask, decide, verdict } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import type { ComponentStore } from "./component_updates"
 import { hash } from "./auth"
@@ -45,6 +45,8 @@ interface Job {
   run_id?: number
   run_url?: string
 }
+type DispatchReply = { status?: number; after?: number; no_token?: true }
+type DispatchChange = Partial<Pick<Job, "state" | "after" | "value">> & { key: Parameters<typeof t>[0] }
 
 function github(path: string, token?: string, body?: Data) {
   const headers: Record<string, string> = {
@@ -193,13 +195,14 @@ export class Updater {
       ...(this.storage && { deployment_id: crypto.randomUUID() }),
     }
     await this.save(job)
-    let change: Partial<Job> | undefined
+    let reply: DispatchReply | undefined
     try {
-      change = method === "workflow" ? await this.dispatch(job) : await this.callHook()
+      reply = method === "workflow" ? await this.dispatch(job) : await this.callHook()
     } catch (e) {
       if (isBlastoRuntimeError(e) || e instanceof Conflict || e instanceof StorageUnavailable) throw e
-      change = { state: "failed", ...notice("deploy_error") }
     }
+    const result = verdict<DispatchChange | null>("deployDispatchOutcome", { method, database: !!this.storage, prepared: !!reply, ...reply })
+    const change = result ? { ...result, ...notice(result.key, result.value) } : undefined
     return json(this.report(await this.acknowledge(job, change), lang))
   }
 
@@ -216,8 +219,10 @@ export class Updater {
     }
     // Workflow progress is saved before dispatch. A poll can already have attached a run or settled it.
     const latest: Job | undefined = await this.storage?.get("update")
-    if (conflict && latest?.revision === job.revision) throw conflict
-    return latest && latest.deployment_id === job.deployment_id ? latest : job
+    const outcome = decide("deployAcknowledgment", { conflict: !!conflict, same_revision: latest?.revision === job.revision,
+      same_deployment: !!latest && latest.deployment_id === job.deployment_id })
+    if (outcome === "conflict") throw conflict ?? new Conflict("revision")
+    return outcome === "latest" && latest ? latest : job
   }
 
   private workflow() {
@@ -234,33 +239,24 @@ export class Updater {
   }
 
   private async sendDeployment(perform: () => Promise<Response>) {
-    try { return await perform() }
-    catch (error) {
-      if (!this.storage) throw error
-      // A lost provider response may follow an accepted deployment. Keep the saved job for polling.
-    }
+    try { return (await perform()).status }
+    catch { return undefined }
   }
 
-  private async dispatch(job: Job): Promise<Partial<Job> | undefined> {
-    if (!this.token) return { state: "failed", ...notice("deploy_connect") }
+  private async dispatch(job: Job): Promise<DispatchReply> {
+    if (!this.token) return { no_token: true }
     const path = this.workflow().path + "/dispatches"
     const after = Math.max(0, ...(await this.runs()).map((run) => run.id))
     const ref = this.env.CORE_UPDATE_REF || this.env.FOREMAN_UPDATE_REF || "main"
     if (this.storage) await this.save(job, { after, ...notice("deploy_wait") })
-    const res = await this.sendDeployment(() => github(path, this.token, { ref }))
-    if (!res) return
-    if (!res.ok) return { state: "failed", ...notice("deploy_rejected", String(res.status)) }
-    if (!this.storage) return { after, ...notice("deploy_wait") }
+    const token = this.token
+    return { after, status: await this.sendDeployment(() => github(path, token, { ref })) }
   }
 
-  private async callHook(): Promise<Partial<Job> | undefined> {
+  private async callHook(): Promise<DispatchReply> {
     const url = new URL(this.hook!)
     if (url.protocol !== "https:") throw Error("invalid")
-    const res = await this.sendDeployment(() => fetch(url, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(15000) }))
-    if (!res) return
-    return res.ok
-      ? { ...notice("deploy_build") }
-      : { state: "failed", ...notice("deploy_hook", String(res.status)) }
+    return { status: await this.sendDeployment(() => fetch(url, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(15000) })) }
   }
 
   private report({ state, message, key, value = "", run_url }: Job, lang: Language) {
