@@ -121,7 +121,7 @@ test("visible repository with no releases keeps the empty release message", asyn
 test("policy runtime failures in the updater propagate instead of a cached error or failed job", async () => {
   const update = await import("data:text/javascript;base64," + Buffer.from(buildSync({
     entryPoints: [import.meta.dirname + "/../src/update.ts"], bundle: true, format: "esm", write: false,
-    alias: { "#blasto-program": "./test/fixtures/blasto.mjs" },
+    alias,
   }).outputFiles[0].text).toString("base64"))
   const { readFileSync } = await import("node:fs")
   globalThis.BLASTO_PROGRAM ??= new WebAssembly.Module(readFileSync(import.meta.dirname + "/../generated/blasto/program.wasm"))
