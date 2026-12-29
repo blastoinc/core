@@ -253,3 +253,42 @@ export function controlText(value: string): string {
     if (text(m, "/action") !== "resume" || !given(m, "/text")) { return "none"; }
     return whole(m, "/text", 0) > 0 ? "add" : "invalid";
 }
+
+/// Whether the patch and activity of a job leave the state that every request loads: "move", "later" when this
+/// batch is full, or "keep". Only a finished job moves, and never one that may still get a late result. Up to
+/// 2,000 characters are cheaper to keep. A batch ends once it holds 4 million characters.
+export function archiveJob(value: string): string {
+    const d = parsed(value);
+    if (text(d, "/status") === "" || unfinished(d) || !given(d, "/late") || yes(d, "/late")) { return "keep"; }
+    if (whole(d, "/size", 0) <= 2000 || !isWhole(d, "/moved")) { return "keep"; }
+    return whole(d, "/moved", 0) < 4000000 ? "move" : "later";
+}
+
+/// How many of a user's oldest audit rows move out of that state now, at most 100 at a time. The newest 50 stay
+/// as long as they have at most 64,000 characters together. `newest` and `oldest` hold the sizes from each end.
+export function archiveAudit(value: string): string {
+    const d = parsed(value);
+    let kept: i64 = 0;
+    let size: i64 = 0;
+    for (let i: i64 = 0; i < units(d, "/newest") && i < 50; i++) {
+        size += whole(d, item("/newest", i), 64000);
+        if (size > 64000) { break; }
+        kept += 1;
+    }
+    const spare = whole(d, "/rows", 0) - kept;
+    let batch = whole(d, "/moved", 4000000);
+    let move: i64 = 0;
+    for (let i: i64 = 0; i < units(d, "/oldest") && i < spare; i++) {
+        if (batch >= 4000000) { break; }
+        batch += whole(d, item("/oldest", i), 0);
+        move += 1;
+    }
+    const later = spare > 0 && move === 0;
+    return "{\"move\":" + move.toString() + ",\"later\":" + later.toString() + "}";
+}
+
+/// Look for finished work to move once the state grew by 100,000 characters since the last look.
+export function archiveDue(value: string): boolean {
+    const d = parsed(value);
+    return whole(d, "/size", 0) - whole(d, "/seen", 0) >= 100000;
+}

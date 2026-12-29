@@ -1344,5 +1344,7 @@
   "machine_revoke": "Revoke",
   "machine_delete": "Delete",
   "machine_confirm_revoke": "Release the jobs of {{id}} and revoke this machine?",
-  "machine_confirm_delete": "Delete revoked machine {{id}}?"
+  "machine_confirm_delete": "Delete revoked machine {{id}}?",
+  "archived_job": "The activity and patch of this finished task are in the archive. Update Blasto Core to see them.",
+  "archived_audit": "Older audit entries are in the archive. Update Blasto Core to see them."
 }

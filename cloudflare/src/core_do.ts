@@ -45,6 +45,7 @@ export class ForemanState extends DurableObject<Env> {
     super(ctx, env)
     this.fleet = new Fleet(this.sql, env, ctx)
     this.fleet.onJobs = () => this.waits.check()
+    this.fleet.onGrowth = () => ctx.waitUntil(this.scheduleAlarm(Date.now() + 1000))
     ctx.blockConcurrencyWhile?.(() => this.fleet.loadConnections())
     this.hub = new Hub(this.fleet, env)
     this.licensing = new Licensing(env, ctx.storage)
@@ -254,11 +255,21 @@ export class ForemanState extends DurableObject<Env> {
     )
   }
 
+  /** One batch for each alarm. A failure leaves the state as it was and must not delay the rest of the alarm. */
+  private async archive() {
+    try {
+      if (this.fleet.archive()) await this.scheduleAlarm(Date.now() + 1000)
+    } catch (e) {
+      console.error("archive skipped", String(e))
+    }
+  }
+
   async alarm() {
     try {
       this.initialize()
       // Recover jobs first. A slow or failing component update must not delay them.
       this.fleet.expireStaleLeases()
+      await this.archive()
       const preview = this.fleet.expireContextPreviews()
       if (Number.isFinite(preview)) await this.scheduleAlarm(preview)
       await this.componentUpdates().expire()

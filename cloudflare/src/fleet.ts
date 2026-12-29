@@ -16,6 +16,7 @@ import { info } from "./remote_desktop"
 import { API } from "./component_updates"
 import { autoLearnFromJob, contextCapabilities } from "./system_context"
 import { cleanState } from "./cleanup"
+import { archiveDue, dropLeftovers, moveBatch, reopenJob, wholeJob } from "./archive"
 import type { Notify } from "./email"
 import { migratedPick, tenantRoute, userKey } from "./tenants"
 import * as updates from "./worker_updates"
@@ -555,6 +556,8 @@ export class Fleet {
   private ready: boolean
   ended?: Session[] // signed out during this request, for back-channel logout
   onJobs = () => {} // called whenever a job may have changed
+  onGrowth = () => {} // called when the state grew enough to move finished work out of it
+  private seen = 0 // the size of the state at the last such look
 
   // Cold GETs (including signIn RPC) must work without creating schema.
   initialize() {
@@ -1168,7 +1171,8 @@ export class Fleet {
       const { before, s } = this.read()
       this.restore(s)
       const vault = this.connections("", user)
-      const policy = new Trust(s, user, Date.now() / 1000, origin, v => scrub(vault.redact(v, true)))
+      const policy = new Trust(s, user, Date.now() / 1000, origin, v => scrub(vault.redact(v, true)),
+        rows => this.state.archivedAudit(user, rows))
       let result: T | Reject
       try { result = run(policy) }
       catch (e) {
@@ -1352,7 +1356,7 @@ export class Fleet {
 
   private jobView(pid: string, j: Data & ReviewJob, config: Data) {
     ensureReview(j, "fleet/" + pid + "/" + j.task_id)
-    const { lost_lease, ...job } = j
+    const { lost_lease, ...job } = wholeJob(this.state, pid, j)
     return { ...job, ...this.partial(j), resolved: resolved(config, j) }
   }
 
@@ -1449,6 +1453,7 @@ export class Fleet {
     const { before, s } = this.read()
     this.restore(s)
     const heartbeat = method === "POST" && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(url.pathname)
+    const deleting = /^\/api\/jobs\/[\w.-]+\/delete$/.test(url.pathname)
     const name = url.pathname.split("/")[3]
     const updateSnapshot = () => {
       const n = s.nodes[name]
@@ -1485,7 +1490,13 @@ export class Fleet {
     const after = JSON.stringify(s)
     if (response?.ok && (before !== after || flushing)) {
       try {
-        this.write(after)
+        this.state.atomic(() => {
+          this.write(after)
+          if (deleting) {
+            this.state.createArchive()
+            dropLeftovers(this.state, s)
+          }
+        })
         if (flushing) this.flushedOk()
       } catch (e) {
         if (!heartbeat || changed) throw e
@@ -1505,8 +1516,25 @@ export class Fleet {
   }
 
   private write(after: string) {
+    const due = archiveDue(after.length, this.seen)
     this.state.replace(after)
+    if (due) {
+      this.seen = after.length
+      this.onGrowth()
+    }
     this.onJobs()
+  }
+
+  /** Move a batch of finished work out of the state that every request loads. Answers whether another batch waits. */
+  archive() {
+    return this.state.atomic(() => {
+      const { before, s } = this.read()
+      const { changed, more } = moveBatch(this.state, s)
+      const after = changed ? JSON.stringify(s) : before
+      this.seen = after.length
+      if (changed) this.write(after)
+      return more
+    })
   }
 
   /** The message the agent of a running job is writing now. */
@@ -1891,6 +1919,7 @@ export class Fleet {
         return json({ ok: true })
       }
       valid(method === "POST" && match[2])
+      reopenJob(this.state, pid, j)
       if (match[2] !== "answer") {
         const note = typeof d.text === "string" ? d.text.trim() : ""
         const adds = decide("controlText", { action: match[2], ...((d.text ?? null) !== null && { text: note.length }) })
@@ -2292,6 +2321,7 @@ export class Fleet {
             if (e instanceof Reject) continue
             throw e
           }
+          reopenJob(this.state, project, j)
           delete j.submission_id
           delete j.lost_lease
           delete j.deferred_at
