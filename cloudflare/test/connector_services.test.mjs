@@ -369,12 +369,11 @@ async function legacy(provider, credentials = { token: secret }, settings) {
   return { ...connection, kept: async () => (await stored()).credentials }
 }
 
-/** The dialog of the dashboard, which is the same in both runtimes. */
+/** The dialog of the dashboard. */
 async function dialog() {
   const { runInNewContext } = await import("node:vm")
   const fields = path => readFileSync(new URL(path, import.meta.url), "utf8").match(/ const fieldInputs=[\s\S]*?(?= const manual=)/)[0]
-  const script = fields("../src/ui.ts")
-  assert.equal(script, fields("../../blasto_node/ui.py"))
+  const script = fields("../../blasto_node/dashboard.js")
   const { fieldInputs, readFields } = runInNewContext(script + ";({fieldInputs,readFields})", {
     $: () => ({ replaceChildren() {} }), add: () => ({ value: "", focus() {}, append() {} }), t: key => key, fieldLabel: (p, name) => name, messages: {}, Option: class {} })
   // Open the dialog for a saved connection, type into it and read what would be sent.

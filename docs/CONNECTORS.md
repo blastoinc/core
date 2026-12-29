@@ -23,13 +23,15 @@ The dashboard embeds the [provider artwork](../blasto_node/provider_logos.json) 
 ## Configure Core
 
 1. Set `BLASTO_PUBLIC_URL` to the externally visible HTTPS origin. Set a random, persistent `BLASTO_CONNECTOR_KEY` of at least 32 random bytes in the process secret manager or run `npx wrangler secret put BLASTO_CONNECTOR_KEY` from the Core Worker package. Keep the key separate from backups. Changing it without migrating data prevents access.
-2. Choose `BLASTO_OAUTH_MODE=direct` or `broker`. Set `BLASTO_OAUTH_GOOGLE_CLIENT_ID` and, for confidential clients, `BLASTO_OAUTH_GOOGLE_CLIENT_SECRET` on Core. Replace GOOGLE with the uppercase provider slug for each additional app. Direct mode expects both values. Use server secrets for each confidential value. Restart or redeploy Core.
+2. Leave `BLASTO_OAUTH_MODE` unset or set it to `direct`. Use `broker` only with a [broker you have deployed](#deploy-oauthblastodev). Set `BLASTO_OAUTH_GOOGLE_CLIENT_ID` and, for confidential clients, `BLASTO_OAUTH_GOOGLE_CLIENT_SECRET` on Core. Replace GOOGLE with the uppercase provider slug for each additional app. Direct mode expects both values. Use server secrets for each confidential value. Restart or redeploy Core.
 3. Register the exact redirect URI for each app. Direct mode uses `https://core.example.org/api/connectors/oauth/google/callback`. Register the separate `/api/connections/oauth/google/callback` if using the legacy picker. Broker mode uses `https://oauth.blasto.dev/callback/google`. Core must have the same client ID used at the broker. Public clients must permit PKCE without a secret. Never distribute a confidential app secret to independently operated installs.
 4. Check `GET /api/connectors/providers` with an authenticated session. Availability indicates local configuration. Verify the provider accepts the requested scopes, S256 and the selected client type before rollout. Some providers require app review, partner approval or additional account-specific setup. Use the manual fallback where needed.
 
 Python encrypts the hub with Fernet. Without an explicit key it can use the existing deployment secret or a local mode-0600 key. The Worker requires the hub key and uses AES-GCM. Existing connection documents remain readable and encrypt on subsequent saves. Legacy fallback keys can reside next to the data in local storage or SQLite. Protect the entire state directory and database because those backups can contain the decryption key.
 
 ## Deploy oauth.blasto.dev
+
+This broker is optional and is not running today: `oauth.blasto.dev` has no DNS record. Use `BLASTO_OAUTH_MODE=direct`, or leave the mode unset, and sign-in returns straight to your Core address. Choose `broker` only after you complete the steps below, or every new sign-in fails.
 
 1. Use an active Cloudflare zone for **blasto.dev** in the account that will own the Worker. Check DNS for an existing `oauth` record and confirm ownership before retiring a conflicting CNAME or transferring existing traffic.
 2. Register each OAuth app with its broker callback. Set `BLASTO_OAUTH_BROKER_URL=https://oauth.blasto.dev` on Core. The broker receives client IDs only. Keep token endpoint credentials in Core.

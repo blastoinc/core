@@ -15,7 +15,7 @@ from blasto_node.fleet import Fleet
 from blasto_node.runner import StateStore
 from blasto_node.system_context import BASE, SystemContextStore, build_context_prompt
 from blasto_node.tenants import user_root
-from blasto_node.ui import DASHBOARD_TEMPLATE, HTML, server
+from blasto_node.ui import HTML, server
 
 
 class SystemContextApi(unittest.TestCase):
@@ -139,9 +139,8 @@ class SystemContextTests(SystemContextApi):
         result = self.store.request("POST", "sync", dict(entries=[forgotten, first]))
         self.assertEqual(result["entries"][0], forgotten)
 
-    def test_dashboard_parity(self):
+    def test_dashboard(self):
         self.assertIn('<article id="systemContext">\n<h2>Memory</h2>', HTML)
-        self.assertIn(DASHBOARD_TEMPLATE, (Path(__file__).parents[1] / "cloudflare/src/ui.ts").read_text())
 
     def test_legacy_defaults_and_isolation(self):
         member = self.personal_token("alice")

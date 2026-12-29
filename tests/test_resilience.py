@@ -476,5 +476,5 @@ class ResilienceTests(unittest.TestCase):
 
     def test_dashboard(self):
         root = Path(__file__).resolve().parents[1] / "cloudflare"
-        self.assertIn("const presets=" + ui_json(), (root / "src/ui.ts").read_text())
+        self.assertIn("const presets=" + ui_json(), (root.parent / "blasto_node/dashboard.js").read_text(encoding="utf8"))
         json.loads(re.sub(r"(?m)^\s*//.*$", "", (root / "wrangler.jsonc").read_text()))

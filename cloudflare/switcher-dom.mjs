@@ -8,7 +8,8 @@ const read = path => readFileSync(process.cwd() + "/" + path, "utf8")
 const apps = JSON.parse(read("../blasto_node/switcher.json")).map(app => ({ ...app, web_url: "https://" + app.id + ".test/" }))
 const ids = apps.map(app => app.id)
 const kit = JSON.parse(read("../blasto_node/blasto_ui.json")).js
-const source = read("src/ui.ts")
+const dashboardPage = read("../blasto_node/dashboard.js").split("`")[1]
+const source = dashboardPage + read("../blasto_node/login.js").split("`")[1]
 const fragment = text => text.match(/function appSwitcher\(\)[\s\S]*?const switcherUI=appSwitcher\(\)/)[0]
 // The top bar, navigation sheet and quick jump of the dashboard, then the top bar and sheet of the sign-in page.
 const dashboardBar = text => text.match(/<header class="blasto-topbar">(?:(?!<header)[\s\S])*?<dialog id="appJump"[\s\S]*?<\/dialog>/)[0]
@@ -47,11 +48,6 @@ async function page(t, { bar = dashboardBar, reply = async () => answer(apps), l
   await tick()
   return { window, document, get, key, listed, opened, loads, messages }
 }
-
-test("Python and Worker share the top bar, sheet, quick jump and interaction logic", () => {
-  const python = read("../blasto_node/ui.py")
-  for (const part of [dashboardBar, signInBar, fragment]) assert.equal(part(source), part(python))
-})
 
 test("signed out, refused, failed and empty answers list all 6 apps for the environment", async t => {
   const replies = [async () => ({ ok: false, status: 401 }), async () => ({ ok: false, status: 503 }),
@@ -424,11 +420,8 @@ test("a passed test shows its note, and saved keys have everyday labels", async 
   assert.equal(window.keyLabel("AWS_SECRET_ACCESS_KEY"), messages.field_secret_access_key)
 })
 
-// The whole dashboard of each runtime. Each request waits until the test answers it.
+// The whole dashboard. Each request waits until the test answers it.
 const quote = text => text.replaceAll("&", "&amp;").replaceAll('"', "&quot;")
-const python = read("../blasto_node/ui.py")
-const pages = { Worker: source.match(/export const html = String\.raw`([\s\S]*?)`\n/)[1],
-  Python: python.match(/DASHBOARD_TEMPLATE = r"""([\s\S]*?)"""/)[1].replace("__PRESETS__", "[]") }
 const user = { id: "ann", username: "Ann", email: null, core_role: "member", vibe_role: "none", active: true, projects: {}, apps: {} }
 const idle = { policy: { channel: "stable", rollout_paused: false }, workers: [],
   rollout: { state: "idle", wave_count: 1, channels: {} }, breaker: { enabled: true, state: "closed", samples: 0 } }
@@ -454,9 +447,9 @@ const answers = {
   "update/stack": { known: false },
 }
 
-async function dashboard(t, runtime, lang = "en") {
+async function dashboard(t, lang = "en") {
   const messages = JSON.parse(read("../blasto_node/locales/" + lang + ".json"))
-  const text = pages[runtime].replace("__LANG__", lang).replace("__LOCALE__", lang).replace("__THEME_HEAD__", "")
+  const text = dashboardPage.replace("__LANG__", lang).replace("__LOCALE__", lang).replace("__THEME_HEAD__", "")
     .replace(/\[\[(\w+)\]\]/g, (_, key) => quote(messages[key]))
   const script = text.match(/<script>\n(const messages=__MESSAGES__[\s\S]*?)<\/script>/)[1]
   const { window } = new JSDOM(text.replace(/<script[\s\S]*?<\/script>/g, ""), { url: "https://core.test", runScripts: "outside-only" })
@@ -493,132 +486,130 @@ async function dashboard(t, runtime, lang = "en") {
     open: name => window.document.querySelector("#nav [data-open=" + name + "], #sheetPages [data-open=" + name + "]").click() }
 }
 
-for (const runtime of Object.keys(pages)) {
-  test(runtime + " dashboard asks for its independent parts at once and says that they are on their way", async t => {
-    for (const lang of ["en", "es"]) {
-      const { get, messages, paths, finish, window } = await dashboard(t, runtime, lang)
-      const parts = ["projects", "config", "nodes", "voice-models", "rbac/roles", "mfa/policy", "users", "admin/sso/sessions",
-        "connections/catalog", "connections", "email/status", "notifications/email/preferences", "update/check", "update/status"]
-      for (const path of parts) assert.equal(paths().filter(found => found === path).length, 1, path)
-      assert.equal(paths().filter(path => path === "app-switcher").length, 1)
-      const lists = ["users", "appUsers", "ssoSessions", "voiceModels", "accounts", "hubProviders"]
-      for (const id of lists) assert.equal(get(id).textContent, messages.loading, id)
-      await finish()
-      for (const id of lists) assert.ok(!get(id).textContent.includes(messages.loading), id)
-      assert.match(get("users").textContent, /Ann/)
-      assert.match(get("voiceModels").textContent, /Clear voice/)
-      assert.equal(get("ssoSessions").textContent, messages.idp_no_sessions)
-      assert.equal(get("newConnection").disabled, false)
-      assert.equal(window.document.querySelector("#projectIds option").value, "default")
-    }
-  })
-
-  test(runtime + " dashboard keeps the parts that load when another one is refused", async t => {
-    const { get, finish } = await dashboard(t, runtime)
-    await finish({ "connections/catalog": { error: "refused", status_code: 400 } })
+test("Dashboard asks for its independent parts at once and says that they are on their way", async t => {
+  for (const lang of ["en", "es"]) {
+    const { get, messages, paths, finish, window } = await dashboard(t, lang)
+    const parts = ["projects", "config", "nodes", "voice-models", "rbac/roles", "mfa/policy", "users", "admin/sso/sessions",
+      "connections/catalog", "connections", "email/status", "notifications/email/preferences", "update/check", "update/status"]
+    for (const path of parts) assert.equal(paths().filter(found => found === path).length, 1, path)
+    assert.equal(paths().filter(path => path === "app-switcher").length, 1)
+    const lists = ["users", "appUsers", "ssoSessions", "voiceModels", "accounts", "hubProviders"]
+    for (const id of lists) assert.equal(get(id).textContent, messages.loading, id)
+    await finish()
+    for (const id of lists) assert.ok(!get(id).textContent.includes(messages.loading), id)
     assert.match(get("users").textContent, /Ann/)
-    assert.equal(get("accounts").textContent, "")
-    // Without the projects a user form would drop the project roles, so the list stays empty.
-    const other = await dashboard(t, runtime)
-    await other.finish({ projects: { error: "refused", status_code: 400 } })
-    assert.equal(other.get("users").textContent, "")
-    assert.match(other.get("voiceModels").textContent, /Clear voice/)
-  })
+    assert.match(get("voiceModels").textContent, /Clear voice/)
+    assert.equal(get("ssoSessions").textContent, messages.idp_no_sessions)
+    assert.equal(get("newConnection").disabled, false)
+    assert.equal(window.document.querySelector("#projectIds option").value, "default")
+  }
+})
 
-  test(runtime + " dashboard updates an installed stack and keeps looking while Core restarts", async t => {
-    const { get, messages, finish, window, waiting, open, pass } = await dashboard(t, runtime)
-    // The card looks again after five seconds. A button shows its result for 1.5 seconds, and the page is not read during that time.
-    const timers = [], later = window.setTimeout.bind(window)
-    window.setTimeout = (work, ms) => ms === 5000 ? -timers.push(work) : later(work, ms === 1500 ? 0 : ms)
-    const answerDialog = async choice => {
-      const dialog = window.document.querySelector(".blasto-dialog")
-      assert.equal(dialog.querySelector(".blasto-dialog-message").textContent, messages.stack_confirm_update.replace("{{version}}", "1.1.0"))
-      dialog.querySelector(choice).click()
-      await tick()
-      assert.equal(window.document.querySelector(".blasto-dialog"), null)
-    }
-    const stack = { known: true, installed: "1.0.0", target: "cloudflare", offered: "1.1.0", available: true, undo: "", connected: true, state: "idle",
-      step: "", problem: "", requested: "", automatic: false }
-    const show = extra => finish({ "update/stack": { ...stack, ...extra } })
-    // The first look fails, and the page finds the stack with its next read.
-    await finish({ "update/stack": { error: "restarting", status_code: 503 } })
-    assert.equal(get("stackCard").hidden, true)
-    open("system")
-    await show()
-    assert.deepEqual([get("stackCard").hidden, get("controlPlane").hidden, get("stackUpdate").disabled, get("stackAway").hidden, get("stackUndo").hidden],
-      [false, true, false, true, true])
-    get("stackUpdate").click()
-    await answerDialog(".btn-secondary")
-    assert.equal(waiting.length, 0) // canceling asks Core for nothing
-    get("stackUpdate").click()
-    assert.equal(waiting.length, 0)
-    await answerDialog("[type=submit]")
-    assert.equal(waiting.at(-1).method, "POST")
-    await show({ requested: "update" })
-    assert.equal(get("stackStatus").textContent, messages.stack_waiting)
-    assert.equal(get("stackUpdate").disabled, true)
-    for (let i = 0; i < 3; i++) { timers.pop()(); await finish({ "update/stack": { error: "restarting", status_code: 503 } }) }
-    timers.pop()()
-    await show({ state: "updating", step: "core" })
-    assert.equal(get("stackStatus").textContent, messages.stack_step_app.replace("{{app}}", "Blasto Core"))
-    timers.pop()()
-    await show({ installed: "1.1.0", available: false, undo: "1.0.0", problem: "" })
-    // Without a change the card is read again with the rest of the page, so a computer that comes back shows up.
-    for (let i = 0; i < 3; i++) await pass()
-    await show({ connected: false, undo: "1.0.0" })
-    assert.deepEqual([get("stackAway").hidden, get("stackUndo").disabled], [false, true])
-    for (let i = 0; i < 3; i++) await pass()
-    await show({ installed: "1.1.0", available: false, undo: "1.0.0" })
-    assert.equal(get("stackAway").hidden, true)
-    assert.deepEqual([get("stackUndo").hidden, get("stackUndo").disabled, get("stackUndo").textContent],
-      [false, false, messages.stack_undo.replace("{{version}}", "1.0.0")])
-    get("stackAutomatic").checked = true
-    get("stackAutomatic").dispatchEvent(new window.Event("change"))
-    assert.equal(waiting.at(-1).method, "PUT")
-    await finish({ "update/stack/settings": { error: "refused", status_code: 400 } })
-    assert.equal(get("stackAutomatic").checked, false)
-  })
+test("Dashboard keeps the parts that load when another one is refused", async t => {
+  const { get, finish } = await dashboard(t)
+  await finish({ "connections/catalog": { error: "refused", status_code: 400 } })
+  assert.match(get("users").textContent, /Ann/)
+  assert.equal(get("accounts").textContent, "")
+  // Without the projects a user form would drop the project roles, so the list stays empty.
+  const other = await dashboard(t)
+  await other.finish({ projects: { error: "refused", status_code: 400 } })
+  assert.equal(other.get("users").textContent, "")
+  assert.match(other.get("voiceModels").textContent, /Clear voice/)
+})
 
-  test(runtime + " dashboard polls sooner during a change, never twice at once and never while hidden", async t => {
-    const { open, paths, release, finish, pass, look, waiting } = await dashboard(t, runtime)
-    await finish()
-    const soon = { "updates/status": { ...idle, rollout: { ...idle.rollout, state: "rolling" } } }
-    const reads = () => paths().filter(path => path === "updates/status").length
-    open("system")
-    await finish()
-    for (const expected of [0, 0, 1]) { await pass(); assert.equal(reads(), expected) } // idle: every third pass
-    for (let i = 0; i < 5; i++) await pass()
-    assert.equal(reads(), 1) // a slow answer holds the next read back
-    await finish(soon)
+test("Dashboard updates an installed stack and keeps looking while Core restarts", async t => {
+  const { get, messages, finish, window, waiting, open, pass } = await dashboard(t)
+  // The card looks again after five seconds. A button shows its result for 1.5 seconds, and the page is not read during that time.
+  const timers = [], later = window.setTimeout.bind(window)
+  window.setTimeout = (work, ms) => ms === 5000 ? -timers.push(work) : later(work, ms === 1500 ? 0 : ms)
+  const answerDialog = async choice => {
+    const dialog = window.document.querySelector(".blasto-dialog")
+    assert.equal(dialog.querySelector(".blasto-dialog-message").textContent, messages.stack_confirm_update.replace("{{version}}", "1.1.0"))
+    dialog.querySelector(choice).click()
+    await tick()
+    assert.equal(window.document.querySelector(".blasto-dialog"), null)
+  }
+  const stack = { known: true, installed: "1.0.0", target: "cloudflare", offered: "1.1.0", available: true, undo: "", connected: true, state: "idle",
+    step: "", problem: "", requested: "", automatic: false }
+  const show = extra => finish({ "update/stack": { ...stack, ...extra } })
+  // The first look fails, and the page finds the stack with its next read.
+  await finish({ "update/stack": { error: "restarting", status_code: 503 } })
+  assert.equal(get("stackCard").hidden, true)
+  open("system")
+  await show()
+  assert.deepEqual([get("stackCard").hidden, get("controlPlane").hidden, get("stackUpdate").disabled, get("stackAway").hidden, get("stackUndo").hidden],
+    [false, true, false, true, true])
+  get("stackUpdate").click()
+  await answerDialog(".btn-secondary")
+  assert.equal(waiting.length, 0) // canceling asks Core for nothing
+  get("stackUpdate").click()
+  assert.equal(waiting.length, 0)
+  await answerDialog("[type=submit]")
+  assert.equal(waiting.at(-1).method, "POST")
+  await show({ requested: "update" })
+  assert.equal(get("stackStatus").textContent, messages.stack_waiting)
+  assert.equal(get("stackUpdate").disabled, true)
+  for (let i = 0; i < 3; i++) { timers.pop()(); await finish({ "update/stack": { error: "restarting", status_code: 503 } }) }
+  timers.pop()()
+  await show({ state: "updating", step: "core" })
+  assert.equal(get("stackStatus").textContent, messages.stack_step_app.replace("{{app}}", "Blasto Core"))
+  timers.pop()()
+  await show({ installed: "1.1.0", available: false, undo: "1.0.0", problem: "" })
+  // Without a change the card is read again with the rest of the page, so a computer that comes back shows up.
+  for (let i = 0; i < 3; i++) await pass()
+  await show({ connected: false, undo: "1.0.0" })
+  assert.deepEqual([get("stackAway").hidden, get("stackUndo").disabled], [false, true])
+  for (let i = 0; i < 3; i++) await pass()
+  await show({ installed: "1.1.0", available: false, undo: "1.0.0" })
+  assert.equal(get("stackAway").hidden, true)
+  assert.deepEqual([get("stackUndo").hidden, get("stackUndo").disabled, get("stackUndo").textContent],
+    [false, false, messages.stack_undo.replace("{{version}}", "1.0.0")])
+  get("stackAutomatic").checked = true
+  get("stackAutomatic").dispatchEvent(new window.Event("change"))
+  assert.equal(waiting.at(-1).method, "PUT")
+  await finish({ "update/stack/settings": { error: "refused", status_code: 400 } })
+  assert.equal(get("stackAutomatic").checked, false)
+})
+
+test("Dashboard polls sooner during a change, never twice at once and never while hidden", async t => {
+  const { open, paths, release, finish, pass, look, waiting } = await dashboard(t)
+  await finish()
+  const soon = { "updates/status": { ...idle, rollout: { ...idle.rollout, state: "rolling" } } }
+  const reads = () => paths().filter(path => path === "updates/status").length
+  open("system")
+  await finish()
+  for (const expected of [0, 0, 1]) { await pass(); assert.equal(reads(), expected) } // idle: every third pass
+  for (let i = 0; i < 5; i++) await pass()
+  assert.equal(reads(), 1) // a slow answer holds the next read back
+  await finish(soon)
+  await pass()
+  assert.equal(reads(), 1) // changing: every pass
+  await finish(soon)
+  await look(false)
+  for (let i = 0; i < 5; i++) await pass()
+  assert.equal(waiting.length, 0)
+  await look(true)
+  assert.equal(reads(), 1) // back in front: at once
+  await finish()
+  await pass()
+  assert.equal(reads(), 0)
+  // A schedule that runs within a minute counts as a change.
+  for (const [next, count] of [[30_000, 1], [3_600_000, 0]]) {
+    open("schedules")
+    await release({ "v1/schedules": { schedules: [schedule(next)] } })
     await pass()
-    assert.equal(reads(), 1) // changing: every pass
-    await finish(soon)
-    await look(false)
-    for (let i = 0; i < 5; i++) await pass()
-    assert.equal(waiting.length, 0)
-    await look(true)
-    assert.equal(reads(), 1) // back in front: at once
+    assert.equal(paths().filter(path => path === "v1/schedules").length, count, String(next))
     await finish()
-    await pass()
-    assert.equal(reads(), 0)
-    // A schedule that runs within a minute counts as a change.
-    for (const [next, count] of [[30_000, 1], [3_600_000, 0]]) {
-      open("schedules")
-      await release({ "v1/schedules": { schedules: [schedule(next)] } })
-      await pass()
-      assert.equal(paths().filter(path => path === "v1/schedules").length, count, String(next))
-      await finish()
-      // Leave the page, so the next case starts from an idle count.
-      open("general")
-    }
-  })
+    // Leave the page, so the next case starts from an idle count.
+    open("general")
+  }
+})
 
-  test(runtime + " dashboard puts the voice switch back when saving fails", async t => {
-    const { get, finish } = await dashboard(t, runtime)
-    await finish()
-    get("voiceEnabled").checked = true
-    const saved = get("voiceEnabled").onchange()
-    await Promise.all([finish({ "voice-models": { error: "refused", status_code: 400 } }), assert.rejects(saved, { message: "refused" })])
-    assert.equal(get("voiceEnabled").checked, false)
-  })
-}
+test("Dashboard puts the voice switch back when saving fails", async t => {
+  const { get, finish } = await dashboard(t)
+  await finish()
+  get("voiceEnabled").checked = true
+  const saved = get("voiceEnabled").onchange()
+  await Promise.all([finish({ "voice-models": { error: "refused", status_code: 400 } }), assert.rejects(saved, { message: "refused" })])
+  assert.equal(get("voiceEnabled").checked, false)
+})

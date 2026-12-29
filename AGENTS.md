@@ -47,7 +47,7 @@ node "$BLASTO/spec/contracts.mjs" check spec/service.blastospec ../vibe/spec/ser
 ## Blasto localization
 
 - Follow `spec/i18n.blastospec` on every PR. Put all user-visible copy, including validation and notifications, in both `agent_foreman/locales/{en,es}.json` catalogs with identical keys and placeholders.
-- Honor the saved preference, then Accept-Language or device locale, then English. Keep API fields additive. Keep Python and Worker templates synchronized.
+- Honor the saved preference, then Accept-Language or device locale, then English. Keep API fields additive. Edit the dashboard and sign-in page only in `blasto_node/dashboard.js` and `blasto_node/login.js`, which both runtimes serve. Keep other Python and Worker templates synchronized.
 - Use `agent_foreman.i18n` or the Worker date/time helpers and locale-aware Intl formatting. Never display raw ISO timestamps or hardcode English month names, clocks or locales in UI code.
 - Run `python -m unittest discover -s tests` and `cd cloudflare && npm run check:i18n`. Both must pass.
 
