@@ -7,6 +7,7 @@ import { alias } from "./fixtures/sql.mjs"
 const script = buildSync({
   stdin: { resolveDir: process.cwd(), contents: `
     import worker, { ForemanState } from "./src/index"
+    import { watchBlastoOps } from "./test/fixtures/blasto_fault.mjs"
     export default worker
     export class Fixture extends ForemanState {
       async fetch(request) {
@@ -57,16 +58,16 @@ const script = buildSync({
         }
         if (path === "/rules") {
           // How many rules one request asks, and how often it loads the stored state.
-          const { path, method, token } = await request.json(), { Instance } = WebAssembly, { read } = this.fleet
+          const { path, method, token } = await request.json(), { read } = this.fleet
           let asked = 0, loads = 0
           this.fleet.read = function () { loads++; return read.call(this) }
-          WebAssembly.Instance = function (...args) { asked++; return new Instance(...args) }
+          const restore = watchBlastoOps(() => { asked++ })
           try {
             const response = await super.fetch(new Request("https://core.blasto.dev/api/" + path, { method, body: method === "POST" ? "{}" : undefined,
               headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" } }))
             await response.text()
             return Response.json({ asked, loads, status: response.status })
-          } finally { WebAssembly.Instance = Instance; delete this.fleet.read }
+          } finally { restore(); delete this.fleet.read }
         }
         if (path === "/long") {
           // Characters of two units on every possible border between two stored parts.

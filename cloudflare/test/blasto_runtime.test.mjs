@@ -38,7 +38,12 @@ const real = await runtime(import.meta.dirname + "/../src/blasto-node.mjs")
 function instantiations(t) {
   const Original = WebAssembly.Instance
   const counter = { count: 0 }
-  WebAssembly.Instance = class extends Original { constructor(...args) { super(...args); counter.count++ } }
+  WebAssembly.Instance = class extends Original { constructor(...args) {
+    super(...args)
+    counter.count++
+    counter.memory = this.exports.memory
+    counter.initial = new Uint8Array(counter.memory.buffer).slice()
+  } }
   t.after(() => { WebAssembly.Instance = Original })
   return counter
 }
@@ -49,6 +54,48 @@ test("bridge returns Blasto output for valid operations", () => {
   assert.equal(real.invoke("host", "localhost.example"), "false")
   assert.equal(real.invoke("origin", "http://a-1.localhost:5173"), "true")
   assert.equal(real.invoke("origin", "https://evil.test"), "false")
+})
+
+test("the pinned WASI command has only the stack pointer as mutable global state", () => {
+  // WebAssembly.Module.exports does not include private globals. Check the
+  // global section itself so a compiler change requires revisiting reuse.
+  const bytes = readFileSync(new URL("../generated/blasto/program.wasm", import.meta.url))
+  let offset = 8 // magic and version
+  function unsigned() {
+    let value = 0, shift = 0
+    do {
+      value |= (bytes[offset] & 127) << shift
+      shift += 7
+    } while (bytes[offset++] & 128)
+    return value
+  }
+  const sections = new Map()
+  while (offset < bytes.length) {
+    const id = unsigned(), length = unsigned()
+    sections.set(id, bytes.subarray(offset, offset + length))
+    offset += length
+  }
+  // i32 mutable stack pointer, then the immutable i32 zero.
+  assert.equal(sections.get(6)?.toString("hex"), "027f01418080c0000b7f0041000b")
+  assert.ok(!sections.has(8), "no initialization function before the memory snapshot")
+})
+
+test("normal WASI returns restore the memory image and failed invocations retire it", t => {
+  const counter = instantiations(t)
+  const restored = () => {
+    const bytes = new Uint8Array(counter.memory.buffer)
+    assert.ok(Buffer.from(bytes.subarray(0, counter.initial.length)).equals(counter.initial))
+    assert.ok(bytes.subarray(counter.initial.length).every(value => value === 0))
+  }
+  assert.equal(real.invoke("host", "private-input.example"), "false")
+  restored()
+  assert.equal(real.invoke("route", "GET /api/capabilities"), "capabilities")
+  restored()
+  assert.equal(counter.count, 1)
+  assert.throws(() => real.invoke("route", "GET /api/capabilities", 0), /exceeds 0 bytes/)
+  assert.equal(real.invoke("host", "localhost"), "true")
+  assert.equal(counter.count, 2)
+  restored()
 })
 
 test("bridge failure modes throw a distinct BlastoRuntimeError", async t => {

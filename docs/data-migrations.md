@@ -162,7 +162,13 @@ Run the load test from `cloudflare` after the migrated routes are integrated. It
 CORE_DIRECT_LOAD=1 node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit test/direct_load.test.mjs
 ```
 
-Set `MYSQL_TEST_URL` to a loopback MySQL 8 test schema configured for READ COMMITTED to include both database engines.
+Set `MYSQL_TEST_URL` to a loopback MySQL 8 test schema configured for READ COMMITTED to include both database engines. The mixed test waits up to 30 seconds after the last response for reverse-migration activity tickets to drain. A retained ticket fails the test.
+
+To measure the local Worker and database overhead separately, run the single-query control with the same disposable schema. It uses 100 clients over loopback, warms up for two seconds and samples `SELECT 1` for 15 seconds per engine. This diagnostic has no latency gate. Keep its results separate from the five-minute workload.
+
+```sh
+CORE_DIRECT_LOAD_CONTROL=1 node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-name-pattern 'single-query control' test/direct_load.test.mjs
+```
 
 ## Core to Vibe coding data
 

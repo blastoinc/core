@@ -79,19 +79,13 @@ export function acquireDirectActivity(store: Store, kind: DirectActivity, expect
     if (decide("reverseFreezeStep", { intent: "admit", phase: before.phase }) !== "admit") throw unavailable("is no longer accepting direct activity")
     if (before.raw === undefined) {
       await store.atomic([...fenceForward(before), writeGate(undefined, { ...before.scope, state: "open" }), ticket])
-    } else if (store.dialect === "d1") {
-      // SQLite checks the gate and inserts the ticket in one statement.
-      const admitted = await store.run(insert + "SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM core_meta WHERE k=? AND v=?)",
-        [...params, REVERSE_FREEZE, before.raw])
-      if (admitted.changes !== 1) throw new Conflict("revision")
     } else {
-      // Concurrent admissions can share the open row. Only a phase change needs an exclusive lock.
-      if (!store.transaction) throw unavailable("requires a transaction for admission")
-      await store.transaction(async tx => {
-        const [gate] = await tx.query("SELECT v FROM core_meta WHERE k=? FOR SHARE", [REVERSE_FREEZE])
-        if (gate?.v !== before.raw) throw new Conflict("revision")
-        await tx.run(ticket.sql, params)
-      })
+      // Lock the matching row until the INSERT commits. MySQL needs an explicit
+      // locking read under READ COMMITTED. SQLite serializes the statement.
+      const lock = store.dialect === "mysql" ? " FOR SHARE" : ""
+      const admission = await store.run(insert + "SELECT ?,?,? FROM core_meta WHERE k=? AND v=?" + lock,
+        [...params, REVERSE_FREEZE, before.raw])
+      if (admission.changes !== 1) throw new Conflict("revision")
     }
     return id
   })
@@ -157,12 +151,13 @@ export function freezeDirect(store: Store, expected: ForwardIdentity, id: string
 
 /** Keep the ticket until the work and its waitUntil promises have completed. An uncertain result keeps it. */
 export async function withDirectActivity<T>(open: () => Promise<Store>, kind: DirectActivity, ctx: ExecutionContext,
-    execute: (tracked: ExecutionContext, uncertain: () => void, cancelled: () => void) => Promise<T>, expected?: ForwardIdentity): Promise<T> {
+    execute: (tracked: ExecutionContext, uncertain: () => void, cancelled: () => void) => Promise<T>, expected?: ForwardIdentity, shared?: Store): Promise<T> {
   const call = async <Result>(work: (store: Store) => Promise<Result>) => {
     const store = await open()
     try { return await work(store) } finally { await store.close() }
   }
-  const id = await call(store => acquireDirectActivity(store, kind, expected))
+  const acquire = (store: Store) => acquireDirectActivity(store, kind, expected)
+  const id = shared ? await acquire(shared) : await call(acquire)
   const pending = new Set<Promise<void>>()
   let unknown = false, completed = false
   const uncertain = () => { unknown = true }
@@ -178,9 +173,11 @@ export async function withDirectActivity<T>(open: () => Promise<Store>, kind: Di
       return typeof value === "function" ? value.bind(target) : value
     },
   })
-  const finish = async () => {
+  const finish = async (store?: Store) => {
     while (pending.size) await Promise.all(pending)
-    if (!unknown) await call(store => releaseDirectActivity(store, id))
+    if (unknown) return
+    if (store) await releaseDirectActivity(store, id)
+    else await call(db => releaseDirectActivity(db, id))
   }
   try {
     // Only a cancellation point between completed reads can report a safe early exit.
@@ -189,6 +186,6 @@ export async function withDirectActivity<T>(open: () => Promise<Store>, kind: Di
     return answer
   } finally {
     if (completed && pending.size) ctx.waitUntil(finish())
-    else if (completed) await finish()
+    else if (completed) await finish(shared)
   }
 }

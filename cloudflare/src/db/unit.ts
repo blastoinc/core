@@ -27,11 +27,35 @@ export type HeartbeatScope = { node: string, token: string }
 export type LeaseRecoveryScope = { nodes: string[], jobs: [project: string, task: string][] }
 export type WorkScope = { heartbeat?: HeartbeatScope; recovery?: LeaseRecoveryScope; scheduleId?: string; intake?: boolean }
 
-/** D1 batches reads in one call. At MySQL's READ COMMITTED isolation each SELECT gets its own snapshot. */
-async function readBatch(store: Store, selects: Statement[]): Promise<Found[][]> {
+type Select = Statement & { lookup?: Read }
+
+/** D1 batches reads in one call. On MySQL, combine lookups on the same table
+ * into one round trip without enabling multi-statements. Keep each projection
+ * and its key order, even when overlapping scopes select the same record.
+ * Revision locks remain separate and are always read first. */
+async function readBatch(store: Store, selects: Select[]): Promise<Found[][]> {
   if (store.dialect === "d1") return (await store.atomic(selects)).map(result => result.rows)
-  const rows: Found[][] = []
-  for (const { sql, params } of selects) rows.push(await store.query(sql, params))
+  const rows: Found[][] = selects.map(() => [])
+  const groups = new Map<string, number[]>()
+  selects.forEach(({ lookup }, index) => {
+    if (lookup) {
+      const group = groups.get(lookup.table) ?? []
+      group.push(index)
+      groups.set(lookup.table, group)
+    }
+  })
+  for (const [index, { sql, params, lookup }] of selects.entries()) {
+    const group = lookup && groups.get(lookup.table)
+    if (!lookup || !group || group.length === 1) {
+      rows[index] = await store.query(sql, params)
+    } else if (index === group[0]) {
+      const union = group.map(slot => "SELECT " + slot + " AS lookup_slot, t.* FROM " + lookup.table +
+        " t WHERE " + selects[slot].lookup!.where).join(" UNION ALL ")
+      const values = group.flatMap(slot => selects[slot].params ?? [])
+      const result = await store.query(union + " ORDER BY lookup_slot, " + KEYS[lookup.table].join(", "), values)
+      for (const { lookup_slot, ...record } of result) rows[Number(lookup_slot)].push(record)
+    }
+  }
   return rows
 }
 
@@ -353,7 +377,9 @@ export class Unit {
     const unit = new Unit(store, tools)
     const reads = shapes.flatMap(item => item.reads), intake = names.filter(name => name.startsWith("intake:"))
     const locks = [...new Set([...(tools.locks ?? []), ...intake])].sort()
-    const asked = (read: Read): Statement => ({
+    const asked = (read: Read): Select => ({
+      lookup: read.where && !read.columns && !read.order &&
+        ["core_secrets", "core_context", "core_meta", "core_settings"].includes(read.table) ? read : undefined,
       sql: "SELECT " + (read.columns ?? "*") + " FROM " + read.table + (read.where ? " WHERE " + read.where : "") +
         " ORDER BY " + (read.order ?? KEYS[read.table].join(", ")),
       params: read.params,
@@ -362,7 +388,7 @@ export class Unit {
     // MySQL reads in order at READ COMMITTED. Writes on either engine check the revisions that were read.
     const room = Number(ask("storeBatch", store.dialect))
     if (reads.length + locks.length && !(room >= 1)) throw new RangeError("no batch size for " + store.dialect)
-    const batches: Statement[][] = [[]]
+    const batches: Select[][] = [[]]
     // Read the locks first. At READ COMMITTED a lock read after its rows might already include a concurrent write
     // that the earlier SELECTs did not see.
     for (const together of [...locks.map(name => [{ sql: "SELECT revision FROM core_locks WHERE name=?", params: [name] }]),
@@ -448,7 +474,12 @@ export class Unit {
   }
 
   useIntake(owner: string) {
-    if (!this.intakeOwners.has(owner)) throw this.miss("intake:" + owner)
+    if (!this.intakeOwners.has(owner)) {
+      // A batch that triggers a task needs the same owner's trust settings.
+      // Load the two scopes in the same pass, after caller authorization.
+      if (!this.intakeTrustOwners.has(owner)) this.miss("intake-trust:" + owner)
+      throw this.miss("intake:" + owner)
+    }
   }
 
   useIntakeTrust(owner: string) {

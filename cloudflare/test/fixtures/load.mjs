@@ -30,7 +30,7 @@ export async function runLoad(actions, { concurrency = 100, duration = 300_000 }
         body = await response.arrayBuffer()
         status = response.status
       } catch (error) {
-        const code = error?.cause?.code ?? error?.name
+        const code = error?.cause?.code ?? (typeof error?.code === "string" ? error.code : error?.name)
         action.firstTransport ??= { elapsedMs: Math.ceil(performance.now() - began),
           code: typeof code === "string" && /^[A-Za-z0-9_]+$/.test(code) ? code : "unknown" }
       }
