@@ -9,6 +9,11 @@ import { idpManages, idpRoute } from "./identity.blasto";
 import { mailRoute } from "./mail.blasto";
 import { connectorRoute } from "./connectors.blasto";
 import { intakePath, intakeRoute } from "./intake.blasto";
+import { workspaceAction } from "./workspaces.blasto";
+import { remoteRoute } from "./remote.blasto";
+import { browserRouteFields } from "./browser.blasto";
+import { rolloutRouteFields } from "./rollouts.blasto";
+import { componentRoute, stackRoute, updateRoute } from "./updates.blasto";
 
 export function ephemeral(): string { return "git_checkout sdk_cache build_cache browser_runtime scratch_tmp"; }
 export function durable(): string { return "bot_attachment bot_icon conversation_snapshot context_checkpoint build_artifact audit_log workspace_backup"; }
@@ -374,6 +379,35 @@ export function storeRoute(value: string): string {
     const name = parts[3] ?? "";
     if (method === "GET" && group === "state" && name === "checkpoints" && parts.length === 6 &&
         alnum(parts[4] ?? "", "_.:-") && parts[5] === "latest") { return "storage-io"; }
+    if (group === "workspaces" && workspaceAction(method, parts) !== "") { return "workspaces"; }
+    if (group === "browser") {
+        const browser = browserRouteFields(method + " " + path);
+        if ((browser.get("known") ?? "false") === "true") {
+            return method === "GET" && (parts[5] ?? "") === "stream" ? "browser-stream" : "browser";
+        }
+    }
+    if (group === "trust" && name !== "") { return "trust"; }
+    if (group === "update" && stackRoute(method + " " + path) !== "") { return "stack-update"; }
+    if (group === "update") {
+        const update = updateRoute(method + " " + path);
+        if (update === "start") { return "update-write"; }
+        if (method === "GET" && update !== "") { return "update-read"; }
+    }
+    if (componentRoute(method + " " + path.stripPrefix("/api/"))) {
+        return method === "GET" ? "component-read" : "component-write";
+    }
+    if (group === "updates") {
+        const rollout = rolloutRouteFields(method + " " + path.stripPrefix("/api/updates/"));
+        if ((rollout.get("route") ?? "") !== "") { return "worker-updates"; }
+    }
+    if ((method === "POST" && path === "/api/connectors/1password/configure") ||
+        (method === "DELETE" && path === "/api/connectors/1password")) { return "remote"; }
+    if (group === "remote-sessions") {
+        if (parts.length === 3 && (method === "GET" || method === "POST")) { return "remote"; }
+        if (!alnum(name, "_.-")) { return "later"; }
+        const step = remoteRoute(method + " " + parts.slice(4, parts.length).join("/"));
+        return step === "404" || step === "405" ? "later" : "remote";
+    }
     if (name === "") { return "later"; }
     if (group === "connections" && name === "oauth" && parts.length === 6 && alnum(parts[4] ?? "", "_")) {
         const stage = parts[5] ?? "";
@@ -466,6 +500,11 @@ export function dashboardNext(value: string): string {
 /// Routes in the authentication unit use the shared auth lock and do not load connection secrets.
 export function storeAuthRuntime(route: string): boolean {
     return ["account", "identity", "identity-admin", "sso", "github-browser", "qr", "access", "recovery", "profile"].includes(route);
+}
+
+/// These routes commit Trust's admission before an external provider can act.
+export function storeProviderAdmission(route: string): boolean {
+    return ["github-pulls", "vcs", "hub-provider", "update-write", "component-write"].includes(route);
 }
 
 /// Connector and AI settings that can be answered with stored state. Provider requests and
