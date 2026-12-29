@@ -64,6 +64,9 @@ class IsolatedCliHomeTests(unittest.TestCase):
             "SSH_AUTH_SOCK": "/tmp/ssh-agent.sock",
             "AWS_SECRET_ACCESS_KEY": "host-aws",
         }, clear=False))
+        # Use the fixture home even when the test runner has a separate CLI login directory.
+        for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"):
+            os.environ.pop(name, None)
 
     def _secrets(self, owner_user_id="owner", host_cli_login=True):
         secrets = TaskSecrets({})

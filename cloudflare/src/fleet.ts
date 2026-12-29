@@ -1323,7 +1323,7 @@ export class Fleet {
     const vault = this.connections("", uid)
     const endpoint = new URL("/api/tasks/submit", url)
     const execute = async () => {
-      if (options) this.state.useIntake?.(uid)
+      if (options) await this.state.useIntake?.(uid)
       const { s } = this.read()
       this.restore(s)
       const saved = s.intake?.[key] ?? {}

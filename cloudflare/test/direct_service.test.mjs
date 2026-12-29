@@ -176,13 +176,32 @@ for (const [backend, skip] of backends) test("intake integration attachment on "
 })
 
 for (const [backend, skip] of backends) test("intake integration checkpoints on " + backend, { skip, timeout: 120_000 }, async t => {
-  const { run, database } = await intakeFixture(t, backend)
+  const { run, database, sql } = await intakeFixture(t, backend)
   await verifyIntakeMove(run)
   const token = (await database("/api/nodes/tokens", { method: "POST", body: {} })).body.token
   assert.equal((await database("/api/nodes/register", { method: "POST", token, body: { node_id: "checkpoint-node", providers: ["codex"] } })).status, 200)
   assert.equal((await database("/api/tasks/submit", { method: "POST", body: { id: "checkpoint-fixture", prompt: "Save progress" } })).status, 200)
   const claimed = await database("/api/nodes/checkpoint-node/claim", { method: "POST", token, body: {} })
   assert.equal(claimed.body.task.task_id, "checkpoint-fixture")
+  // An unavailable chunk of historical audit data must not stall reporting.
+  // An overlapping stream must still add exactly one new audit entry.
+  const pointer = "chunks:" + "a".repeat(64) + ":1"
+  const audit = () => sql("SELECT id,data FROM core_audit WHERE kind='trust' AND user_id='owner' ORDER BY id")
+  await sql("INSERT INTO core_audit (user_id,kind,created_at,data) VALUES ('owner','trust',?,?)", [Date.now(), pointer])
+  try {
+    const before = await audit(), lease = claimed.body.lease_id
+    const body = { lease_ids: [lease], streams: { [lease]: [{ type: "tool_call", name: "fixture" }] } }
+    for (let report = 0; report < 2; report++) {
+      const heartbeat = await database("/api/nodes/checkpoint-node/heartbeat", { method: "POST", token, body })
+      assert.equal(heartbeat.status, 200, JSON.stringify(heartbeat.body))
+      assert.deepEqual(heartbeat.body.lease_ids, [lease])
+    }
+    const after = await audit()
+    assert.deepEqual(after.slice(0, -1), before)
+    assert.equal(JSON.parse(after.at(-1).data).action, "tool.call")
+  } finally {
+    await sql("DELETE FROM core_audit WHERE kind='trust' AND user_id='owner' AND data=?", [pointer])
+  }
   const scope_id = "default:checkpoint-fixture", checkpoint = "/api/state/checkpoints"
   const data = { scope_id, lease_id: claimed.body.lease_id, diff: "Progress survives a retry." }
   assert.equal((await database(checkpoint, { method: "POST", token, body: { ...data, lease_id: "incorrect" } })).status, 401)
@@ -1005,11 +1024,10 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
     assert.deepEqual([deleted.status, deleted.body.status, deleted.body.previous_status], [200, "deleted", "running"])
   })
 
-  await t.test("a route that has not moved is refused and changes nothing", async () => {
+  await t.test("unsupported methods and unknown routes cannot mutate the database", async () => {
     const before = await sql("SELECT task_id, status, revision FROM core_jobs ORDER BY task_id")
-    for (const [path, request] of [["/api/projects", { method: "POST", body: {} }],
-      ["/api/control", { method: "POST", body: { action: "pause" } }],
-      ["/api/jobs/d-1", { method: "DELETE" }]])
+    for (const [path, request] of [["/api/unknown", { method: "POST", body: {} }],
+      ["/api/control", { method: "DELETE" }], ["/api/jobs/d-1", { method: "DELETE" }]])
       assert.deepEqual(await database(path, request), { status: 503, retry: "5", body: unavailable }, path)
     assert.deepEqual(await sql("SELECT task_id, status, revision FROM core_jobs ORDER BY task_id"), before)
   })
@@ -1580,6 +1598,9 @@ for (const [backend, skip] of backends) test("reverse draining stops new direct 
   const read = await database("/api/jobs/guarded-task")
   assert.equal(read.status, 200)
   assert.deepEqual(await active(), [])
+  const disconnected = await database("/api/jobs/guarded-task", { headers: { "X-Fixture-Disconnected": "1" } })
+  assert.equal(disconnected.status, 499)
+  assert.deepEqual(await active(), [])
   const interrupted = await database("/api/tasks/submit", { method: "POST", headers: { "X-Fixture-Interrupted-Upload": "1" } })
   assert.equal(interrupted.status, 499)
   assert.deepEqual(await active(), [])
@@ -1976,4 +1997,45 @@ for (const [backend, skip] of backends) test("sign-in and account state stay con
     assert.equal(linkedSession.coreUrl, origin)
     assert.ok(linkedSession.tokens.accessToken)
   })
+})
+
+for (const [backend, skip] of backends) test("direct project, fleet, job and synced commands on " + backend, { skip }, async t => {
+  const { sql, run, database, late, mark } = await pair(t, backend, { ttl: "120" })
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox", "core_job_archive"])
+    await sql("DELETE FROM " + table)
+  const moved = await run("--skip-backup")
+  assert.equal(moved.code, 0, moved.lines.join("\n"))
+  assert.equal((await mark())[0]?.state, "verified")
+  const write = async (path, body = {}, method = "POST") => {
+    const result = await database(path, { method, body })
+    assert.equal(result.status, 200, path + " " + JSON.stringify(result.body))
+    return result.body
+  }
+  for (const path of ["/api/config", "/api/health/fleet", "/api/nodes", "/api/toolchains", "/api/help/docs",
+      "/api/context/system", "/api/tenants/me", "/api/projects/shared", "/api/email/status", "/api/setup/walkthrough",
+      "/api/secrets", "/api/license/status", "/.well-known/apple-app-site-association", "/.well-known/assetlinks.json"]) {
+    const response = await database(path)
+    assert.equal(response.status, 200, path + " " + JSON.stringify(response.body).slice(0, 160))
+  }
+  const project = "direct-test", query = "?project=" + project
+  await write("/api/projects", { id: project, name: "Example", repos: ["demo/product"] })
+  await write("/api/projects/" + project, { name: "Renamed" }, "PUT")
+  assert.equal((await late("/api/projects")).body.projects.find(p => p.id === project).name, "Renamed")
+  await write("/api/tasks/submit" + query, { id: "fresh", prompt: "First" })
+  await write("/api/jobs/fresh/append" + query, { text: "Second" })
+  for (const action of ["pause", "resume", "stop", "delete"]) await write("/api/jobs/fresh/" + action + query)
+  assert.equal((await late("/api/jobs/fresh" + query)).body.status, "deleted")
+  const sync = (jobs, ack = []) => write("/api/sync/heartbeat", { project, worker: "remote",
+    heartbeat: new Date().toISOString(), state: { version: "0.2.2", max_jobs: 2, paused: false, jobs, providers: {} }, events: [], ack })
+  const jobs = [{ task_id: "copied", status: "waiting", prompt: "Synced" }]
+  await sync(jobs)
+  await write("/api/control", { action: "pause" })
+  await write("/api/control", { action: "resume" })
+  await write("/api/jobs/copied/append" + query, { text: "Synced addition" })
+  const result = await sync(jobs)
+  assert.deepEqual(result.commands.map(item => item.action), ["pause", "resume"])
+  assert.equal(result.appends[0].text, "Synced addition")
+  assert.equal((await sync(jobs, [...result.commands, ...result.appends].map(item => item.id))).commands.length, 0)
+  await write("/api/jobs/copied/delete" + query)
+  assert.equal((await late("/api/jobs/copied" + query)).body.status, "deleted")
 })

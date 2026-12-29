@@ -7,6 +7,10 @@ import { scheduleAction } from "./schedules.blasto";
 import { accessHandles } from "./access.blasto";
 import { qrRoute } from "./auth.blasto";
 import { idpManages, idpRoute } from "./identity.blasto";
+import { contextRoute } from "./context.blasto";
+import { licenseRoute } from "./licensing.blasto";
+import { tenantRoute } from "./tenants.blasto";
+import { nodeRoute } from "./fleet.blasto";
 import { mailRoute } from "./mail.blasto";
 import { connectorRoute } from "./connectors.blasto";
 import { intakePath, intakeRoute } from "./intake.blasto";
@@ -565,6 +569,24 @@ export function storeServes(value: string): string {
     return isFlag(m, "/frozen") && yes(m, "/frozen") && isFlag(m, "/same") && yes(m, "/same") ? "database" : "unavailable";
 }
 
+/// Choose a command for a sync worker after the shared job access check.
+export function storeSyncCommand(value: string): string {
+    const m = parsed(value);
+    const action = text(m, "/action");
+    if (yes(m, "/control")) {
+        if (action === "max_jobs") { return whole(m, "/max_jobs", 0) > 0 ? "control" : "invalid"; }
+        return ["pause", "resume"].includes(action) ? "control" : "invalid";
+    }
+    if (action === "append") {
+        if (!yes(m, "/has_text")) { return "invalid"; }
+        return text(m, "/status") === "waiting" ? "append" : "conflict";
+    }
+    if (action === "answer") {
+        return yes(m, "/has_answer") && text(m, "/status") === "needs_human" ? "answer" : "invalid";
+    }
+    return ["pause", "resume", "stop", "delete"].includes(action) ? "task" : "invalid";
+}
+
 /// Which of Core's routes the database answers yet. They move to the database in groups, and one
 /// that has not moved is refused with 503, never sent to the Durable Object. The first group is
 /// the life of a job, and the answer names the route: "token" for a new worker token, "register",
@@ -583,6 +605,19 @@ export function storeRoute(value: string): string {
     if (method === "GET" && path === "/api/projects") { return "projects"; }
     if (method === "POST" && path === "/api/sync/heartbeat") { return "sync-heartbeat"; }
     const call = method + " " + path;
+    if (method === "GET" && ["/.well-known/apple-app-site-association", "/.well-known/assetlinks.json",
+        "/api/capabilities", "/api/help/docs"].includes(path)) { return "info"; }
+    if (call === "POST /api/help/ask") { return "help"; }
+    if (licenseRoute(call) !== "missing") { return "license"; }
+    if (tenantRoute(call) !== "") { return "tenant"; }
+    if (path === "/api/context/system" || path.startsWith("/api/context/system/")) {
+        const action = path === "/api/context/system" ? "" : path.stripPrefix("/api/context/system/");
+        return contextRoute(method + " " + action) === "missing" ? "later" : "context";
+    }
+    if (["GET /api/config", "PUT /api/config", "GET /api/nodes", "GET /api/toolchains",
+        "GET /api/health/fleet", "POST /api/review", "POST /api/projects"].includes(call)) { return "fleet"; }
+    if (call === "POST /api/control") { return "control"; }
+    if (nodeRoute(method, path) !== "") { return "fleet"; }
     const identity = idpRoute(call);
     if (identity === "introspect") { return "introspect"; }
     if (identity !== "") { return "identity"; }
@@ -590,6 +625,7 @@ export function storeRoute(value: string): string {
     if (qrRoute(call) !== "") { return "qr"; }
     if (accessHandles(path)) { return "access"; }
     if (["forgot", "reset", "verify-request", "verify-confirm"].includes(mailRoute(call))) { return "recovery"; }
+    if (mailRoute(call) !== "") { return "mail"; }
     if (["GET /", "GET /security", "GET /api/auth/settings", "POST /auth/setup", "POST /auth/login", "POST /auth/logout",
          "POST /api/auth/password", "POST /api/auth/providers", "POST /api/auth/token"].includes(call)) { return "account"; }
     if (["GET /auth/github/login", "GET /auth/github/callback", "POST /auth/github/callback"].includes(call)) { return "github-browser"; }
@@ -621,6 +657,18 @@ export function storeRoute(value: string): string {
     const name = parts[3] ?? "";
     if (method === "GET" && group === "state" && name === "checkpoints" && parts.length === 6 &&
         alnum(parts[4] ?? "", "_.:-") && parts[5] === "latest") { return "storage-io"; }
+    if (group === "secrets" && ((parts.length === 3 && ["GET", "POST"].includes(method)) ||
+        (parts.length === 4 && ((method === "GET" && name === "match") ||
+        (method === "DELETE" && alnum(name, "_.-")))))) { return "remote"; }
+    if (alnum(name, "_.-")) {
+        if (parts.length === 4 && group === "projects" && method === "PUT") { return "fleet"; }
+        if (parts.length === 5 && method === "POST") {
+            if (group === "workers" && parts[4] === "recover") { return "fleet"; }
+            if (group === "jobs" && ["pause", "resume", "stop", "delete", "answer", "append"].includes(parts[4])) {
+                return "job-command";
+            }
+        }
+    }
     if (group === "workspaces" && workspaceAction(method, parts) !== "") { return "workspaces"; }
     if (group === "browser") {
         const browser = browserRouteFields(method + " " + path);

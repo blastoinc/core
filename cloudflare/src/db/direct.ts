@@ -26,10 +26,12 @@ import { licenseKeys } from "./license_keys"
 import { carriesUpdateReport } from "../worker_updates"
 import { publishOutbox, type QueuedOutbox } from "./outbox_queue"
 import { workOn } from "./request"
+import { storeQueue } from "./store_queue"
 import { withDirectActivity } from "./reverse_freeze"
 import { reverseSource } from "./reverse_source"
 import { databaseSso } from "./sso"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
+import { commandStore } from "./sync_workers"
 import { syncHeartbeat } from "./sync_service"
 import { openLocalObjects } from "./objects"
 import { authorizeCheckpoint } from "./checkpoints"
@@ -59,6 +61,30 @@ type Refusal = { error?: StorageUnavailable }
 const jobWaits = new DirectJobWaits(poll => Number(decide("dashboardTiming", { route: "job", poll })))
 const CONNECTION_LIST_SECTIONS = ["cred:owner", "cred:users", "cred:user_preferences", "cred:preferred_language",
   "cred:mfa_sessions", "cred:mfa_policy", "cred:gh_app"]
+// Parallel claims on a cold isolate should read the common sections together. Unit still
+// discovers optional provider and per-user keys on demand and checks every write revision.
+const LEASE_SECTIONS = ["cred:owner", "cred:users", "cred:preferred_language", "doc:config", "doc:projects",
+  "doc:tokens", "doc:nodes", "doc:queues", "doc:worker_updates", "doc:recoveries", "doc:workspaces", "doc:trust"]
+// Parallel claims on the same isolate would otherwise all read the same queue head.
+const leaseWrite = storeQueue()
+
+// Keep short requests from opening a connection each while a hot project
+// revision is contended. Separate readers from writers so a retrying write
+// cannot hold up the next read. Never queue waits, streams or provider calls.
+const reads = storeQueue(4), reports = storeQueue(4)
+
+// Only static sections. Caller-specific records must be discovered from the
+// authenticated identity for this transaction, never from another request.
+const READ_SECTIONS: Partial<Record<string, string[]>> = {
+  claim: LEASE_SECTIONS,
+  complete: LEASE_SECTIONS,
+  job: [...CONNECTION_LIST_SECTIONS, "doc:config"],
+  heartbeat: ["cred:owner", "cred:users", "cred:user_preferences", "cred:preferred_language", "cred:gh_app",
+    "cred:storage", "doc:trust", "doc:recoveries", "doc:tokens", "doc:config", "doc:projects", "doc:queues",
+    "doc:config_version", "doc:paused"],
+  telemetry: ["cred:owner", "cred:users", "cred:user_preferences", "cred:mfa_sessions", "cred:mfa_policy",
+    "cred:gh_app", "doc:trust_global", "doc:user_configs", "doc:queues", "cred:storage"],
+}
 type OAuthReceipt<Pending> = { key: string; pending: Pending }
 type DeferredRequest = {
   effects: ReturnType<typeof requestEffects>
@@ -132,14 +158,14 @@ async function readBody(request: Request) {
  * answers 503 and nothing is written.
  */
 async function respond(request: Request, env: Env, exec: ExecutionContext, kind: string,
-    reader = { user: "" }, deferred?: DeferredRequest, acceptWorkspace?: (execution: WorkspaceExecution) => void): Promise<Response> {
+    reader: { user: string, store?: Store } = { user: "" }, deferred?: DeferredRequest, acceptWorkspace?: (execution: WorkspaceExecution) => void): Promise<Response> {
   const body = kind !== "telemetry" && request.body ? await readBody(request) : undefined
   let telemetryBody: Promise<ArrayBuffer | undefined> | undefined
   const withBody = (bytes?: ArrayBuffer) => new Request(request.url, {
     method: request.method, headers: request.headers, body: bytes?.slice(0),
   })
   if (kind === "secrets") await renewSecrets(request, env, body)
-  const store = await openStore(env)
+  const store = reader.store ?? await openStore(env)
   const auth = authEffects(store)
   const broker = kind === "sso" || kind === "github-browser" ? databaseSso(store) : undefined
   const githubBrowser = kind === "github-browser" && broker ? databaseGithubBrowser(store, broker.effects) : undefined
@@ -373,6 +399,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
         subscribe: (project: string) => { subscribed = project; return new Response(null) },
         dashboard: (url: URL, project: string, current: string, lang: string, readable: (project: string) => boolean, settings: boolean) =>
           dashboard(store, fleet, url, project, current, lang, readable, settings),
+        ...(kind === "control" || kind === "job-command" ? { commands: commandStore(store, unit) } : {}),
         sync: (body: Heartbeat, owner: MailState, notify: Notify, current: string, lang?: Language) =>
           syncHeartbeat(store, unit, fleet, body, owner, notify, current, lang),
         async jobDetail(project: string, id: string, current: string) {
@@ -448,9 +475,10 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       subscription = subscribed
       last = fleet
       return answer
-    }, { scheduleId, heartbeat, intake: kind === "telemetry" || kind === "intake" }, signIn ? ["sso"] : [], !signIn, connectionList ? CONNECTION_LIST_SECTIONS : [])
+    }, { scheduleId, heartbeat, intake: kind === "telemetry" || kind === "intake" }, signIn ? ["sso"] : [], !signIn,
+      connectionList ? CONNECTION_LIST_SECTIONS : kind === "heartbeat" && !heartbeat ? [] : READ_SECTIONS[kind])
     const attempt = async () => {
-      const answer = await run()
+      const answer = kind === "claim" || kind === "complete" ? await leaseWrite(env, run) : await run()
       if (!(answer instanceof Response)) {
         if (answer.admitted) deferred!.admitted = true
         throw answer.pause
@@ -474,7 +502,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
   } finally {
     await auth.release().catch(() => console.error("cannot release owner setup claim"))
     await broker?.release().catch(() => console.error("cannot release broker policy claim"))
-    await store.close()
+    if (!reader.store) await store.close()
   }
 }
 
@@ -501,25 +529,50 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   if (kind === "later" || kind === "move") return storageFailure(new StorageUnavailable(request.method + " " + url.pathname + " is not answered from the database yet"))
   try {
     if (kind === "reverse-source") return await reverseSource(request, env)
-    return await withDirectActivity(() => openStore(env), "request", exec, (tracked, uncertain, cancelled) =>
-      admittedRequest(request, env, tracked, kind, url, cancelled).catch(error => {
+    // Keep admission, the handler and release alive on a dropped client. Without
+    // waitUntil the runtime can cancel the request after the ticket was committed.
+    const queue = kind === "introspect" || kind === "job" ? reads :
+      kind === "heartbeat" || kind === "telemetry" ? reports : undefined
+    const run = () => directRequest(request, env, exec, kind, url, !!queue)
+    const work = queue ? queue(env, run) : run()
+    exec.waitUntil(work.then(() => {}, () => {}))
+    return await work
+  } catch (error) {
+    return directFailure(error)
+  }
+}
+
+async function directRequest(request: Request, env: Env, exec: ExecutionContext, kind: string, url: URL, short: boolean) {
+  // Short operations can use one connection for admission, work and release.
+  // A wait or stream must not hold a database connection between polls.
+  const shared = short ? await openStore(env) : undefined
+  try {
+    return await withDirectActivity(() => openStore(env), "request", exec, async (tracked, uncertain, cancelled) => {
+      try {
+        if (request.signal.aborted) {
+          cancelled()
+          request.signal.throwIfAborted()
+        }
+        return await admittedRequest(request, env, tracked, kind, url, cancelled, shared)
+      } catch (error) {
         if (error instanceof InterruptedUpload) {
           cancelled()
           throw error.cause
         }
         if (error instanceof StorageUnavailable && error.cause !== undefined) uncertain()
         return directFailure(error)
-      }))
-  } catch (error) {
-    return directFailure(error)
+      }
+    }, undefined, shared)
+  } finally {
+    await shared?.close()
   }
 }
 
-async function admittedRequest(request: Request, env: Env, exec: ExecutionContext, kind: string, url: URL, cancelled: () => void) {
+async function admittedRequest(request: Request, env: Env, exec: ExecutionContext, kind: string, url: URL, cancelled: () => void, store?: Store) {
   if (kind === "job" || kind === "job-wait") {
     const task = url.pathname.split("/")[3] ?? ""
     return await jobWaits.answer(url.searchParams, task, () => openStore(env), async () => {
-      const reader = { user: "" }
+      const reader = { user: "", store }
       const response = await respond(request, env, exec, "job", reader)
       return { response, user: reader.user }
     }, request.signal, cancelled)
@@ -548,7 +601,7 @@ async function admittedRequest(request: Request, env: Env, exec: ExecutionContex
     const response = await respond(request, env, exec, kind, undefined, undefined, execution => { accepted.execution = execution })
     return accepted.execution ? await finishWorkspaceExecution(env, accepted.execution) : response
   }
-  return respond(request, env, exec, kind)
+  return respond(request, env, exec, kind, { user: "", store })
 }
 
 function directFailure(error: unknown) {

@@ -106,7 +106,7 @@ The target accepts restricted staging, verification and application requests thr
 
 Set the Worker variable `BLASTO_SERVE_FROM` to `database` to answer from the database. Core then checks three things: the variable, the mark, and that the Durable Object is still frozen by the same freeze. If one of them fails, every request answers `503` with `{"error":"storage_unavailable"}`. Core never switches back by itself. The correct procedure for going back depends on which store last accepted writes. A Worker that was serving the database checks again every 30 seconds, so it stops within half a minute of a thaw.
 
-Keep this setting off in production until the full migration is ready. Database mode serves worker and job routes, Core browser and GitHub sign-in, account recovery, accounts and access settings, MFA, QR, OpenID Connect, broker sign-in, dashboard data, sync heartbeats and the event stream. Routes still being moved answer `503`. The steps of the move work in both modes.
+Keep this setting off in production until the full migration is ready. Database mode serves worker and job routes, Core browser and GitHub sign-in, account recovery, accounts and access settings, MFA, QR, OpenID Connect, broker sign-in, dashboard data, sync heartbeats and the event stream. The compiled route audit covers implemented Worker API routes, including project and fleet changes, sync commands, mail, context, licensing and tenant settings. Unmapped routes answer `503`. The steps of the move work in both modes.
 
 
 In database mode, `GET /api/state` and `GET /api/workers` accept an optional `limit` from 1 to 100. Follow the `Link` response header for the next page. The state page limits jobs, and its counts describe those jobs. Requests without pagination parameters get the full response. Authorized event streams reconnect after 55 seconds. Job waits use the existing `after` revision and `wait` parameters.
@@ -153,6 +153,22 @@ If you run Cloudflare Containers, keep the existing ContainerWorker binding and 
 **The backup.** The files are under `cutover/<Durable Object ID>/<freeze time>/` in the object store. `manifest.json` lists them, with the rows and SHA-256 of every table. Each export writes its files into a folder of its own and replaces `manifest.json` last, so an export that fails leaves the one before it readable. Files that `manifest.json` no longer lists belong to an earlier export and can be deleted. The table `cutover_live` holds what was only in memory at the freeze: the text agents were writing and the last report of each sync worker. Each file holds lines of JSON and is encrypted with AES-256-GCM. Its first 12 bytes are the nonce. The key is derived from the migration secret with HKDF-SHA-256, the salt in the manifest and the label `blasto-core-cutover-backup`. Keep the secret for as long as you keep the backup.
 
 The forward copy includes `foreman_checkpoints` from the previous database. Current checkpoints keep their owner and payload when the backend changes. Older records are preserved without assigning an owner when the original table has none. Checkpoint history is included in the encrypted backup manifest.
+
+## Local database load test
+
+Run the load test from `cloudflare` after the migrated routes are integrated. It creates a local Durable Object, copies more than 5.44 MiB of synthetic state, adds 10,000 archived jobs and runs 100 clients for five minutes per database. The test logs latency and HTTP status counts for introspection, job reads, heartbeats and telemetry. A separate fixture checks that 50 workers claim 200 jobs once while respecting worker and project limits. Another overlaps submission, heartbeat, completion, revocation and lease recovery, then checks that the previous workers cannot complete reassigned jobs. The test deletes fixture data. Use a disposable MySQL schema. A passing run requires zero unexpected responses and p95 below 200 ms for introspection and 300 ms for job reads on each engine.
+
+```sh
+CORE_DIRECT_LOAD=1 node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit test/direct_load.test.mjs
+```
+
+Set `MYSQL_TEST_URL` to a loopback MySQL 8 test schema configured for READ COMMITTED to include both database engines. The mixed test waits up to 30 seconds after the last response for reverse-migration activity tickets to drain. A retained ticket fails the test.
+
+To measure the local Worker and database overhead separately, run the single-query control with the same disposable schema. It uses 100 clients over loopback, warms up for two seconds and samples `SELECT 1` for 15 seconds per engine. This diagnostic has no latency gate. Keep its results separate from the five-minute workload.
+
+```sh
+CORE_DIRECT_LOAD_CONTROL=1 node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-name-pattern 'single-query control' test/direct_load.test.mjs
+```
 
 ## Core to Vibe coding data
 

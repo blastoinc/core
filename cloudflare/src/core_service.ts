@@ -182,6 +182,7 @@ export interface Host {
   sync(body: Heartbeat, owner: MailState, notify: Notify, current: string, lang?: Language): Response | Promise<Response>
   stopSynced(current: string, stop: Record<string, string>): void | Promise<void>
   snapshot(prefix: string, current: string): any
+  commands?: ReturnType<typeof import("./db/sync_workers").commandStore>
   enqueue(worker: string, kind: string, data: object): any
   /** In place of sending a notification at once: a host that sends it after its change is saved. */
   notify?: Notify
@@ -779,7 +780,7 @@ export class CoreService {
         this.host.broadcast(path.startsWith("/api/jobs/") || path === "/api/tasks/submit" || path === "/api/review" ? pid : undefined)
       if (res && (!res.ok || path !== "/api/control")) return res
       if (!admin) return failure(401)
-      return this.legacy(prefix, path, get, post, body, current)
+      return await this.legacy(prefix, path, get, post, body, current)
     } catch (e) {
       if (isBlastoRuntimeError(e)) throw e
       if (e instanceof AuthPause || sso.isBrokerPause(e)) throw e
@@ -816,22 +817,27 @@ export class CoreService {
     }
   }
 
-  private legacy(prefix: string, path: string, get: boolean, post: boolean, body: any, current: string) {
+  private async legacy(prefix: string, path: string, get: boolean, post: boolean, body: any, current: string) {
+    const commands = "commands" in this.host ? this.host.commands : undefined
+    const enqueue = (worker: string, kind: import("./db/sync_workers").Command["kind"], data: object) =>
+      commands ? commands.enqueue(worker, kind, data) : this.host.enqueue(worker, kind, data)
     if (post && path === "/api/control") {
       const { action, max_jobs } = body
-      if (
-        !["pause", "resume"].includes(action) &&
-        !(action === "max_jobs" && Number.isSafeInteger(max_jobs) && max_jobs > 0)
-      )
+      if (decide("storeSyncCommand", { control: true, action: typeof action === "string" ? action : undefined,
+        max_jobs: typeof max_jobs === "number" ? max_jobs : undefined }) !== "control")
         return new Response(null, { status: 400 })
-      for (const { id } of this.host.sql.exec("SELECT id FROM workers").toArray())
-        if (ownsSyncWorker(String(id), current)) this.host.enqueue(String(id), "control", { action, max_jobs })
+      const ids = commands ? await commands.workers() : this.host.sql.exec("SELECT id FROM workers").toArray().map(row => String(row.id))
+      for (const id of ids) {
+        if (!ownsSyncWorker(id, current)) continue
+        const pending = enqueue(id, "control", { action, max_jobs })
+        if (commands) await pending
+      }
       return Response.json({ ok: true })
     }
     const match = path.match(/^\/api\/jobs\/([\w.-]+)(?:\/(answer|append|pause|resume|stop|delete))?$/)
     if (match && this.host.ready) {
       const id = prefix + match[1]
-      const [row] = this.host.sql.exec("SELECT * FROM jobs WHERE id=?", id).toArray()
+      const row = commands ? await commands.job(id) : this.host.sql.exec("SELECT * FROM jobs WHERE id=?", id).toArray()[0]
       if (!row) return this.deletedJob(prefix, match[1], match[2], get, current)
       const job = readJob(row.data)
       if (!this.host.fleet.jobAccess(current)(job, prefix.slice(0, -1) || "default")) return failure(404)
@@ -846,33 +852,30 @@ export class CoreService {
       if (post && ["resume", "answer", "append"].includes(match[2]) &&
           this.host.fleet.trust(job.owner_user_id ?? "owner", "api", policy => policy.paused(job), true))
         throw new Reject("paused")
-      if (post && match[2] === "append") {
-        const { text } = body
-        if (typeof text !== "string" || !text.trim()) return new Response(null, { status: 400 })
-        if (job.status !== "waiting") return new Response(null, { status: 409 })
-        this.host.enqueue(String(row.worker), "append", { task_id: match[1], text })
-        return Response.json({ ok: true })
-      }
-      if (post && match[2] && match[2] !== "answer") {
-        const status = transition(match[2], job.status)
-        this.host.enqueue(String(row.worker), "task", { task_id: match[1], action: match[2] })
-        if (status === "deleted") {
-          // The worker owns the job and stops reporting it once it applies the command.
-          this.host.fleet.buryJobs(prefix.slice(0, -1) || "default", [job])
-          this.host.sql.exec("DELETE FROM jobs WHERE id=?", id)
-          this.host.sql.exec("DELETE FROM events WHERE job=?", id)
-        }
-        return Response.json({ ok: true })
-      }
       if (post && match[2]) {
-        const { answer } = body
-        if (job.status !== "needs_human" || typeof answer !== "string" || !answer.trim())
-          return new Response(null, { status: 400 })
-        this.host.enqueue(String(row.worker), "answer", {
+        const { text, answer } = body
+        const command = decide("storeSyncCommand", { action: match[2], status: job.status,
+          has_text: typeof text === "string" && !!text.trim(), has_answer: typeof answer === "string" && !!answer.trim() })
+        if (command === "conflict") return new Response(null, { status: 409 })
+        if (command === "append") await enqueue(String(row.worker), command, { task_id: match[1], text })
+        else if (command === "task") {
+          const status = transition(match[2], job.status)
+          const pending = enqueue(String(row.worker), command, { task_id: match[1], action: match[2] })
+          if (commands) await pending
+          if (status === "deleted") {
+            this.host.fleet.buryJobs(prefix.slice(0, -1) || "default", [job])
+            if (commands) commands.remove(id)
+            else {
+              this.host.sql.exec("DELETE FROM jobs WHERE id=?", id)
+              this.host.sql.exec("DELETE FROM events WHERE job=?", id)
+            }
+          }
+        } else if (command === "answer") await enqueue(String(row.worker), command, {
           task_id: match[1],
           answer,
           asked_at: job.human_question?.asked_at,
         })
+        else return new Response(null, { status: 400 })
         return Response.json({ ok: true })
       }
     }

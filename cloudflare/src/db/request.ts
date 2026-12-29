@@ -7,6 +7,7 @@ import { seal, unseal } from "../vault"
 import { decide, holds } from "../blasto-policy"
 import { Conflict, insertIfAbsent, openStore, retrying, type Store } from "./store"
 import { NotLoaded, Unit, type Tools, type WorkScope } from "./unit"
+import { storeQueue } from "./store_queue"
 
 /**
  * What a request's state needs from the service. File server secrets are encrypted the way Fleet
@@ -93,10 +94,14 @@ export async function workOn<T>(store: Store, env: Env, kind: string, work: (fle
   return value
 }
 
+// Distinct owners can submit tasks to the same project during intake.
+// Let the first attempts run concurrently and order only contending retries.
+const intakeRetry = storeQueue()
+
 /** withFleet on a store that is already open. `names` grows by what the work reached for. */
 function onStore<T>(store: Store, env: Env, tools: Tools, names: Set<string>, work: (fleet: Fleet, unit: Unit) => T | Promise<T>,
     loadConnections = true): Promise<T> {
-  return retrying(async () => {
+  const attempt = async () => {
     for (let round = 1; ; round++) {
       let unit = await Unit.open(store, names, tools)
       if (tools.scope?.heartbeat) {
@@ -125,6 +130,12 @@ function onStore<T>(store: Store, env: Env, tools: Tools, names: Set<string>, wo
         throw failed?.error ?? new NotLoaded(missing[0])
       for (const section of missing) names.add(section)
     }
+  }
+  let first = true
+  return retrying(() => {
+    if (!first && tools.scope?.intake) return intakeRetry(env, attempt)
+    first = false
+    return attempt()
   })
 }
 

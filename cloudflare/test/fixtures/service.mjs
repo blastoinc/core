@@ -73,6 +73,14 @@ const workerEntry = (mysql, host) => `
         const digest = Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("")
         return Response.json({ contentType: object.httpMetadata?.contentType, size: object.size, digest })
       }
+      if (request.headers.has("X-Fixture-Disconnected")) {
+        const signal = AbortSignal.abort(new Error("client disconnected"))
+        try { return await worker.fetch(new Request(request, { signal }), named(env), ctx) }
+        catch (error) {
+          if (error.message !== "client disconnected") throw error
+          return new Response(null, { status: 499 })
+        }
+      }
       if (request.headers.has("X-Fixture-Interrupted-Upload")) {
         const body = new ReadableStream({ pull(controller) { controller.error(new Error("interrupted upload")) } })
         const upload = new Request(request.url, { method: request.method, headers: request.headers, body })
@@ -141,7 +149,7 @@ async function withinFixtureDeadline(work, milliseconds, message) {
 }
 
 // Keep each integration request on its own loopback socket until the response body has arrived.
-function loopback(endpoint, { method, body, headers, signal }, trace) {
+export function loopback(endpoint, { method, body, headers, signal }, trace) {
   return new Promise((resolve, reject) => {
     const length = body != null ? Buffer.byteLength(body) : method === "DELETE" ? 0 : undefined
     const request = httpRequest(endpoint, { method, agent: false, signal,
@@ -176,7 +184,7 @@ const containerFixture = `
 `
 
 export async function pair(t, backend, { ttl = "5", admin, mail, github, workspaceExecutor, container, extraBindings, outbound,
-    httpDispatch = false, telemetryStream = false, r2 = true } = {}) {
+    httpDispatch = false, requestTimeout = 30_000, telemetryStream = false, r2 = true } = {}) {
   const trace = httpDispatch && process.env.CI === "true"
   const traces = new Map()
   let traceId = 0
@@ -244,7 +252,7 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, workspa
         try {
           return await withinFixtureDeadline(signal => loopback(new URL(path, endpoint),
             { ...init, headers, signal: init.signal ? AbortSignal.any([signal, init.signal]) : signal }, stages),
-          30_000, label + " timed out")
+          requestTimeout, label + " timed out")
         } catch (error) {
           if (id && (error?.name === "FixtureTimeout" || init.signal?.reason?.name === "TimeoutError")) {
             const stage = stages.join(" -> ") || "none"

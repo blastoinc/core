@@ -37,7 +37,7 @@ interface CommandRow extends StoredText {
   data: string
 }
 
-type Command = { kind: "answer" | "append" | "control" | "task", data: object }
+export type Command = { kind: "answer" | "append" | "control" | "task", data: object }
 type JobStorage = { row: JobRow, action: "conflict" | "outside" | "keep" | "remove" }
 
 export interface SyncWorkerState {
@@ -206,9 +206,13 @@ async function commandInserts(worker: string, commands: readonly CommandRow[], v
 export async function syncCommandWrites(store: Store, state: Pick<SyncWorkerState, "scope" | "worker">, commands: readonly Command[]): Promise<Statement[]> {
   if (!commands.length) return []
   if (!state.worker) throw new Conflict("revision")
-  const { worker } = state.scope, values = Number(ask("storeValues", store.dialect)), chunks: TextPart[] = []
+  return guardedCommands(store, state.scope.worker, Number(state.worker.revision), commands)
+}
+
+async function guardedCommands(store: Store, worker: string, revision: number, commands: readonly Command[]) {
+  const values = Number(ask("storeValues", store.dialect)), chunks: TextPart[] = []
   const queued = await commandInserts(worker, commandRows(commands), values, chunks)
-  return [revise("core_sync_workers", {}, { id: worker }, Number(state.worker.revision)),
+  return [revise("core_sync_workers", {}, { id: worker }, revision),
     ...inserts("core_object_chunks", ["object_hash", "part", "data"], chunks, values), ...queued]
 }
 
@@ -326,4 +330,42 @@ export async function syncLivenessWrites(store: Store, worker: string, at: numbe
     : { sql: "INSERT INTO core_node_live (node_id, last_heartbeat, data) VALUES (?,?,?)", params: [id, at, data], requireChanges: 1 }
   return [update, ...removeParts(old ? [{ data: null, pointer: String(old.data) }] : [], values),
     ...inserts("core_object_chunks", ["object_hash", "part", "data"], chunks, values)]
+}
+
+/** The pending command and the observed worker/job revisions commit with the caller's fleet changes. */
+export function commandStore(store: Store, unit: import("./unit").Unit) {
+  const workers = new Map<string, number>()
+  let job: JobRow | undefined
+  return {
+    async workers() {
+      for (const row of await store.query("SELECT id,revision FROM core_sync_workers ORDER BY id"))
+        workers.set(row.id, Number(row.revision))
+      return [...workers.keys()]
+    },
+    async job(id: string) {
+      const [row] = await store.query("SELECT j.*, w.revision AS worker_revision FROM core_sync_jobs j " +
+        "LEFT JOIN core_sync_workers w ON w.id=j.worker_id WHERE j.id=?", [id])
+      if (!row) return
+      job = row as JobRow
+      if (row.worker_revision != null) workers.set(job.worker_id, Number(row.worker_revision))
+      await loadText(store, [{ table: "core_sync_jobs", id, row: job }])
+      return { data: job.data, worker: job.worker_id }
+    },
+    async enqueue(worker: string, kind: Command["kind"], data: object) {
+      const revision = workers.get(worker)
+      if (revision === undefined) throw new Conflict("revision")
+      unit.beside(await guardedCommands(store, worker, revision, [{ kind, data }]))
+      if (job) unit.beside([revise("core_sync_jobs", {}, { id: job.id, worker_id: worker }, Number(job.revision))])
+    },
+    remove(id: string) {
+      if (!job || job.id !== id) throw new Conflict("revision")
+      unit.beside([
+        { sql: "DELETE FROM core_sync_jobs WHERE id=? AND revision=?", params: [id, Number(job.revision) + 1], requireChanges: 1 },
+        ...removeParts([job], Number(ask("storeValues", store.dialect))),
+        { sql: "DELETE FROM core_object_chunks WHERE object_hash IN (SELECT substr(data,8,64) FROM core_sync_events " +
+          "WHERE data LIKE ? AND job_id=?)", params: [CHUNKS + "%", id] },
+        { sql: "DELETE FROM core_sync_events WHERE job_id=?", params: [id] },
+      ])
+    },
+  }
 }

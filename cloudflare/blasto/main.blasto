@@ -10,7 +10,7 @@ import { licenseAnswer, licenseClear, licenseFailure, licenseTime, licenseRoute,
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
-import { cloudMode, cloudSetup, cloudSeats, cloudCheck, cloudStorage, storageTarget, storeCheckpoint, reverseAuxiliary, reverseGateValidity, reverseFreezeStep, reverseProof, reverseTransportInput, reverseRequestSize, reverseRowLayout, reversePageRows, reverseTargetStep, reversePlanTables, reversePlanStep, taskIdWidth, storagePolicy, storageConfig, objectKey, plainScope, checkpointLookup, checkpointEligible, replicaCount, storeBackend, storeConfigSelection, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeRoute, storeGitHubCacheChange, storeAuthRuntime, storeProviderAdmission, dashboardTiming, dashboardPage, dashboardCursor, dashboardPageTail, dashboardNext, cutoverMark, recoveryWindow, outboxDisposition, outboxBatch, outboxQueue, outboxQueueLane, outboxQueueId, outboxQueueDelay, containerStep, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
+import { cloudMode, cloudSetup, cloudSeats, cloudCheck, cloudStorage, storageTarget, storeCheckpoint, reverseAuxiliary, reverseGateValidity, reverseFreezeStep, reverseProof, reverseTransportInput, reverseRequestSize, reverseRowLayout, reversePageRows, reverseTargetStep, reversePlanTables, reversePlanStep, taskIdWidth, storagePolicy, storageConfig, objectKey, plainScope, checkpointLookup, checkpointEligible, replicaCount, storeBackend, storeConfigSelection, storeFault, storeRetry, storeAdmit, storeParts, storeHome, storeUpsert, storeFits, storeNames, storeSound, cutoverGate, storeKept, storeOnce, storeBatch, storeValues, cutoverFrom, storeWiden, storeOutside, storeServes, storeSyncCommand, storeRoute, storeGitHubCacheChange, storeAuthRuntime, storeProviderAdmission, dashboardTiming, dashboardPage, dashboardCursor, dashboardPageTail, dashboardNext, cutoverMark, recoveryWindow, outboxDisposition, outboxBatch, outboxQueue, outboxQueueLane, outboxQueueId, outboxQueueDelay, containerStep, outboxTake, outboxAgain, outboxWait, outboxLease } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileAttempt, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, githubBrowser, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
@@ -1157,6 +1157,29 @@ test(workspaceCommandUpdate("{\"\":\"o4\",\"/current\":\"s5:owner\",\"/owner\":\
 test(workspaceCommandUpdate("{\"\":\"o3\",\"/current\":\"s6:member\",\"/before\":\"s6:queued\",\"/after\":\"s7:running\"}") === false);
 test(workspaceCommandUpdate("{\"\":\"o3\",\"/current\":\"s5:owner\",\"/before\":\"s6:failed\",\"/after\":\"s7:running\"}") === false);
 test(workspaceCommandUpdate("{\"\":\"o3\",\"/current\":\"s5:owner\",\"/before\":\"s7:running\",\"/after\":\"s7:running\"}") === false);
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s13:/api/projects\",\"/waits\":\"f\"}") === "fleet");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:PUT\",\"/path\":\"s18:/api/projects/demo\",\"/waits\":\"f\"}") === "fleet");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/nodes\",\"/waits\":\"f\"}") === "fleet");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/workers/w/recover\",\"/waits\":\"f\"}") === "fleet");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s12:/api/control\",\"/waits\":\"f\"}") === "control");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s18:/api/jobs/a/append\",\"/waits\":\"f\"}") === "job-command");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/jobs/a/pause\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s16:/api/jobs/a/fake\",\"/waits\":\"f\"}") === "later");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s6:DELETE\",\"/path\":\"s12:/api/nodes/a\",\"/waits\":\"f\"}") === "fleet");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s15:/api/tenants/me\",\"/waits\":\"f\"}") === "tenant");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/license/status\",\"/waits\":\"f\"}") === "license");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/context/system\",\"/waits\":\"f\"}") === "context");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s14:/api/help/docs\",\"/waits\":\"f\"}") === "info");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s13:/api/help/ask\",\"/waits\":\"f\"}") === "help");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s15:/api/email/test\",\"/waits\":\"f\"}") === "mail");
+test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/secrets\",\"/waits\":\"f\"}") === "remote");
+test(storeSyncCommand("{\"\":\"o2\",\"/action\":\"s5:pause\",\"/control\":\"t\"}") === "control");
+test(storeSyncCommand("{\"\":\"o3\",\"/action\":\"s8:max_jobs\",\"/control\":\"t\",\"/max_jobs\":\"i0\"}") === "invalid");
+test(storeSyncCommand("{\"\":\"o1\",\"/action\":\"s6:delete\"}") === "task");
+test(storeSyncCommand("{\"\":\"o3\",\"/action\":\"s6:append\",\"/has_text\":\"t\",\"/status\":\"s7:running\"}") === "conflict");
+test(storeSyncCommand("{\"\":\"o3\",\"/action\":\"s6:append\",\"/has_text\":\"t\",\"/status\":\"s7:waiting\"}") === "append");
+test(storeSyncCommand("{\"\":\"o3\",\"/action\":\"s6:answer\",\"/has_answer\":\"t\",\"/status\":\"s11:needs_human\"}") === "answer");
+test(storeSyncCommand("{\"\":\"o2\",\"/action\":\"s6:answer\",\"/has_answer\":\"f\"}") === "invalid");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s15:/api/workspaces\",\"/waits\":\"f\"}") === "workspaces");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s28:/api/workspaces/fixture/exec\",\"/waits\":\"f\"}") === "workspaces");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s28:/api/workspaces/fixture/exec\",\"/waits\":\"f\"}") === "later");
@@ -1180,7 +1203,6 @@ test(dashboardTiming("{\"\":\"o2\",\"/route\":\"s3:job\",\"/poll\":\"i1\"}") ===
 test(dashboardTiming("{\"\":\"o0\"}") === "");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s12:/api/workers\",\"/waits\":\"f\"}") === "dashboard");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s13:/api/projects\",\"/waits\":\"f\"}") === "projects");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s13:/api/projects\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/sync/heartbeat\",\"/waits\":\"f\"}") === "sync-heartbeat");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/sync/heartbeat\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s10:/api/state\",\"/waits\":\"f\"}") === "later");
@@ -1235,7 +1257,6 @@ test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s25:/api/auth/f
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/auth/qr/create\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s22:/api/auth/sso/callback\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s31:/api/admin/sso/clients/id/extra\",\"/waits\":\"f\"}") === "later");
-test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s15:/api/email/test\",\"/waits\":\"f\"}") === "later");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s18:/auth/github/login\",\"/waits\":\"f\"}") === "github-browser");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s21:/auth/github/callback\",\"/waits\":\"f\"}") === "github-browser");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s21:/auth/github/callback\",\"/waits\":\"f\"}") === "github-browser");
@@ -3452,6 +3473,7 @@ function main(op: string, value: string): void {
     if (op === "cloudMode") { console.log(cloudMode(value)); }
     if (op === "cloudStorage") { console.log(cloudStorage(value)); }
     if (op === "storeServes") { console.log(storeServes(value)); }
+    if (op === "storeSyncCommand") { console.log(storeSyncCommand(value)); }
     if (op === "storeRoute") { console.log(storeRoute(value)); }
     if (op === "taskIdWidth") { console.log(taskIdWidth(value)); }
     if (op === "dashboardTiming") { console.log(dashboardTiming(value)); }
