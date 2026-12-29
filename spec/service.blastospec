@@ -1397,6 +1397,45 @@
             }
           },
           "notes": "Implemented. Lists open pull requests for a repository. Used by Blasto Vibe."
+        },
+        {
+          "method": "GET",
+          "path": "/api/github/files",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id; defaults to \"default\"."
+            },
+            "repo": {
+              "type": "string",
+              "required": true,
+              "description": "Repository as owner/name. It must be on the project's own list."
+            },
+            "sha": {
+              "type": "string",
+              "required": false,
+              "description": "1 to 40 full lowercase Git object IDs from the listing, separated by commas. Omit to list the files."
+            },
+            "account_id": {
+              "type": "string",
+              "required": false,
+              "description": "Connection to use; defaults to the project's account."
+            }
+          },
+          "response_fields": {
+            "files": {
+              "type": "array",
+              "description": "Without sha, path, sha and size of every file on the default branch. With sha, sha and text of each requested file in the same order. text is null for a file that is missing, binary or too large for GitHub to return whole."
+            },
+            "truncated": {
+              "type": "boolean",
+              "required": false,
+              "description": "Only in the listing. True when GitHub could not list every file."
+            }
+          },
+          "notes": "Implemented. Read-only. Reads a repository of the project, private ones included, with the signed-in user's own GitHub account, chosen as in GET /api/github/repos. The token never leaves Core, and a project share never lends another user's account. Saved secrets in the answer are redacted. Returns HTTP 403 without a GitHub account and 400 when the repository is not on the project's list, an ID is invalid or GitHub refuses. Used by the rules board of Blasto Vibe."
         }
       ]
     },

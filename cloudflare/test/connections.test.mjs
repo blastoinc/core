@@ -275,6 +275,35 @@ test("GitHub repository listing filters by name and creates a repository", async
   await request("/api/github/repos", { name: "fresh" }, { token: "", status: 401 })
 })
 
+test("the files of a private repository are read with the user's GitHub account", async t => {
+  const calls = [], one = "a".repeat(40), two = "b".repeat(40), path = "/api/github/files?repo=org/app"
+  let found = true
+  const request = worker(t, {}, async req => {
+    calls.push([req.method, new URL(req.url).pathname])
+    assert.equal(req.headers.get("authorization"), "Bearer files-pat-123")
+    if (req.method === "GET") return Response.json({ truncated: false, tree: [{ type: "tree", path: "spec", sha: two },
+      { type: "blob", path: "spec/a.blastospec", sha: one, size: 9, url: "x" }] })
+    assert.deepEqual((await req.json()).variables, { owner: "org", name: "app", s0: one, ...(found && { s1: two }) })
+    return Response.json({ data: { repository: found ? { f0: { text: "key files-pat-123", isTruncated: false }, f1: null } : null } })
+  })
+  await request(path, undefined, { status: 403 })
+  await request("/api/connections", { provider: "github", account_label: "Work", token: "files-pat-123" })
+  // A repository outside the project's own list is never read, even when that list is empty.
+  await request(path, undefined, { status: 400 })
+  await request("/api/projects/default", { repos: ["org/app"] }, { method: "PUT" })
+  assert.deepEqual(await (await request(path)).json(), { truncated: false, files: [{ path: "spec/a.blastospec", sha: one, size: 9 }] })
+  assert.deepEqual(await (await request(path + "&sha=" + one + "," + two)).json(),
+    { files: [{ sha: one, text: "key [REDACTED]" }, { sha: two, text: null }] })
+  assert.deepEqual(calls, [["GET", "/repos/org/app/git/trees/HEAD"], ["POST", "/graphql"]])
+  for (const query of ["&sha=HEAD", "&sha=" + one.toUpperCase(), "&sha=" + one + ",", "&sha=" + Array(41).fill(one)])
+    await request(path + query, undefined, { status: 400 })
+  await request("/api/github/files?repo=org/other", undefined, { status: 400 })
+  await request(path, undefined, { token: "", status: 401 })
+  assert.equal(calls.length, 2)
+  found = false
+  await request(path + "&sha=" + one, undefined, { status: 400 })
+})
+
 test("a GitHub account from Connectors works everywhere without writing on GET", async t => {
   const calls = []
   const request = worker(t, { BLASTO_CONNECTOR_KEY: "test-encryption" }, async req => {

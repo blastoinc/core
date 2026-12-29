@@ -222,6 +222,38 @@ class ConnectionsTests(RepoTestCase):
         self.assertNotIn("github", json.loads(state))
         self.rejected(404, "github/connect", {"token": primary})
 
+    def test_github_files_of_a_private_project_repository(self):
+        token, one, two = "files-pat-123", "a" * 40, "b" * 40
+        self.api("projects", {"id": "client", "name": "Client", "repos": ["org/app"]})
+        path = "github/files?project=client&repo=org/app"
+        self.rejected(400, path)
+        self.api("connections", {"provider": "github", "account_label": "Work", "token": token, "projects": ["*"]})
+
+        def reply(url, used, data=None, method=None):
+            self.assertEqual(used, token)
+            if data is None:
+                self.assertEqual(url, "https://api.github.com/repos/org/app/git/trees/HEAD?recursive=1")
+                return {"truncated": False, "tree": [{"type": "tree", "path": "spec", "sha": two},
+                                                     {"type": "blob", "path": "spec/a.blastospec", "sha": one, "size": 9, "url": "x"}]}
+            self.assertEqual((url, method), ("https://api.github.com/graphql", "POST"))
+            self.assertEqual(data["variables"], {"owner": "org", "name": "app", "s0": one, "s1": two})
+            return {"data": {"repository": {"f0": {"text": "key " + token, "isTruncated": False}, "f1": None}}}
+
+        with patch("blasto_node.fleet.request_json", side_effect=reply) as upstream:
+            self.assertEqual(self.api(path), {"truncated": False, "files": [
+                {"path": "spec/a.blastospec", "sha": one, "size": 9}]})
+            self.assertEqual(self.api(f"{path}&sha={one},{two}"), {"files": [
+                {"sha": one, "text": "key [REDACTED]"}, {"sha": two, "text": None}]})
+            count = upstream.call_count
+            for query in ("&sha=HEAD", "&sha=" + one.upper(), f"&sha={one},", "&sha=" + ",".join([one] * 41)):
+                self.rejected(400, path + query)
+            # A repository outside the project's own list is never read.
+            self.rejected(400, "github/files?project=client&repo=org/other")
+            self.rejected(400, "github/files?repo=org/app")
+            self.assertEqual(upstream.call_count, count)
+            upstream.side_effect = lambda *args: {"data": {"repository": None}, "errors": [{"type": "NOT_FOUND"}]}
+            self.rejected(400, f"{path}&sha={one}")
+
     def test_leased_scope_and_ingestion_redaction(self):
         a, b = self.node("a"), self.node("b")
         secret = 'long-value"here'

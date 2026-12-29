@@ -750,7 +750,45 @@ def github(store, project, path, data, query, jobs, repos, owner_user_id="owner"
         repo = redact(github_repo_view(created), private_values, keys=False)
         return 201, {"repo": repo, "full_name": repo["full_name"], "private": repo["private"],
                      "html_url": repo["html_url"]}, ""
+    if path == "files":
+        return github_files(params, repos, token)
     return github_pulls(jobs, repos, token, path, data, query)
+
+
+def github_file_ids(value):
+    """The files one request may read. Keep in sync with githubFiles in cloudflare/blasto/vcs.blasto."""
+    ids = value.split(",")
+    if len(ids) > 40 or not all(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", item) for item in ids):
+        raise ValueError()
+    return ids
+
+
+def github_files(params, repos, token):
+    """List the files on the default branch of a project's repository, or read the text of some of them."""
+    repo = params["repo"][0]
+    check_repo(repo)
+    if not token or repo not in repos:
+        raise ValueError()
+    api = "https://api.github.com/"
+    if "sha" not in params:
+        found = request_json(api + f"repos/{repo}/git/trees/HEAD?recursive=1", token)
+        return {"files": [{key: row.get(key) for key in ("path", "sha", "size")}
+                          for row in found["tree"] if row["type"] == "blob"],
+                "truncated": found.get("truncated") is not False}
+    ids = github_file_ids(params["sha"][0])
+    owner, name = repo.split("/")
+    # One GitHub request reads them all. A missing, binary or cut file has no text.
+    query = ("query($owner:String!,$name:String!," + ",".join(f"$s{i}:GitObjectID!" for i in range(len(ids)))
+             + "){repository(owner:$owner,name:$name){"
+             + " ".join(f"f{i}:object(oid:$s{i}){{...on Blob{{text isTruncated}}}}" for i in range(len(ids))) + "}}")
+    answer = request_json(api + "graphql", token, {"query": query, "variables": {
+        "owner": owner, "name": name, **{f"s{i}": sha for i, sha in enumerate(ids)}}}, "POST")
+    found = (answer.get("data") or {}).get("repository")
+    if not found:
+        raise ValueError()
+    blobs = [found.get(f"f{i}") or {} for i in range(len(ids))]
+    return {"files": [{"sha": sha, "text": blob.get("text") if blob.get("isTruncated") is False else None}
+                      for sha, blob in zip(ids, blobs)]}
 
 
 def github_pulls(jobs, repos, token, path, data, query):
@@ -2034,10 +2072,10 @@ class Fleet:
                 if not client_id:
                     raise ValueError()
                 return {"client_id": client_id}
-            if (method == "GET" and action in ("status", "repos", "pulls")
+            if (method == "GET" and action in ("status", "repos", "pulls", "files")
                     or method == "POST" and action in ("pulls/merge", "pulls/link", "repos")):
                 result = github(store, pid, action, data, query, jobs, project["repos"], current, method, lang)
-                return redact(result, store.values(current), keys=False) if action == "pulls/merge" else result
+                return redact(result, store.values(current), keys=False) if action in ("pulls/merge", "files") else result
         if method == "POST" and path == "/api/review":
             for item in data["items"]:
                 key = item["task_id"]

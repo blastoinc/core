@@ -460,6 +460,29 @@ async function githubApi(path: string, token: string, body?: Data, method?: stri
   return result.json<Data>()
 }
 
+/** The files on the default branch of a repository. */
+async function githubTree(repo: string, token: string): Promise<Data> {
+  const { tree, truncated } = await githubApi("repos/" + repo + "/git/trees/HEAD?recursive=1", token)
+  valid(Array.isArray(tree))
+  return { files: tree.filter((row: Data) => row.type === "blob").map(({ path, sha, size }: Data) => ({ path, sha, size })),
+    truncated: truncated !== false }
+}
+
+/** The text of some files in one GitHub request. A missing, binary or cut file has none. */
+async function githubTexts(repo: string, shas: string[], token: string): Promise<Data> {
+  const [owner, name] = repo.split("/")
+  const query = "query($owner:String!,$name:String!," + shas.map((_, i) => `$s${i}:GitObjectID!`).join(",") +
+    "){repository(owner:$owner,name:$name){" +
+    shas.map((_, i) => `f${i}:object(oid:$s${i}){...on Blob{text isTruncated}}`).join(" ") + "}}"
+  const { data } = await githubApi("graphql", token, { query,
+    variables: { owner, name, ...Object.fromEntries(shas.map((sha, i) => ["s" + i, sha])) } }, "POST")
+  valid(data?.repository)
+  return { files: shas.map((sha, i) => {
+    const blob = data.repository["f" + i]
+    return { sha, text: blob?.isTruncated === false ? blob.text ?? null : null }
+  }) }
+}
+
 function githubRepoView(repo: Data) {
   const owner = typeof repo.owner === "string" ? repo.owner : repo.owner?.login ?? ""
   return {
@@ -1161,6 +1184,14 @@ export class Fleet {
     const repo = d.repo ?? url.searchParams.get("repo")
     const allowedRepo = (p: Data | undefined) => !!p && (!p.repos.length || p.repos.includes(repo))
     valid(repository(repo) && allowedRepo(p))
+    if (route === "files") {
+      const plan = verdict<{ shas: string[] } | null>("githubFiles", { listed: p!.repos.includes(repo), sha: url.searchParams.get("sha") || null })
+      if (!plan) return fail(400)
+      const { shas } = plan
+      const send = () => shas.length ? githubTexts(repo, shas, token) : githubTree(repo, token)
+      return json(vault.redact(await (pullHooks
+        ? pullHooks.request(connection, { project: pid, path: "repos/" + repo + "/files", sha: shas.join() }, send) : send())))
+    }
     const path = "repos/" + repo + "/pulls"
     const sendPull = (endpoint: string, sha?: string) => {
       const send = () => githubApi(endpoint, token, sha === undefined ? undefined : { sha })

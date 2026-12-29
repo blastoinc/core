@@ -1,7 +1,7 @@
 // Pull requests and pipelines on GitHub, Bitbucket and Origin. src/vcs.ts sends the requests.
 import {
     parsed, text, given, isText, isList, isNull, units, truthy, yes, filled, alnum, numeric, choice, item, quoted,
-    unset, optionalText, isFlag, hasControl, trimmed, isWhole, whole
+    unset, optionalText, isFlag, hasControl, trimmed, isWhole, whole, madeOf
 } from "./facts.blasto";
 
 /// The host of a clone URL, or nothing for a plain owner/name.
@@ -240,9 +240,25 @@ export function githubRoute(value: string): string {
     if (action === "repos" && method === "GET") { return "list"; }
     if (action === "repos" && method === "POST") { return "create"; }
     if (action === "pulls" && method === "GET") { return "pulls"; }
+    if (action === "files" && method === "GET") { return "files"; }
     if (action === "pulls/merge" && method === "POST") { return "merge"; }
     if (action === "pulls/link" && method === "POST") { return "link"; }
     return "";
+}
+
+/// The files one request may read: 1 to 40 full lowercase Git object IDs. No ID at all asks for the listing. The
+/// repository must be on the project's own list. Keep in sync with github_file_ids in blasto_node/fleet.py.
+export function githubFiles(value: string): string {
+    const m = parsed(value);
+    if (!yes(m, "/listed")) { return "null"; }
+    if (unset(m, "/sha")) { return "{\"shas\":[]}"; }
+    if (!isText(m, "/sha")) { return "null"; }
+    const shas: string[] = [];
+    for (const sha of text(m, "/sha").split(",")) {
+        if ((sha.chars() !== 40 && sha.chars() !== 64) || !madeOf(sha, "0123456789abcdef") || shas.length >= 40) { return "null"; }
+        shas.push(quoted(sha));
+    }
+    return "{\"shas\":[" + shas.join(",") + "]}";
 }
 
 /// The public ID of Core's GitHub app, or nothing. The app's own settings come first, then the shared ones, then the

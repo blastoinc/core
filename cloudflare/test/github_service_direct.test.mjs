@@ -67,6 +67,8 @@ for (const [backend, skip] of backends) test("GitHub pulls preserve job metadata
     if (request.method === "POST" && endpoint.pathname === path) {
       return Response.json({ number: 43 })
     }
+    if (endpoint.pathname === `/repos/${repo}/git/trees/HEAD`)
+      return Response.json({ truncated: false, tree: [{ type: "blob", path: "spec/a.blastospec", sha: "a".repeat(40), size: 9 }] })
     if (endpoint.pathname === path) return Response.json([{ number: 42, title: "A pull request" }])
     assert.equal(endpoint.pathname, path + "/42")
     return Response.json({ number: 42, state: merged ? "closed" : "open", merged, title: "A pull request",
@@ -108,6 +110,9 @@ for (const [backend, skip] of backends) test("GitHub pulls preserve job metadata
   const unlink = () => api(late, pulls + "/link", post({ ...target, number: null }))
   assert.deepEqual(await api(database, `${pulls}?repo=${repo}&account_id=${connection.id}`), [{ number: 42, title: "A pull request" }])
   await api(database, `${pulls}?repo=octo/forbidden`, undefined, 400)
+  assert.deepEqual(await api(database, `/api/github/files?repo=${repo}`),
+    { truncated: false, files: [{ path: "spec/a.blastospec", sha: "a".repeat(40), size: 9 }] })
+  await api(database, "/api/github/files?repo=octo/forbidden", undefined, 400)
   await api(database, `${pulls}?repo=${repo}&account_id=missing`, undefined, 403)
   assert.deepEqual(await api(database, pulls + "/link", post(target)), { ok: true })
   const linked = await job()
