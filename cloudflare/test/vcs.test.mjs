@@ -145,8 +145,7 @@ test("dashboard binds one GitHub repository and offers no pull request or pipeli
   const { runInNewContext } = await import("node:vm")
   const controls = path => readFileSync(new URL(path, import.meta.url), "utf8")
     .split("function sourceControl(){")[1].split("\nsourceControl()")[0]
-  const script = controls("../src/ui.ts")
-  assert.equal(script, controls("../../blasto_node/ui.py"))
+  const script = controls("../../blasto_node/dashboard.js")
   const elements = new Map(), calls = []
   const element = id => {
     if (!elements.has(id)) elements.set(id, {
@@ -180,7 +179,7 @@ test("dashboard binds one GitHub repository and offers no pull request or pipeli
   await element("vBind").onclick()
   assert.equal(calls.at(-1).path, "vcs/bindings")
   assert.deepEqual({ ...calls.at(-1).body }, { repo, provider: "github", product: "core" })
-  assert.doesNotMatch(readFileSync(new URL("../src/ui.ts", import.meta.url), "utf8"), /vPrs|vRuns|vResults/)
+  assert.doesNotMatch(readFileSync(new URL("../../blasto_node/dashboard.js", import.meta.url), "utf8"), /vPrs|vRuns|vResults/)
   element("vRepo").value = "vib"
   await element("vRepo").onfocus()
   assert.equal(calls.some(call => call.path === "github/repos"), true)

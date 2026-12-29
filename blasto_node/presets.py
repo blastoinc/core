@@ -1,7 +1,7 @@
 """Popular provider presets. Holds environment variable names and URLs, never credentials.
 
-Both dashboards embed ui_json(). After editing the catalog, paste its output over the
-`const presets=` value in cloudflare/src/ui.ts. The tests fail while the copies differ.
+The dashboard embeds ui_json(). After editing the catalog, paste its output over the
+`const presets=` value in dashboard.js. The tests fail while the copies differ.
 """
 
 import json

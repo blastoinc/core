@@ -364,9 +364,13 @@ class FleetTests(RepoTestCase):
                                     ("machines", " hidden"), ("system", " hidden"), ("schedules", " hidden")])
         for path in ("tasks/submit", "api('state", "api('jobs", "api('review'", "nodes/tokens", "nodes/container"):
             self.assertNotIn(path, HTML)
-        ts = Path(__file__).parents[1] / "cloudflare/src/ui.ts"
-        self.assertIn(DASHBOARD_TEMPLATE, ts.read_text())
-        self.assertIn(LOGIN_TEMPLATE, ts.read_text())
+        # The Worker imports the same two files, and each holds one page between two backticks.
+        root = Path(__file__).parents[1]
+        for name, template in (("dashboard", DASHBOARD_TEMPLATE), ("login", LOGIN_TEMPLATE)):
+            self.assertIn(f'from "../../blasto_node/{name}.js"', (root / "cloudflare/src/ui.ts").read_text())
+            source = (root / f"blasto_node/{name}.js").read_text(encoding="utf8")
+            self.assertTrue(source.endswith(f"export default String.raw`{template}`\n"))
+            self.assertNotIn("${", template)
 
     def test_capabilities_stream_and_pause(self):
         a = self.node("a")

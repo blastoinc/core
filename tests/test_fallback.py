@@ -10,7 +10,6 @@ from test_ui import serve
 
 from blasto_node import ProviderConfig, ProviderRegistry, Task, load_config
 from blasto_node.fleet import validate
-from blasto_node.i18n import render
 from blasto_node.ui import HTML
 
 
@@ -175,7 +174,6 @@ class FallbackTests(RepoTestCase):
         data = json.loads(path.read_text())
         data["providers"]["openrouter"]["options"] = {"api_key_env": "OPENROUTER_API_KEY"}
         validate(data)
-        for html in (HTML, render((EXAMPLES.parent / "cloudflare/src/ui.ts").read_text())):
-            for label in ("Codex CLI", "Claude Code CLI", "Gemini CLI", "OpenRouter Free",
-                          "OpenRouter Paid", "Ollama Local", "OpenAI-Compatible", "Allow paid fallback"):
-                self.assertIn(label, html)
+        for label in ("Codex CLI", "Claude Code CLI", "Gemini CLI", "OpenRouter Free",
+                      "OpenRouter Paid", "Ollama Local", "OpenAI-Compatible", "Allow paid fallback"):
+            self.assertIn(label, HTML)
