@@ -6,6 +6,9 @@ on:
 permissions:
   contents: read
 
+env:
+  CORE_WORKSPACE_DB_TESTS: 'Core update commits|component updates commit|trust stops scope commands|browser sessions and viewers|remote session frames|large remote frames|database 1Password writes|workspace execution commits'
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -80,7 +83,7 @@ jobs:
         # The database job runs these integrations separately on each engine.
         run: >-
           npm test -- --test-concurrency=2
-          --test-skip-pattern '^(sign-in and account state stay consistent|intake integration|connector settings use the selected database|Connections OAuth spends|Hub OAuth spends|Hub dispatch commits|shared connector grants|GitHub repository responses reuse|GitHub pulls preserve) '
+          --test-skip-pattern "^(sign-in and account state stay consistent|intake integration|connector settings use the selected database|Connections OAuth spends|Hub OAuth spends|Hub dispatch commits|shared connector grants|GitHub repository responses reuse|GitHub pulls preserve|${CORE_WORKSPACE_DB_TESTS}) "
         working-directory: cloudflare
       - if: matrix.directory != 'cloudflare'
         run: npm test -- --test-concurrency=2
@@ -200,7 +203,22 @@ jobs:
           done
       - name: Run the Worker on the database, on D1 and MySQL
         working-directory: cloudflare
-        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-skip-pattern '^(sign-in and account state stay consistent|parallel model reservations respect server capacity|intake integration)' test/direct_service.test.mjs
+        run: >-
+          node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit
+          --test-skip-pattern "^(sign-in and account state stay consistent|parallel model reservations respect server capacity|intake integration|${CORE_WORKSPACE_DB_TESTS})"
+          test/direct_service.test.mjs
+      - name: Verify Trust, updates, browser, remote sessions and workspaces on D1 and MySQL
+        working-directory: cloudflare
+        run: |
+          IFS='|' read -r -a scenarios <<< "$CORE_WORKSPACE_DB_TESTS"
+          for backend in d1 mysql; do
+            test_database="$MYSQL_TEST_URL"
+            if [[ "$backend" == d1 ]]; then test_database=""; fi
+            for scenario in "${scenarios[@]}"; do
+              MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 150s node --import ./test/fixtures/miniflare_hyperdrive.mjs \
+                --test --test-force-exit --test-name-pattern "^${scenario} .* on ${backend}$" test/direct_service.test.mjs
+            done
+          done
       - name: Verify concurrent model reservations on D1 and MySQL
         working-directory: cloudflare
         run: |
