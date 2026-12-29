@@ -139,4 +139,5 @@ All Cloudflare Worker business logic MUST stay in the **Blasto programming langu
 - Fail closed. A Blasto runtime failure must never allow a request. Report it as 503.
 - Give every operation a `test(...)` in `blasto/main.blasto`. The Node tests replay those against the committed `program.wasm`, and fail when an operation has none.
 - After a change, run `npm run test:blasto` and `npm run build:blasto` in that Worker and commit `program.wasm` and `SHA256SUMS` with the source. A program can use at most 32 `.blasto` files, and the main Worker already has 32.
+- The main Worker has a second program in `cloudflare/blasto/services/`. It makes the calls to mail providers and Turnstile, and `src/services.ts` runs it. Pass a password, key or token to it only in `env`, where the compiled host adds it to the connection. Give every call a `test(...)` in `blasto/services/main.blasto` and commit `generated/blasto/services/` too.
 - Keep `sso-broker/blasto/facts.blasto` identical to `blasto/facts.blasto`.

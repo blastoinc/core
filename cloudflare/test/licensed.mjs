@@ -18,14 +18,15 @@ export function signed(overrides = {}) {
 }
 const active = { ok: true, signed: signed() }
 
-/** The modules of a built Worker, with the Blasto program beside it under every name the build imports it by. */
+/** The modules of a built Worker, with the Blasto programs beside it under every name the build imports them by. */
 export const modules = script => [
-  { type: "ESModule", path: "index.js", contents: 'import program from "./program.wasm"; globalThis.BLASTO_PROGRAM = program;\n' + script },
-  { type: "CompiledWasm", path: "program.wasm", contents: readFileSync("generated/blasto/program.wasm") },
-  // Wrangler's --outdir bundle (database.test.mjs) imports the program under its content-hashed name.
-  ...[...new Set([...String(script).matchAll(/["']\.\/([^"'\/]+\.wasm)["']/g)].map(match => match[1]))]
-    .filter(name => name !== "program.wasm")
-    .map(name => ({ type: "CompiledWasm", path: name, contents: readFileSync("generated/blasto/program.wasm") })),
+  { type: "ESModule", path: "index.js", contents: 'import blastoProgramFile from "./program.wasm"; import blastoServicesFile from "./services.wasm"; ' +
+    'globalThis.BLASTO_PROGRAM = blastoProgramFile; globalThis.BLASTO_SERVICES = blastoServicesFile;\n' + script },
+  // Wrangler's --outdir bundle (database.test.mjs) imports each program under its content-hashed name.
+  ...[...new Set(["program.wasm", "services.wasm",
+    ...[...String(script).matchAll(/["']\.\/([^"'\/]+\.wasm)["']/g)].map(match => match[1])])]
+    .map(name => ({ type: "CompiledWasm", path: name,
+      contents: readFileSync("generated/blasto/" + (name.endsWith("services.wasm") ? "services/services.wasm" : "program.wasm")) })),
 ]
 /** Blasto Admin's answer to a license check-in, for a Worker whose outbound requests a test answers itself. */
 export const checkin = request => request.url === "https://license.test/api/v1/licenses/checkin" ? Response.json(active) : undefined

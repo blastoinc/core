@@ -1,7 +1,7 @@
 {
   "name": "agent-foreman",
   "private": true,
-  "imports": { "#blasto-program": "./src/blasto-program.ts" },
+  "imports": { "#blasto-program": "./src/blasto-program.ts", "#blasto-services": "./src/blasto-services.ts" },
   "scripts": {
     "build:blasto": "node scripts/build-blasto.mjs",
     "test:blasto": "node scripts/build-blasto.mjs --test-only",
