@@ -198,8 +198,7 @@ export class Updater {
       change = method === "workflow" ? await this.dispatch(job) : await this.callHook()
     } catch (e) {
       if (isBlastoRuntimeError(e) || e instanceof Conflict || e instanceof StorageUnavailable) throw e
-      // A lost response may follow an accepted request. Poll the saved job instead of retrying the dispatch.
-      if (!this.storage) change = { state: "failed", ...notice("deploy_error") }
+      change = { state: "failed", ...notice("deploy_error") }
     }
     return json(this.report(await this.acknowledge(job, change), lang))
   }
@@ -234,20 +233,31 @@ export class Updater {
     return (await res.json<Data>()).workflow_runs
   }
 
+  private async sendDeployment(perform: () => Promise<Response>) {
+    try { return await perform() }
+    catch (error) {
+      if (!this.storage) throw error
+      // A lost provider response may follow an accepted deployment. Keep the saved job for polling.
+    }
+  }
+
   private async dispatch(job: Job): Promise<Partial<Job> | undefined> {
     if (!this.token) return { state: "failed", ...notice("deploy_connect") }
+    const path = this.workflow().path + "/dispatches"
     const after = Math.max(0, ...(await this.runs()).map((run) => run.id))
     const ref = this.env.CORE_UPDATE_REF || this.env.FOREMAN_UPDATE_REF || "main"
     if (this.storage) await this.save(job, { after, ...notice("deploy_wait") })
-    const res = await github(this.workflow().path + "/dispatches", this.token, { ref })
+    const res = await this.sendDeployment(() => github(path, this.token, { ref }))
+    if (!res) return
     if (!res.ok) return { state: "failed", ...notice("deploy_rejected", String(res.status)) }
     if (!this.storage) return { after, ...notice("deploy_wait") }
   }
 
-  private async callHook(): Promise<Partial<Job>> {
+  private async callHook(): Promise<Partial<Job> | undefined> {
     const url = new URL(this.hook!)
     if (url.protocol !== "https:") throw Error("invalid")
-    const res = await fetch(url, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(15000) })
+    const res = await this.sendDeployment(() => fetch(url, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(15000) }))
+    if (!res) return
     return res.ok
       ? { ...notice("deploy_build") }
       : { state: "failed", ...notice("deploy_hook", String(res.status)) }

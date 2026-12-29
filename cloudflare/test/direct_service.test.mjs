@@ -249,12 +249,14 @@ for (const [backend, skip] of backends) test("Core update reconciles a workflow 
   const provider = providerGate(t)
   const repository = "fixture/core", workflow = "/repos/" + repository + "/actions/workflows/deploy-cloudflare.yml"
   const runUrl = "https://github.com/" + repository + "/actions/runs/2"
-  let launches = 0
+  let launches = 0, readable = false
   const outbound = async request => {
     const { pathname } = new URL(request.url)
     if (pathname === "/repos/blastoinc/core/releases/latest") return Response.json({ tag_name: "v999.0.0" })
-    if (pathname === workflow + "/runs")
+    if (pathname === workflow + "/runs") {
+      if (!readable) return new Response(null, { status: 403 })
       return Response.json({ workflow_runs: launches ? [{ id: 2, status: "in_progress" }, { id: 1 }] : [{ id: 1 }] })
+    }
     if (pathname !== workflow + "/dispatches") return
     assert.equal(request.method, "POST")
     assert.equal(request.headers.get("Authorization"), "Bearer fixture-workflow-token")
@@ -268,7 +270,12 @@ for (const [backend, skip] of backends) test("Core update reconciles a workflow 
   const connected = await object("/api/connections", { method: "POST", body: { provider: "github", token: "fixture-workflow-token" } })
   assert.equal(connected.status, 200, JSON.stringify(connected.body))
   assert.equal((await run("--skip-backup")).code, 0)
-  const launched = await provider.during(() => database("/api/update", { method: "POST", body: {} }), async () => {
+  const start = () => database("/api/update", { method: "POST", body: {} })
+  const failed = await start()
+  assert.deepEqual([failed.status, failed.body.state, launches], [200, "failed", 0])
+  assert.equal((await late("/api/update/status")).body.state, "failed")
+  readable = true
+  const launched = await provider.during(start, async () => {
     const reported = await late("/api/update/status")
     assert.equal(reported.status, 200, JSON.stringify(reported.body))
     assert.equal(reported.body.run_url, runUrl)
