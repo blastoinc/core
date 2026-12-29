@@ -1344,5 +1344,7 @@
   "machine_revoke": "Revocar",
   "machine_delete": "Eliminar",
   "machine_confirm_revoke": "¿Desea liberar los trabajos de {{id}} y revocar esta máquina?",
-  "machine_confirm_delete": "¿Desea eliminar la máquina revocada {{id}}?"
+  "machine_confirm_delete": "¿Desea eliminar la máquina revocada {{id}}?",
+  "archived_job": "La actividad y el parche de esta tarea terminada están en el archivo. Actualice Blasto Core para verlos.",
+  "archived_audit": "Las entradas de auditoría anteriores están en el archivo. Actualice Blasto Core para verlas."
 }

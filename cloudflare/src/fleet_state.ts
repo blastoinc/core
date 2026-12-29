@@ -19,6 +19,19 @@ export interface FleetState {
   syncedJobs(ids: string[]): (string | null)[]
   /** Replace the stored text of one of them. */
   saveSyncedJob(id: string, data: string): void
+  /** Make room for the archive. The other archive calls need it, except when the document refers to something in it. */
+  createArchive(): void
+  /** The saved patch and activity of a job as JSON text, or "" when there is none. */
+  archivedJob(project: string, id: string): string
+  archivedJobs(): { project: string, id: string }[]
+  archiveJob(project: string, id: string, text: string): void
+  dropArchivedJob(project: string, id: string): void
+  /** Save one audit row. The rows of a user are numbered from 1, oldest first. */
+  archiveAudit(user: string, row: number, text: string): void
+  /** The first `rows` audit rows of a user as JSON text, newest first. */
+  archivedAudit(user: string, rows: number): Iterable<string>
+  /** Remove every audit row of a user after the first `rows`. */
+  dropArchivedAudit(user: string, rows: number): void
   /** Save every change made inside, or none of them. */
   atomic<T>(change: () => T): T
   /** Let no other request start until this has finished. */
@@ -36,6 +49,10 @@ export function* chunks(text: string) {
 
 /** The Durable Object's SQLite. The statements are the ones the fleet logic has always sent. */
 export function durableState(sql: SqlStorage, ctx: () => DurableObjectState): FleetState {
+  const insert = (table: string, owner: string, id: string | number, text: string) => {
+    let part = 0
+    for (const chunk of chunks(text)) sql.exec("INSERT OR REPLACE INTO " + table + " VALUES (?,?,?,?)", owner, id, part++, chunk)
+  }
   // `name` is always a word from the code, never input.
   const under = (name: string) => "id GLOB '" + name + ":*'"
   return {
@@ -68,6 +85,30 @@ export function durableState(sql: SqlStorage, ctx: () => DurableObjectState): Fl
       return row ? String(row.data) : null
     }),
     saveSyncedJob(id, data) { sql.exec("UPDATE jobs SET data=? WHERE id=?", data, id) },
+    createArchive() {
+      sql.exec("CREATE TABLE IF NOT EXISTS job_archive (project TEXT, id TEXT, part INTEGER, data TEXT, PRIMARY KEY (project, id, part))")
+      sql.exec("CREATE TABLE IF NOT EXISTS audit_archive (user TEXT, row INTEGER, part INTEGER, data TEXT, PRIMARY KEY (user, row, part))")
+    },
+    archivedJob: (project, id) => sql.exec("SELECT data FROM job_archive WHERE project=? AND id=? ORDER BY part", project, id)
+      .toArray().map(row => row.data).join(""),
+    archivedJobs: () => sql.exec("SELECT project,id FROM job_archive WHERE part=0")
+      .toArray().map(row => ({ project: String(row.project), id: String(row.id) })),
+    archiveJob(project, id, text) {
+      this.dropArchivedJob(project, id)
+      insert("job_archive", project, id, text)
+    },
+    dropArchivedJob(project, id) { sql.exec("DELETE FROM job_archive WHERE project=? AND id=?", project, id) },
+    archiveAudit(user, row, text) { insert("audit_archive", user, row, text) },
+    *archivedAudit(user, rows) {
+      // A few rows at a time, because a reader often needs only the newest and one row can hold a whole patch.
+      for (let last = rows; last > 0; last -= 50) {
+        const texts = new Map<number, string>()
+        for (const { row, data } of sql.exec("SELECT row,data FROM audit_archive WHERE user=? AND row>? AND row<=? ORDER BY row DESC, part",
+          user, last - 50, last).toArray()) texts.set(Number(row), (texts.get(Number(row)) ?? "") + data)
+        yield* texts.values()
+      }
+    },
+    dropArchivedAudit(user, rows) { sql.exec("DELETE FROM audit_archive WHERE user=? AND row>?", user, rows) },
     atomic: change => ctx().storage.transactionSync(change),
     alone: work => ctx().blockConcurrencyWhile(work),
   }

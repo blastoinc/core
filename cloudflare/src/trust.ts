@@ -1,4 +1,5 @@
 // Policy mutations run synchronously with the durable fleet state. Hash before entering the transaction.
+import { movedRows } from "./archive"
 import registry from "../../blasto_node/trust.json"
 import { equal, hash } from "./auth"
 import { allows, ask, decide, holds, verdict } from "./blasto-policy"
@@ -84,7 +85,8 @@ export class Trust {
   private db: Data
   private at: string
   constructor(private state: Data, private user: string, private now = Date.now() / 1000,
-    public origin = "api", private clean: (v: any) => any = scrub) {
+    public origin = "api", private clean: (v: any) => any = scrub,
+    private archived?: (rows: number) => Iterable<string>) {
     this.db = state.trust?.["u:" + user] ?? {}
     this.at = new Date(now * 1000).toISOString()
   }
@@ -337,13 +339,27 @@ export class Trust {
     return { stop, drained }
   }
 
+  /** Every audit row, newest first. The older ones come from the archive. */
+  private *audits(): Iterable<Data> {
+    const rows = this.rows("audit"), moved = movedRows(rows)
+    for (let i = rows.length - 1; i >= (moved ? 1 : 0); i--) yield rows[i]
+    if (moved) for (const text of this.archived!(moved)) yield JSON.parse(text)
+  }
+
   private undo(key: string, reason: string) {
-    const row = find(this.rows("audit"), key)
-    check(row, "not_found")
-    check(row.risk_tier === "write_reversible" && row.undo, "undo_unavailable")
-    const previous = this.rows("audit").find(r => r.action === "audit.undo" && r.inputs?.audit_id === key &&
-      r.decision === "undone")
-    if (previous) return { undone: true, audit_id: previous.id }
+    let row: Data | undefined, previous: Data | undefined
+    for (const r of this.audits()) {
+      const self = r.id === key, names = r.inputs?.audit_id === key
+      if (!self && !names) continue
+      const part = decide("auditMatch", { self, names, action: r.action, decision: r.decision })
+      if (part === "undone") previous = r
+      if (part !== "target") continue
+      row = r // an undo always follows its row, so every one of them has been seen
+      break
+    }
+    const step = decide("auditUndo", { found: !!row, tier: row?.risk_tier ?? "", hook: !!row?.undo, undone: !!previous })
+    if (step === "undone" && previous) return { undone: true, audit_id: previous.id }
+    if (step !== "undo" || !row) throw new Reject(step === "not_found" ? step : "undo_unavailable")
     const hook = row.undo
     if (hook.kind === "revoke_lease") find(this.rows("leases"), hook.id)!.revoked = true
     else if (hook.kind === "cancel_queued") {
@@ -369,11 +385,13 @@ export class Trust {
     const start = "from" in data ? Date.parse(data.from) : -Infinity
     const end = "to" in data ? Date.parse(data.to) : Infinity
     check(!Number.isNaN(start) && !Number.isNaN(end))
-    return this.rows("audit").slice().reverse().filter(row => {
-      if (Object.entries(filters).some(([k, v]) => data[k] && data[k] !== row[v])) return false
+    const found: Data[] = []
+    for (const row of this.audits()) {
+      if (Object.entries(filters).some(([k, v]) => data[k] && data[k] !== row[v])) continue
       const at = Date.parse(row.at)
-      return start <= at && at <= end && JSON.stringify(row).toLowerCase().includes(q)
-    }).slice(0, +limit)
+      if (start <= at && at <= end && JSON.stringify(row).toLowerCase().includes(q) && found.push(row) === +limit) break
+    }
+    return found
   }
 
   route(method: string, path: string, d: Data, prepared: Prepared): Data | string {
