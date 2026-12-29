@@ -661,8 +661,15 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
 
 
 def page_template(name):
-    """Read a page that the Worker imports as JavaScript. The page is the text between the backticks."""
-    return Path(__file__).with_name(name + ".js").read_text(encoding="utf8").split("`")[1]
+    """Read a page that the Worker imports as JavaScript. The page is the text between the backticks.
+
+    An installed package has no JavaScript files. setup.py compiles the pages into the _pages module instead.
+    """
+    source = Path(__file__).with_name(name + ".js")
+    if source.exists():
+        return source.read_text(encoding="utf8").split("`")[1]
+    from . import _pages
+    return getattr(_pages, name)
 
 
 LOGIN_TEMPLATE = page_template("login")
