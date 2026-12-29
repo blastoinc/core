@@ -133,11 +133,6 @@ export function siblingOf(host: string, id: string): string {
     const name = host.split(":")[0].toLowerCase();
     const prefix = siblingHost(id);
     if (prefix === "") { return ""; }
-    if (name.endsWith(".core.blasto.dev")) {
-        const label = name.stripSuffix(".core.blasto.dev");
-        if (id === "admin" || !labelOk(label)) { return ""; }
-        return originOf("https://" + label + "." + prefix + ".blasto.dev", false);
-    }
     if (name === "dev.blasto.dev" || name.endsWith(".dev.blasto.dev")) {
         return originOf("https://" + prefix + ".dev.blasto.dev", false);
     }
@@ -183,9 +178,6 @@ export function destination(app: App, dest: Dest, local: boolean, host: string):
         set = true;
     }
     const web = originOf(value, local);
-    if (host.toLowerCase().endsWith(".core.blasto.dev")) {
-        return dest.overridden && web === siblingOf(host, app.id) ? web : "";
-    }
     if (web !== "") { return web; }
     if (!dest.overridden && (!set || value === "")) { return siblingOf(host, app.id); }
     return "";

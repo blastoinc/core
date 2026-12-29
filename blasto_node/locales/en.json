@@ -1,11 +1,5 @@
 {
   "sync_review_task_notice": "Review task {{task_id}} ({{status}}) in Blasto Core.",
-  "cloud_storage": "Blasto manages the database and private file storage for this workspace.",
-  "cloud_guide_storage": "Check your managed workspace storage",
-  "cloud_guide_worker": "Connect Blasto Node if you need to run work on your computer",
-  "cloud_guide_services": "Open your included apps from the app menu",
-  "cloud_activate": "Set your Blasto Cloud password",
-  "cloud_seat_limit": "Your Blasto Cloud workspace has no paid seats available. Add a seat or deactivate a user.",
   "node_access": "Node permissions",
   "node_all": "All nodes, including future nodes",
   "node_selected": "Selected nodes",

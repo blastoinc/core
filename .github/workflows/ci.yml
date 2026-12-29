@@ -153,9 +153,6 @@ jobs:
         run: |
           npm ci
           node --import ./test/fixtures/miniflare_hyperdrive.mjs --test test/database.test.mjs
-      - name: Verify recovery of a managed workspace on MySQL
-        working-directory: cloudflare
-        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test test/managed.test.mjs
       - name: Verify dashboard row and sync worker contracts on D1 and MySQL
         working-directory: cloudflare
         run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-concurrency=1 test/dashboard_rows.test.mjs test/sync_workers_direct.test.mjs

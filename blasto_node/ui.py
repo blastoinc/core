@@ -664,7 +664,7 @@ __THEME_HEAD__
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>[[blasto_core]]</title>
 <link rel="icon" type="image/svg+xml" href="/repo-icons/core.svg">
-<link rel="stylesheet" href="/blasto-ui.css?v=2.5.0">
+<link rel="stylesheet" href="/blasto-ui.css?v=2.4.1">
 <style>
 body{margin:0}
 main{font-size:var(--blasto-text-md)}
@@ -771,7 +771,7 @@ p[role=status]:empty{position:absolute}
 <button class="btn btn-secondary">[[sso_save]]</button></form></section><form id="providers" method="post"><button class="btn btn-secondary">[[save_sign_in_options]]</button></form>
 </div>
 </section></main>
-<script src="/blasto-ui.js?v=2.5.0"></script>
+<script src="/blasto-ui.js?v=2.4.1"></script>
 <script>
 const messages=__MESSAGES__, locale='__LOCALE__'
 function t(key,vars={}){
@@ -1016,10 +1016,6 @@ function showAuthView(view,quiet){
 }
 if(settings||setup){
   $('authLinks').hidden=$('resetRequest').hidden=$('resetConfirm').hidden=$('verifyEmail').hidden=true
-}else if(location.hash==='#activate'&&BlastoUI.workspaceApps?.()){
-  showAuthView('reset-request')
-  $('title').textContent=t('cloud_activate')
-  history.replaceState(null,'',location.pathname+location.search)
 }else showAuthView('signin',true)
 $('forgotToggle').onclick=()=>showAuthView('reset-request')
 $('verifyToggle').onclick=()=>showAuthView('verify')
@@ -1129,7 +1125,7 @@ __THEME_HEAD__
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>[[blasto_core]]</title>
 <link rel="icon" type="image/svg+xml" href="/repo-icons/core.svg">
-<link rel="stylesheet" href="/blasto-ui.css?v=2.5.0">
+<link rel="stylesheet" href="/blasto-ui.css?v=2.4.1">
 <style>
 body{margin:0}
 strong:not(.blasto-md strong){font-size:19px;margin-right:auto}a{color:var(--blasto-accent-text)}small,summary{color:var(--muted)}summary{cursor:pointer;min-height:44px;align-content:center}
@@ -1578,7 +1574,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <small id="rolloutHint" hidden>[[rollout_nothing_paused]]</small></section>
 <section class="subsection"><h3>[[workers]]</h3><div id="workerVersions"></div></section></article>
 <article><h2>[[storage_recovery]]</h2><p id="storageStatus" role="status"></p>
-<p><small id="storageHelp">[[storage_fixed_help]]</small></p>
+<p><small>[[storage_fixed_help]]</small></p>
 <div id="storageRules"></div></article></details></section>
 <section data-page="schedules" hidden>
 <article><div class="row"><h2>[[schedules]]</h2><button class="btn btn-primary" id="scheduleNew">[[schedule_new]]</button></div>
@@ -1658,7 +1654,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <div id="mfaError" class="login-error" role="alert" aria-live="assertive" hidden><span class="login-error-icon" aria-hidden="true">!</span><strong id="mfaErrorText"></strong></div>
 <div class="row"><button class="btn btn-secondary" type="button" id="mfaCancel"></button><button class="btn btn-secondary" type="button" id="mfaKey">[[use_security_key_or_passkey]]</button>
 <button class="btn btn-primary" id="mfaSubmit"></button></div></form></dialog>
-<script src="/blasto-ui.js?v=2.5.0"></script>
+<script src="/blasto-ui.js?v=2.4.1"></script>
 <script>
 const messages=__MESSAGES__, locale='__LOCALE__'
 function t(key,vars={}){
@@ -1938,7 +1934,7 @@ const openPage=name=>$('nav').querySelector('[data-open='+name+']').click()
 function appSwitcher(){
   const dialog=$('appJump'), search=$('appSearch'), results=$('appResults')
   const current={id:'core',web_url:location.origin}
-  // The kit scopes every menu and quick-jump link to this workspace.
+  // With no list from the server, the kit shows every app for this environment.
   // The kit describes the other apps. Core names what its own pages do.
   const described=apps=>(apps.length?apps:BlastoUI.getDefaultApps()).map(app=>app.id==='core'?{...app,descriptions:null,description:t('switcher_desc_core')}:app)
   const switcher=BlastoUI.initAppSwitcher({currentApp:'core',apps:described([])})
@@ -2320,7 +2316,6 @@ const databaseLabel=id=>t(id==='durable_object'?'durable_object_standalone':id)
 async function storagePanel(){
   try{
     const {config,policy:p}=await api('storage/config')
-    if(BlastoUI.workspaceApps?.()) $('storageHelp').textContent=t('cloud_storage')
     $('storageStatus').textContent=t('configured_label')+databaseLabel(databaseOption(config))+' · '+config.objects
     const rules=$('storageRules')
     rules.replaceChildren()
@@ -3418,9 +3413,7 @@ async function showGuide(change){
     box.checked=progress.completed.includes(step.id)
     box.title=t('mark_reviewed')
     box.onchange=()=>showGuide({completed:box.checked?[...progress.completed,step.id]:progress.completed.filter(k=>k!==step.id)})
-    const managed=BlastoUI.workspaceApps?.()
-    const title=managed&&messages['cloud_guide_'+step.id]||
-      (step.id==='email'?t('email_delivery'):messages['guide_'+step.id]||step.title)
+    const title=step.id==='email'?t('email_delivery'):messages['guide_'+step.id]||step.title
     label.append(box,' '+title+(step.id==='storage'?' ('+(database==='durable_object'?backend:databaseLabel(database))+')':'')+detailSeparator+(messages['guide_'+step.status]||step.status))
     li.append(label)
     return li

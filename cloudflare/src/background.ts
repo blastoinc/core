@@ -15,13 +15,11 @@ import { expireDatabaseComponents } from "./db/component_updates"
 import { expireRemoteFrameObjects } from "./db/remote_frame_objects"
 import { expireRemoteFrames, frameClock } from "./db/remote_frames"
 import { runDueSchedules } from "./db/schedules"
-import { cloudMode } from "./db/managed"
 
 export { consumeOutbox as queue } from "./db/outbox_queue"
 
 export async function scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext) {
   // A database that may not be served yet is left alone, as for a request. The requests say so with 503.
-  if (cloudMode(env) !== "existing") return // Managed workspaces use their own object alarm.
   const mode = await serves(env).catch(error => {
     if (!(error instanceof StorageUnavailable)) throw error
   })

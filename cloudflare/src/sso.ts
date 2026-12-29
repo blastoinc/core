@@ -101,7 +101,6 @@ export function match(fleet: Fleet, access: Access, c: Data, p: Data, explicit?:
   if (action === "create") {
     uid = "sso-"+crypto.randomUUID()
     saveUser(users,uid,{ username:uid, email:authoritative ? email : null, core_role:"viewer" },{},new Date().toISOString())
-    fleet.checkSeats(users)
     tenants.provision({ user_id:uid, ...(automatic && {email}) })
     fleet.put("users",users)
   }

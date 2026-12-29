@@ -7,8 +7,6 @@ import { type MailState, type Notify } from "./email"
 import { Licensing } from "./licensing"
 import { databaseConfig, failure } from "./contract"
 import { Storage } from "./storage"
-import { cloudMode, ManagedStore } from "./db/managed"
-import { StorageUnavailable } from "./db/store"
 import { Access } from "./access"
 import { DurableObject } from "cloudflare:workers"
 
@@ -47,7 +45,6 @@ export class ForemanState extends DurableObject<Env> {
   private encoder = new TextEncoder()
   // The move to the database. It goes with this Durable Object.
   private cutover: Cutover
-  private managed?: ManagedStore
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -59,12 +56,7 @@ export class ForemanState extends DurableObject<Env> {
       wake: () => this.scheduleAlarm(Date.now()),
     })
     this.fleet.onJobs = () => this.waits.check()
-    const mode = cloudMode(env)
-    if (mode === "managed") {
-      this.managed = new ManagedStore(ctx, env)
-    } else if (mode === "existing") {
-      ctx.blockConcurrencyWhile?.(() => this.fleet.loadConnections())
-    } else throw new StorageUnavailable()
+    ctx.blockConcurrencyWhile?.(() => this.fleet.loadConnections())
     this.hub = new Hub(this.fleet, env)
     this.licensing = new Licensing(env, ctx.storage)
     this.browser = new BrowserSessions(this.fleet)
@@ -72,20 +64,6 @@ export class ForemanState extends DurableObject<Env> {
     this.stack = new StackUpdates(this.fleet)
     this.access = new Access(this.fleet)
     this.ready = !!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").toArray().length
-  }
-
-  private coordinate<T>(work: () => Promise<T>) {
-    if (!this.managed) return work()
-    return this.managed.run(() => this.initialize(), async config => {
-      if (JSON.stringify(this.fleet.get("storage")) !== JSON.stringify(config)) this.fleet.put("storage", config)
-      await this.fleet.loadConnections()
-      await this.wakeSchedules()
-    }, async (seatLimit, checkpoint) => {
-      this.fleet.cloudSeatLimit = seatLimit
-      this.fleet.commitUsage = checkpoint
-      try { return await work() }
-      finally { this.fleet.commitUsage = undefined }
-    })
   }
 
   private alarmWrite = Promise.resolve()
@@ -296,7 +274,7 @@ export class ForemanState extends DurableObject<Env> {
     // The move waits for an alarm that is already at work.
     this.cutover.inFlight++
     try {
-      await this.coordinate(() => this.tick())
+      await this.tick()
     } finally {
       this.cutover.inFlight--
     }
@@ -331,7 +309,7 @@ export class ForemanState extends DurableObject<Env> {
 
   async fetch(request: Request) {
     const url = new URL(request.url)
-    const moving = this.managed ? undefined : await this.cutover.answer(request)
+    const moving = await this.cutover.answer(request)
     if (moving) return moving
     this.cutover.inFlight++
     try {
@@ -356,6 +334,6 @@ export class ForemanState extends DurableObject<Env> {
 
   private respond(request: Request, reader?: { user: string }) {
     // The base class keeps env and ctx to itself. The handler reads them from here all the same.
-    return this.coordinate(() => new CoreService(this as unknown as Host).respond(request, reader))
+    return new CoreService(this as unknown as Host).respond(request, reader)
   }
 }

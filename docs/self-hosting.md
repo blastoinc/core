@@ -2,8 +2,6 @@
 
 ## Choose how to install
 
-If you chose [Blasto Cloud](managed-cloud.md), go straight to your workspace using the welcome email. The instructions below cover the two customer-run options.
-
 Most people should use the [Blasto stack installer](https://github.com/blastoinc/stack-installer).
 It installs the whole Blasto stack from a graphical or command-line interface.
 You need at most your domain name. The installer handles the technical setup,
