@@ -1,0 +1,10 @@
+import { send } from "blasto:gmail";
+import { answered, failed } from "./answers.blasto";
+
+export function sendGmail(json: string): string {
+    if (const sent = send(json, { urlEnv: "MAIL_URL", tokenEnv: "MAIL_TOKEN" })) {
+        return answered("true");
+    } else (const reason) {
+        return failed(reason);
+    }
+}

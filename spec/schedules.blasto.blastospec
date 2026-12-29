@@ -31,10 +31,10 @@
     "Only the owner or a user with an explicit project grant and matching permission can access a schedule or its history. Viewer grants are read-only. Ignore body ownership fields.",
     "Submit through POST /api/tasks/submit as the saved owner in the saved project. Apply current license, permission and trust gates. Never persist execution credentials. Source context is provenance only and never grants bot authority.",
     "Attach schedule_id, schedule_run_id and source_context to the job. A submitted run records queue admission. Use the ordinary job API to follow execution.",
-    "Commit the next deadline, queue admission and history together under the fleet lock or Durable Object transaction. Coalesce missed deadlines into one attempt. A failed attempt advances the deadline too.",
+    "Commit the next deadline, queue admission and history together in the fleet transaction. Coalesce missed deadlines into one attempt. A failed attempt advances the deadline too. The database checks that the saved schedule still refers to the selected due time and uses one run key per schedule and due time.",
     "Daily and weekly triggers use local calendar dates. Skip nonexistent wall times and use the first occurrence of repeated times. A weekly search continues past a skipped daylight-saving occurrence to the next valid week. The dashboard offers Daily and Weekly in the device time zone. Paused schedules have null next_run_at.",
     "Saved interval and event schedules are deleted with their run history the first time Core reads them.",
-    "Pausing or deleting a schedule leaves existing jobs unchanged. Core wakes via the shared Durable Object alarm or the self-hosted Core server loop."
+    "Pausing or deleting a schedule leaves existing jobs unchanged. Core wakes via the database Worker's minute trigger, the shared Durable Object alarm or the self-hosted Core server loop."
   ],
   "errors": {"400":"invalid_request", "401":"unauthorized", "402":"license suspended", "403":"forbidden | carplay_forbidden", "404":"not_found"}
 }

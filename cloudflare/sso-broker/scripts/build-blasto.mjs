@@ -1,7 +1,7 @@
-import { mkdirSync, chmodSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -38,32 +38,58 @@ function run(...args) {
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 
-// CI checks that the committed program.wasm belongs to the committed .blasto
+// blasto/services calls other services. The compiler also writes the host that opens its connections.
+const servicesEntry = "blasto/services/main.blasto";
+const services = { "program.wasm": "services.wasm", "host.mjs": "host.mjs", "host.d.mts": "host.d.mts" };
+function buildServices() {
+  const scratch = mkdtempSync(join(tmpdir(), "sso-services-"));
+  try {
+    run("build", servicesEntry, "--emit=worker-module", "--release", "-o", join(scratch, "built"));
+    mkdirSync("generated/blasto/services", { recursive: true });
+    for (const [built, name] of Object.entries(services)) {
+      copyFileSync(join(scratch, "built", built), "generated/blasto/services/" + name);
+      chmodSync("generated/blasto/services/" + name, 0o644);
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+// CI checks that each committed program belongs to the committed .blasto
 // source without needing the compiler. Paths are relative to this Worker.
-const manifest = "generated/blasto/SHA256SUMS";
-function checksums() {
-  const sources = readdirSync("blasto").filter(name => name.endsWith(".blasto")).sort();
-  return [...sources.map(name => "blasto/" + name), output].map(file =>
+const programs = [
+  { source: "blasto", outputs: [output], manifest: "generated/blasto/SHA256SUMS" },
+  { source: "blasto/services", outputs: Object.values(services).sort().map(name => "generated/blasto/services/" + name),
+    manifest: "generated/blasto/services/SHA256SUMS" },
+];
+function checksums({ source, outputs }) {
+  const sources = readdirSync(source).filter(name => name.endsWith(".blasto")).sort();
+  return [...sources.map(name => source + "/" + name), ...outputs].map(file =>
     createHash("sha256").update(readFileSync(file)).digest("hex") + "  " + file + "\n"
   ).join("");
 }
 
 if (process.argv.includes("--check")) {
-  let recorded = "";
-  try { recorded = readFileSync(manifest, "utf8"); } catch { /* Report the mismatch below. */ }
-  if (recorded !== checksums()) {
-    console.error(`${manifest} does not match blasto/*.blasto and ${output}. Run npm run build:blasto and commit the result.`);
-    process.exit(1);
+  for (const program of programs) {
+    let recorded = "";
+    try { recorded = readFileSync(program.manifest, "utf8"); } catch { /* Report the mismatch below. */ }
+    if (recorded !== checksums(program)) {
+      console.error(`${program.manifest} does not match ${program.source}/*.blasto and its built files. Run npm run build:blasto and commit the result.`);
+      process.exit(1);
+    }
+    console.log(`${program.manifest} matches the Blasto source and its built files`);
   }
-  console.log(`${manifest} matches the Blasto source and program.wasm`);
 } else if (process.argv.includes("--test-only")) {
   checkCompiler();
   run("test", entry);
   run("test", entry, ...target);
+  run("test", servicesEntry);
+  run("test", servicesEntry, ...target);
 } else {
   checkCompiler();
   mkdirSync("generated/blasto", { recursive: true });
   run("build", entry, ...target, "--release", "-o", output);
   chmodSync(output, 0o644);
-  writeFileSync(manifest, checksums());
+  buildServices();
+  for (const program of programs) writeFileSync(program.manifest, checksums(program));
 }

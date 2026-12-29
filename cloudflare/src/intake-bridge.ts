@@ -12,6 +12,8 @@ import { Reject } from "./trust"
 
 type Data = Record<string, any>
 type Field = { key: string; text: string; kind: string }
+export type IntakeBatch = { events: Data[]; seen: number[] }
+export type IntakeUpload = { info: { key: string; type: string }; bytes: Uint8Array }
 const pii = new RegExp(policy.pii, "gi")
 const sensitive = new RegExp(policy.sensitive, "i")
 const clean = (s: string) => scrub(s).replace(pii, "[REDACTED]")
@@ -113,7 +115,8 @@ export async function intakePlan(url: URL, method: string, body: Data, current: 
   const plan = run("applyIntake", { ...common, current, now: Date.now(), nonce: crypto.randomUUID(),
     cfg: fields(decoded.settings), events, seen: decoded.seen, store, copy, jobs: jobs.map(j => ({
       id: j.task_id, status: j.status, merge: j.merge_status ?? "", pr: !!j.pr })) })
-  return { ...plan, uploads }
+  const batch: IntakeBatch = { events, seen: decoded.seen }
+  return { ...plan, uploads, batch }
 }
 
 type Window = { start: number; count: number }
@@ -165,16 +168,19 @@ export function telemetryBusy(seconds: number, lang: Language) {
     { status: 429, headers: { "Cache-Control": "no-store", "Retry-After": String(seconds) } })
 }
 
+export function intakeUploads(plan: Data): IntakeUpload[] {
+  return (plan.uploads ?? []).filter(({ info, bytes }: IntakeUpload) =>
+    bytes && plan.response?.item?.attachments?.some((file: Data) => file.key === info.key))
+}
+
 export async function writeUploads(plan: Data, bucket?: R2Bucket) {
   const written: string[] = []
   const cleanup = async () => { if (written.length) await bucket!.delete(written) }
   try {
-    for (const { info, bytes } of plan.uploads ?? []) {
-      if (bytes && plan.response?.item?.attachments.some((file: Data) => file.key === info.key)) {
-        if (!bucket) throw Error()
-        await bucket.put(info.key, bytes, { httpMetadata: { contentType: info.type } })
-        written.push(info.key)
-      }
+    for (const { info, bytes } of intakeUploads(plan)) {
+      if (!bucket) throw Error()
+      await bucket.put(info.key, bytes, { httpMetadata: { contentType: info.type } })
+      written.push(info.key)
     }
     return cleanup
   } catch {

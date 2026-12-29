@@ -1,3 +1,4 @@
+import { origin } from "./service.mjs"
 import assert from "node:assert/strict"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { performance } from "node:perf_hooks"
@@ -34,7 +35,7 @@ export async function runLoad(actions, { concurrency = 100, duration = 300_000 }
           code: typeof code === "string" && /^[A-Za-z0-9_]+$/.test(code) ? code : "unknown" }
       }
       let valid = false
-      try { valid = action.allowed.includes(status) && (action.validate?.(body) ?? true) } catch { /* Invalid response. */ }
+      try { valid = action.allowed.includes(status) && (action.validate?.(body, client, round) ?? true) } catch { /* Invalid response. */ }
       const latency = Math.min(maximumLatency, Math.ceil(performance.now() - start))
       action.latencies[latency]++
       action.count++
@@ -58,7 +59,7 @@ export function assertDirectLoad(result) {
   const detail = JSON.stringify(result)
   for (const name of ["introspection", "job", "heartbeat", "telemetry"]) {
     const action = result[name]
-    assert.ok(action?.count > 0, detail)
+    assert.ok(action?.count > 0 && Number.isFinite(action.p95Ms), detail)
     assert.equal(action.serverErrors, 0, detail)
     assert.equal(action.unexpected, 0, detail)
   }
@@ -66,7 +67,7 @@ export function assertDirectLoad(result) {
   assert.ok(result.job.p95Ms < 300, detail)
 }
 
-export async function exerciseConcurrentClaims({ object, database, run, sql }, progress = () => {}) {
+export async function exerciseConcurrentClaims({ object, database, run, sql, mark }, progress = () => {}) {
   const project = "load-claims", cap = 12
   progress("seeding the project and 200 jobs")
   const created = await object("/api/projects", { method: "POST", body: { id: project, name: "Load fixture",
@@ -78,6 +79,7 @@ export async function exerciseConcurrentClaims({ object, database, run, sql }, p
   progress("copying and verifying the legacy store")
   const move = await run("--skip-backup")
   assert.equal(move.code, 0, move.lines.join("\n"))
+  assert.equal((await mark())[0]?.state, "verified")
   progress("copy verified, registering workers")
   const workers = []
   for (let index = 0; index < 50; index++) {
@@ -86,7 +88,7 @@ export async function exerciseConcurrentClaims({ object, database, run, sql }, p
     assert.equal(minted.status, 200)
     const token = minted.body.token
     const registered = await database("/api/nodes/register", { method: "POST", token,
-      body: { node_id: id, providers: ["codex"], max_concurrency: 1 } })
+      body: { node_id: id, repo: "example/fixture", providers: ["codex"], max_concurrency: 1 } })
     assert.equal(registered.status, 200)
     workers.push({ id, token })
     if (workers.length % 10 === 0) progress("registered " + workers.length + " of 50 workers")
@@ -125,7 +127,7 @@ export async function exerciseConcurrentClaims({ object, database, run, sql }, p
 }
 
 /** Exercise overlapping writes through the Worker, then reject both old lease holders. */
-export async function exerciseConcurrentWorkerChanges({ object, database, run, sql, tick }) {
+export async function exerciseConcurrentWorkerChanges({ object, database, run, sql, tick, mark }) {
   const post = async (send, path, body, token) => {
     let result
     for (let attempt = 0; attempt < 4; attempt++) {
@@ -139,6 +141,7 @@ export async function exerciseConcurrentWorkerChanges({ object, database, run, s
   await post(object, "/api/tasks/submit", { tasks: initial })
   const move = await run("--skip-backup")
   assert.equal(move.code, 0, move.lines.join("\n"))
+  assert.equal((await mark())[0]?.state, "verified")
 
   const workers = []
   for (const name of ["expiring", "revoked", "finishing", "replacement", "next"]) {
@@ -193,7 +196,7 @@ export async function exerciseConcurrentWorkerChanges({ object, database, run, s
 }
 
 /** Prepare synthetic legacy data and exercise the deployed routes in a local two-store fixture. */
-export async function exerciseDirectLoad({ send, object, database, run, sql, origin }, progress = () => {}) {
+export async function exerciseDirectLoad({ request: send, object, database, run, sql, mark }, progress = () => {}) {
   const json = (body, headers = {}) => ({ method: "POST", headers: { Origin: origin, "Content-Type": "application/json", ...headers },
     body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) })
   const admin = { Authorization: "Bearer admin-token" }
@@ -222,6 +225,7 @@ export async function exerciseDirectLoad({ send, object, database, run, sql, ori
   progress("copying and verifying the legacy store")
   const moved = await run("--skip-backup")
   assert.equal(moved.code, 0, moved.lines.join("\n"))
+  assert.equal((await mark())[0]?.state, "verified")
 
   progress("copy verified, seeding archive rows")
   const archivedAt = Date.now() - 12 * 86_400_000
@@ -269,7 +273,7 @@ export async function exerciseDirectLoad({ send, object, database, run, sql, ori
   assert.ok(code)
   const form = { client_id: clientId, client_secret: client.body.client_secret }
   const postForm = values => ({ method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ ...form, ...values }), signal: AbortSignal.timeout(20_000) })
+    body: new URLSearchParams({ ...form, ...values }).toString(), signal: AbortSignal.timeout(20_000) })
   let tokens, refreshAt = 0, renewal
   const exchange = async grant => {
     const response = await direct("/token", postForm(grant))
@@ -292,12 +296,13 @@ export async function exerciseDirectLoad({ send, object, database, run, sql, ori
 
   progress("starting the five-minute workload with 100 clients")
   const decoder = new TextDecoder()
+  const jobId = (client, round) => round % 2 ? jobs[client % jobs.length].id : "load-archived-" + (client * 100 + round % 100)
   return runLoad([
     { name: "introspection", allowed: [200], request: introspect,
       validate: body => JSON.parse(decoder.decode(body)).active === true },
-    { name: "job", allowed: [200], request: (client, round) => direct("/api/jobs/" +
-      (round % 2 ? jobs[client % jobs.length].id : "load-archived-" + (client * 100 + round % 100)),
-      { headers: admin, signal: AbortSignal.timeout(20_000) }) },
+    { name: "job", allowed: [200], request: (client, round) => direct("/api/jobs/" + jobId(client, round),
+      { headers: admin, signal: AbortSignal.timeout(20_000) }),
+      validate: (body, client, round) => JSON.parse(decoder.decode(body)).task_id === jobId(client, round) },
     { name: "heartbeat", allowed: [200], request: (client) => {
       const worker = workers[client]
       return direct(worker.path, json({}, worker.headers))

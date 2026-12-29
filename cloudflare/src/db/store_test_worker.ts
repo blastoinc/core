@@ -1,9 +1,16 @@
 // A Worker that exposes the direct store to the contract tests in test/direct_*.test.mjs. It opens
 // one store per request and closes it afterwards, the way the service does. Nothing imports it, so it
 // is never part of a deployed bundle.
-import { drain, queued, renewFirst } from "./outbox"
+import { drain, outboxFor, renewFirst } from "./outbox"
+import { claimGitHubRepoRefresh, failGitHubRepoRefresh, invalidateGitHubRepoCache, publishGitHubRepoRefresh,
+  readGitHubRepoCache } from "./github_cache"
+import { authorizeCheckpoint } from "./checkpoints"
+import { consumeOutbox, publishOutbox } from "./outbox_queue"
 import { ask, decide } from "../blasto-policy"
 import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown } from "./legacy"
+import { readFrozenLegacySnapshot } from "./reverse"
+import { openReverseImport, planFrozenReverse, type ReverseReceipt } from "./reverse_plan"
+import { acquireDirectActivity, freezeDirect, withDirectActivity } from "./reverse_freeze"
 import {
   insertIfAbsent, lockGuard, openStore, retrying, revise, storageFailure, upsert,
   Conflict, StorageUnavailable, type SqlValue, type Statement, type Store, type StoreEnv,
@@ -14,9 +21,20 @@ import { Hub } from "../connectors"
 import { Fleet } from "../fleet"
 import { unitState } from "../fleet_state"
 import type { Env } from "../index"
-import { fleetCalls, withFleet } from "./request"
+import { fleetCalls, withFleet, workOn } from "./request"
 import { updateReviews } from "../review"
 import { hash } from "../auth"
+import { DirectJobWaits } from "./job_waits"
+import { readJobDetail } from "./job_detail"
+import { archiveJobs } from "./job_archive"
+import { scheduled } from "../background"
+import { dueSchedules, runScheduleSlot } from "./schedules"
+import { loadSyncWorker, readSyncCommands, syncCommandWrites, syncHeartbeatWrites } from "./sync_workers"
+import { syncHeartbeat } from "./sync_service"
+import { admitTelemetry, processedTelemetry } from "./telemetry"
+import { intakePlan, intakeReply, telemetryBusy } from "../intake-bridge"
+import { localObjects } from "./objects"
+import { recoverWorkers } from "./recovery"
 
 type Row = Record<string, SqlValue>
 // A statement as the tests write it: plain SQL, or one of the portable builders.
@@ -61,7 +79,143 @@ async function called(fleet: any, calls: [string, ...unknown[]][], swallow = fal
   return results
 }
 
-const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => Promise<unknown>> = {
+const operations: Record<string, (store: Store, input: any, env?: StoreEnv, ctx?: ExecutionContext) => Promise<unknown>> = {
+  reverseFreeze: (store, { expected, id, now }) => freezeDirect(store, expected, id, now),
+  async reverseRacingActivity(store, { expected, id }) {
+    let first = true
+    const racing: Store = { ...store, async query(sql, params) {
+      const rows = await store.query(sql, params)
+      if (first) {
+        first = false
+        await freezeDirect(store, expected, id)
+      }
+      return rows
+    } }
+    return acquireDirectActivity(racing, "request", expected)
+  },
+  async reverseRacingFreeze(store, { expected, id }) {
+    let first = true
+    const racing: Store = { ...store, async query(sql, params) {
+      const rows = await store.query(sql, params)
+      if (first) {
+        first = false
+        // A forward verifier can replace its receipt with a row at the same starting revision.
+        await store.run("UPDATE core_meta SET v=? WHERE k='moved'", [JSON.stringify({ ...expected, state: "verified",
+          frozen_at: expected.frozen_at + 1 })])
+      }
+      return rows
+    } }
+    return freezeDirect(racing, expected, id)
+  },
+  async reverseCancelledWait(_, { expected }, env, ctx) {
+    const open = () => openStore(env!)
+    const controller = new AbortController()
+    const waits = new DirectJobWaits(() => 1, Date.now, async () => controller.abort())
+    const job = { status: "waiting" }, after = (await hash(JSON.stringify(job))).slice(0, 20)
+    try {
+      await withDirectActivity(open, "request", ctx!, async (_, _uncertain, cancelled) =>
+        waits.answer(new URLSearchParams({ wait: "10", after }), "waiting", open,
+          async () => ({ response: Response.json(job), user: "reader" }), controller.signal, cancelled), expected)
+    } catch (error) {
+      if (controller.signal.aborted && error === controller.signal.reason) return "cancelled"
+      throw error
+    }
+    throw new Error("poll did not cancel")
+  },
+  reverseActivity: (_, { kind, expected, foreground, background, nested, uncertain }, env, ctx) =>
+    withDirectActivity(() => openStore(env!), kind, ctx!, async (tracked, unknown) => {
+      const gate = async (step: string) => { await (await fetch("https://reverse-fixture.test/" + step)).text() }
+      if (foreground) await gate(foreground)
+      if (background) tracked.waitUntil(gate(background).then(() => {
+        if (nested) tracked.waitUntil(gate(nested))
+      }))
+      if (uncertain) unknown()
+      return { admitted: true }
+    }, expected),
+  recoverWorkers: (store, now, env) => recoverWorkers(store, env as Env, now),
+  dueSchedules: (store, now) => dueSchedules(store, now),
+  runScheduleSlot: (store, { slot, valid = true }, env) => runScheduleSlot(store, env as Env, slot, { valid }),
+
+  async jobDuringArchive(store, { project, task, current, now }) {
+    let reads = 0
+    const detail = await readJobDetail(store, project, task, async row => {
+      if (++reads === 1 && now) await archiveJobs(store, now)
+      return row.owner_user_id === current
+    })
+    return { detail, reads }
+  },
+
+  async archive(store, { now, change }) {
+    let raced = false
+    return archiveJobs({ ...store, async atomic(statements) {
+      if (change && !raced) {
+        raced = true
+        const key = [change.project, change.task]
+        const [job] = await store.query("SELECT data FROM core_jobs WHERE project_id=? AND task_id=?", key)
+        await store.run("UPDATE core_jobs SET status=?, data=?, finished_at=NULL, revision=revision+1 WHERE project_id=? AND task_id=?",
+          [change.status, JSON.stringify({ ...JSON.parse(job.data), status: change.status }), ...key])
+      }
+      return store.atomic(statements)
+    } }, now)
+  },
+
+  githubCacheRead: (store, { scope, now }) => readGitHubRepoCache(store, scope, now),
+  githubCacheClaim: (store, { scope, now }) => claimGitHubRepoRefresh(store, scope, now),
+  githubCacheInvalidate: (store, { scope }) => invalidateGitHubRepoCache(store, scope),
+  githubCacheFail: (store, { lease, status, now }) => failGitHubRepoRefresh(store, lease, status, now),
+  async githubCachePublish(store, { lease, repos, now, invalidateAfterStage, observeAfterStage }) {
+    let whileStaged
+    const racing: Store = { ...store, async atomic(statements) {
+      const result = await store.atomic(statements)
+      if (statements[0]?.sql.startsWith("UPDATE core_github_cache SET lease_until=lease_until")) {
+        if (observeAfterStage) whileStaged = await readGitHubRepoCache(store, lease.scope, now)
+        if (invalidateAfterStage) await invalidateGitHubRepoCache(store, lease.scope)
+      }
+      return result
+    } }
+    const published = await publishGitHubRepoRefresh(racing, lease, repos, () => now)
+    return observeAfterStage ? { published, whileStaged } : published
+  },
+  async checkpointAccess(store, { token, digest, scope, lease, commit, race }) {
+    const access = await authorizeCheckpoint(store, token, digest, scope, lease)
+    if (commit && access?.guard) {
+      if (race === "role") await store.run("UPDATE core_node_tokens SET data=?,revision=revision+1 WHERE id=?",
+        [JSON.stringify({ role: "file_server" }), token])
+      if (race === "revoked") await store.run("UPDATE core_nodes SET revoked=1,revision=revision+1 " +
+        "WHERE id=(SELECT node_id FROM core_node_tokens WHERE id=?)", [token])
+      await store.atomic([access.guard])
+    }
+    return access?.owner ?? null
+  },
+
+  async localObject(store, { method, key, text }) {
+    const objects = localObjects(store)
+    if (method === "LIST") return objects.list(key)
+    if (method === "GET") return (await objects.read(key)) ?? null
+    if (method === "HEAD") return objects.exists(key)
+    if (method === "DELETE") await objects.remove(key)
+    else if (method === "PUT") await objects.write(key, text)
+    else throw new TypeError("invalid test operation")
+    return { ok: true }
+  },
+  async telemetry(store, { owner, now, body, saved = {}, rollback = false }) {
+    return retrying(async () => {
+      const permit = await admitTelemetry(store, owner, now)
+      if (!permit.allowed) {
+        const busy = telemetryBusy(permit.retryAfter, "en")
+        return { ...await plain(busy), retryAfter: busy.headers.get("Retry-After") }
+      }
+      const plan = await intakePlan(new URL("https://core.example/api/intake/telemetry"), "POST", body, owner,
+        "owner", false, true, "en", saved, { rows: [], tasks: [], triage: [], hits: [] }, [])
+      const write = plan.batch && plan.status < 400 ? await processedTelemetry(store, permit, plan.batch) : []
+      const unit = await Unit.open(store, [], tools())
+      unit.beside([...permit.statements, ...write])
+      if (rollback) unit.beside([{ sql: "UPDATE core_rate_limits SET count=count+1 WHERE bucket=?", params: ["missing"], requireChanges: 1 }])
+      await unit.commit()
+      return plain(intakeReply(plan, "en"))
+    })
+  },
+
   // Methods of the fleet logic called one after another on the request's store, each its own piece of work.
   // Calls in one inner list are started together. A call that fails is answered with its message.
   async calls(store, { groups }, env) {
@@ -95,13 +249,52 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
     return { status: response?.status ?? 0, body: response ? await response.json() : null, tries }
   },
 
+  async syncHeartbeat(store, { scope, write, beforeCommands }) {
+    const before = await loadSyncWorker(store, scope, write.jobs.map((job: { task_id: string }) => job.task_id))
+    if (beforeCommands) await store.atomic(await syncCommandWrites(store, before, beforeCommands))
+    const { statements, remaining } = await syncHeartbeatWrites(store, before, write)
+    await store.atomic(statements)
+    return { writes: statements.length, pending: remaining, stored: await readSyncCommands(store, scope.worker) }
+  },
+
+  async syncService(store, { body, owner = "owner", refuseWrite }, env) {
+    return workOn(store, env as Env, "sync-service", async (fleet, unit) => {
+      const mail: { message: string, category?: string }[] = []
+      const response = await syncHeartbeat(store, unit, fleet, body, { email: "sync@example.test" },
+        (_to, _kind, message, category) => { mail.push({ message, category }) }, owner)
+      if (refuseWrite) unit.beside([{ sql: "UPDATE core_changes SET revision=revision+1 WHERE project_id=?",
+        params: ["no-such-sync-project"], requireChanges: 1 }])
+      return { status: response.status, answer: await response.json(), mail }
+    })
+  },
+
   // Work for the outbox, queued as a request queues it beside its change, and the pass that does it.
-  async outboxQueue(store, { effect, key }) {
-    const { id, statement } = queued(store.dialect, effect, key)
+  async outboxQueue(store, { effect, key }, env) {
+    const { id, statement } = await outboxFor(env as Env, store).queue(effect, key)
     await store.atomic([statement])
     return id
   },
   outboxDrain: (_, { ids }, env) => drain(env as Env, ids),
+  async outboxDelivery(_, { queue, ids }, env, ctx) {
+    const acknowledged: string[] = [], retried: [string, number][] = [], dead: unknown[] = []
+    const input = { queue, messages: (ids as string[]).map(id => ({ body: { id },
+      ack: () => acknowledged.push(id), retry: ({ delaySeconds }: QueueRetryOptions) => retried.push([id, delaySeconds ?? 0]),
+    })), ackAll: () => acknowledged.push(...ids), retryAll: ({ delaySeconds }: QueueRetryOptions) => {
+      for (const id of ids) retried.push([id, delaySeconds ?? 0])
+    } }
+    const dlq = { send: async (value: unknown) => { dead.push(value) } }
+    const bindings = { ...env, CORE_JOBS_DLQ: dlq, CORE_TELEMETRY_DLQ: dlq } as unknown as Env
+    await consumeOutbox(input as unknown as MessageBatch<unknown>, bindings, ctx!)
+    return { acknowledged, retried, dead }
+  },
+  async outboxPublish(_, { rows, minute = false }, env, ctx) {
+    const published = { jobs: [] as unknown[], telemetry: [] as unknown[] }
+    const queue = (lane: keyof typeof published) => ({ sendBatch: async (batch: Iterable<unknown>) => { published[lane].push(...batch) } })
+    const bindings = { ...env, CORE_JOBS: queue("jobs"), CORE_TELEMETRY: queue("telemetry") } as unknown as Env
+    if (minute) await scheduled({ cron: "* * * * *", scheduledTime: Date.now() } as ScheduledController, bindings, ctx!)
+    else await publishOutbox(bindings, rows)
+    return published
+  },
   // What a request does before it reads a user's tokens.
   renewFirst: (_, { user = "owner", origin = "https://core.test" }, env) => renewFirst(env as Env, origin, () => user),
   // A GitHub sign-in saved in Connectors, and what is saved now.
@@ -192,11 +385,22 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
   // One request's state: the loaded fields of the fleet document and the loaded credentials.
   // `between` is another request that commits after the rows are read and before their split values are.
   async unitRead(store, { sections, initial, between }) {
-    let reads = 0
-    const racing: Store = { ...store, atomic: async statements => {
-      if (between && ++reads === 2) await operations.unitWrite(store, between)
-      return store.atomic(statements)
-    } }
+    const beforeParts = async (sql: string) => {
+      if (!between || !sql.startsWith("SELECT * FROM core_object_chunks")) return
+      const write = between
+      between = undefined
+      await operations.unitWrite(store, write)
+    }
+    const racing: Store = { ...store,
+      async atomic(statements) {
+        if (statements[0]) await beforeParts(statements[0].sql)
+        return store.atomic(statements)
+      },
+      async query(sql, params) {
+        await beforeParts(sql)
+        return store.query(sql, params)
+      },
+    }
     const unit = await Unit.open(racing, sections, tools({ initial }))
     return { doc: JSON.parse(unit.doc), credentials: credentials(unit, sections) }
   },
@@ -234,6 +438,61 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
   legacyCheck: async (store, { source, from, count }) => {
     const { rows } = await legacyRows(source, seal)
     return { ...await legacyCheck(store, rows, from, count), counts: (await legacyCounts(store, rows)).filter(row => row.expected !== row.stored) }
+  },
+  async reverseSnapshot(store, { freeze, changeMarker }) {
+    let changed = false
+    const fixture = { ...store, async query(sql: string, params?: SqlValue[]) {
+      if (changeMarker && !changed && sql.startsWith("SELECT * FROM core_node_live")) {
+        changed = true
+        await store.run("UPDATE core_meta SET revision=revision+1 WHERE k='reverse_frozen'")
+      }
+      return store.query(sql, params)
+    } }
+    const { source, checks } = await readFrozenLegacySnapshot(fixture, freeze, tools())
+    const syncSizes = [source.workers, source.jobs, source.events, source.pending].map(rows =>
+      Math.max(...(rows ?? []).map(row => row.data.length)))
+    syncSizes.push(JSON.stringify(source.live?.synced?.["w-a"]).length)
+    return { checks, syncSizes, taskOrder: Object.keys(source.doc.queues.default),
+      promptSize: source.doc.queues.default.t1.prompt.length, eventCount: source.doc.queues.default.t1.events.length,
+      archive: { promptSize: source.doc.queues.default["archive-large"]?.prompt.length,
+        eventSize: source.doc.queues.default["archive-large"]?.events?.[0]?.text.length,
+        dependsOn: source.doc.queues.default["archive-large"]?.depends_on },
+      commands: source.pending?.map(row => row.id), workerIds: source.workers?.map(row => row.id),
+      eventIds: source.events?.map(row => row.id), objectParts: Object.keys(source.kv ?? {}).filter(key => key.startsWith("object:")),
+      liveWorkers: Object.keys(source.live?.synced ?? {}), liveJobs: Object.keys(source.live?.partials ?? {}),
+      credentialKeys: Object.keys(source.credentials).sort(), target: source.object_id }
+  },
+  async reversePlan(store, { freeze }) {
+    const secret = "local reverse encryption fixture only"
+    const open = (envelope: Awaited<ReturnType<typeof planFrozenReverse>>["envelope"]) => openReverseImport(envelope, secret, freeze)
+    const plan = await planFrozenReverse(store, freeze, tools(), secret)
+    const attempt = await open(plan.envelope), sidecar: Record<string, unknown[]> = {}
+    let receipt: ReverseReceipt | undefined, first: Uint8Array<ArrayBuffer> | undefined, index = 0
+    for await (const ciphertext of plan.pages) {
+      first ??= ciphertext
+      const page = await attempt.page(index++, ciphertext, receipt)
+      if (page.action !== "apply") throw new Error("expected a fresh page")
+      if (page.target.kind === "sidecar") (sidecar[page.target.table] ??= []).push(...page.rows)
+      receipt = page.receipt
+    }
+    const blocked = async (work: () => Promise<unknown>) => {
+      try { await work(); return false } catch (error) { return error instanceof StorageUnavailable }
+    }
+    const corrupted = first!.slice()
+    corrupted[corrupted.length - 1] ^= 1
+    const fresh = await planFrozenReverse(store, freeze, tools(), secret)
+    const repeated = await open(fresh.envelope)
+    const { value: newFirst } = await fresh.pages.next()
+    const replay = await repeated.page(0, newFirst!, receipt)
+    await fresh.pages.return()
+    return {
+      sidecar, count: attempt.manifest.pages.length, receipt, replay: replay.action,
+      stable: plan.envelope.id === fresh.envelope.id, newSalt: plan.envelope.salt.some((value, offset) => value !== fresh.envelope.salt[offset]),
+      wrongTarget: await blocked(() => openReverseImport(plan.envelope, secret, { ...freeze, object_id: "wrong-target" })),
+      wrongSecret: await blocked(() => openReverseImport(plan.envelope, "different local reverse fixture secret", freeze)),
+      outOfOrder: await blocked(() => attempt.page(1, first!)), tampered: await blocked(() => attempt.page(0, corrupted)),
+      wrongReceipt: await blocked(() => attempt.page(0, first!, { ...receipt!, plan_id: "wrong-plan" })),
+    }
   },
   // The tables the insert-or-update rule refuses.
   twoUniqueKeys: async (_store, tables: string[]) => tables.filter(table => ask("storeUpsert", table)),
@@ -344,17 +603,18 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
 }
 
 export default {
-  async fetch(request: Request, env: StoreEnv): Promise<Response> {
+  scheduled: (event: ScheduledController, env: StoreEnv, ctx: ExecutionContext) => scheduled(event, env as Env, ctx),
+  async fetch(request: Request, env: StoreEnv, ctx: ExecutionContext): Promise<Response> {
     const { op, input } = await request.json<{ op: string; input: unknown }>()
     let store: Store | undefined
     try {
       store = await openStore(env)
-      return Response.json({ result: await operations[op](store, input, env) ?? null })
+      return Response.json({ result: await operations[op](store, input, env, ctx) ?? null })
     } catch (error) {
       if (error instanceof Conflict || error instanceof StorageUnavailable) {
         const response = storageFailure(error)
         // The cause is for a failing test's output. The service never returns it.
-        const cause = (error.cause as Error)?.message
+        const cause = op === "reverseSnapshot" ? error.message : (error.cause as Error)?.message
         return Response.json({ ...await response.json<object>(), fault: error instanceof Conflict ? error.fault : undefined, cause },
           { status: response.status, headers: response.headers })
       }

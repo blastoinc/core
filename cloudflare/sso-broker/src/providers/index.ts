@@ -3,6 +3,7 @@ import { check, now, required, type Data } from "../store"
 import { https } from "../instances"
 import { identity, social } from "../policy"
 import { allows } from "../blasto-policy"
+import { callService } from "../services"
 
 export type Env = { APPS?: string; ADMIN_TOKEN?: string; SAML?: Fetcher }
 const oidc: Record<string,string> = {
@@ -43,8 +44,11 @@ export function connection(env: Env, c: Data, name: string) {
   return digest(JSON.stringify([name,c.connections?.[name] ? c.org_id : null,trust]))
 }
 
-async function json(url: string, init: RequestInit = {}) {
-  const response = await fetch(https(url).href, { ...init, redirect:"error", signal:AbortSignal.timeout(10000) })
+const json = (url: string) => callService("document",{ url:https(url).href }) as Promise<Data>
+
+// The answer holds the tokens themselves. A Blasto program never receives a token, so this one call stays here.
+async function exchange(url: string, init: RequestInit) {
+  const response = await fetch(https(url).href, { ...init, method:"POST", redirect:"error", signal:AbortSignal.timeout(10000) })
   check(response.ok)
   return response.json<Data>()
 }
@@ -91,11 +95,11 @@ export async function start(name: string, app: Data, flow: Data) {
 }
 
 async function profile(name: string, meta: Data, token: string) {
-  const headers = { Authorization:"Bearer "+required(token), "User-Agent":"Blasto" }
-  const user = await json(meta.profile,{ headers })
+  const read = (url: string) => callService("profile",{ url:https(url).href },{ ACCESS_TOKEN:required(token) }) as Promise<Data>
+  const user = await read(meta.profile)
   if (name === "github" || name === "bitbucket") {
     const github = name === "github"
-    const emails = await json(meta.profile+"/emails",{ headers })
+    const emails = await read(meta.profile+"/emails")
     const primary = (github ? emails : emails.values).find((v: Data)=>github ? v.primary : v.is_primary)
     return { sub:github ? required(user.id?.toString()) : user.uuid, email:primary?.email,
       email_verified:github ? primary?.verified : primary?.is_confirmed }
@@ -120,7 +124,7 @@ export async function finish(name: string, app: Data, flow: Data, code: string) 
   if (pkce(name)) form.set("code_verifier",flow.verifier)
   const body = name === "instagram" ? new FormData() : form
   if (body !== form) for (const [field,value] of form) body.set(field,value)
-  const tokens = await json(meta.token_endpoint,{ method:"POST", headers, body })
+  const tokens = await exchange(meta.token_endpoint,{ headers, body })
   if (oauth[name]) return identity(name,meta.issuer,await profile(name,meta,tokens.access_token))
   const { claims:p } = await verifyJWT(tokens.id_token,async ()=>(await json(meta.jwks_uri)).keys,allows,true)
   check(allows("upstreamClaims",{ idp:name, issuer:meta.issuer, client_id:app.client_id, expected_nonce:flow.nonce, now:now(),

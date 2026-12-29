@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import re
+import subprocess
 import tempfile
 import time
 import urllib.error
@@ -13,10 +14,67 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from .contract import StorageConfig, metadata
+from .host import resolve
 from .storage_policy import WORKER_STORAGE_RULES
 
 KEY_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 READ_CURSOR = 0
+HELPER = "blasto-storage"
+HELPER_BYTES = 16 * 1024 * 1024
+HELPER_VALUES = 512 * 1024
+HELPER_ENV = ("PATH", "SYSTEMROOT", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+              "http_proxy", "https_proxy", "no_proxy")
+
+
+def native_helper():
+    """The program compiled from blasto/storage, or None to use the Python packages of the storage extra."""
+    return None if os.getenv("BLASTO_NATIVE_STORAGE") == "0" else resolve(HELPER)
+
+
+def run_helper(helper, service, method, place, key, env, body=None):
+    """Move one file through the helper. Only its environment holds the credentials."""
+    with tempfile.TemporaryDirectory(prefix="blasto-object-") as folder:
+        path = Path(folder) / "object"
+        if body is not None:
+            path.write_bytes(body)
+        env = {name: os.environ[name] for name in HELPER_ENV if name in os.environ} | {k: v for k, v in env.items() if v}
+        done = subprocess.run([*helper, service, method.lower(), place, key, str(path)], env=env, cwd=folder,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90)
+        if done.returncode or done.stdout.strip() != "ok":
+            raise ValueError("object store unavailable")
+        return path.read_bytes() if method in ("GET", "query") else True
+
+
+def helper_object(service, method, place, key, env, body):
+    """Move one file through the helper. None means that Python must do it."""
+    helper = native_helper()
+    if not helper or len(body or b"") > HELPER_BYTES:
+        return None
+    try:
+        return run_helper(helper, service, method, place, key, env, body)
+    except ValueError:
+        # The file may be too large for the helper. Reading again is safe, so let Python try.
+        if method == "GET":
+            return None
+        raise
+
+
+def helper_query(url, sql, params):
+    """Run one MySQL statement through the helper. None means that Python must run it."""
+    helper = native_helper()
+    values = json.dumps(list(params)).encode()
+    # The helper speaks to the server exactly as Python does only when the address has no options.
+    if not helper or not url.startswith("mysql://") or "?" in url or "#" in url or len(values) > HELPER_VALUES:
+        return None
+    env = dict(MYSQL_URL=url + "?ssl-mode=DISABLED")
+    if not sql.startswith("SELECT"):
+        run_helper(helper, "mysql", "execute", sql, "", env, values)
+        return []
+    try:
+        return json.loads(run_helper(helper, "mysql", "query", sql, "", env, values))
+    except ValueError:
+        # The helper reads at most 1 MiB. Reading again is safe, so let Python try.
+        return None
 
 
 def check_key(key):
@@ -159,11 +217,13 @@ class Storage:
                     raise ValueError("D1 failed")
                 return result["results"]
         try:
-            from sqlalchemy import create_engine
-            from sqlalchemy.pool import NullPool
             dialect = "mysql" if cfg.get("dialect") == "mysql" else "postgresql"
             # Hyperdrive bindings exist only on Workers. Connect to the database directly here.
             url = os.getenv("HYPERDRIVE_URL") or (os.environ["MYSQL_URL"] if dialect == "mysql" else "")
+            if dialect == "mysql" and (rows := helper_query(url, sql, params)) is not None:
+                return rows
+            from sqlalchemy import create_engine
+            from sqlalchemy.pool import NullPool
             if url.startswith("mysql://"):
                 url = "mysql+pymysql" + url.removeprefix("mysql")
             engine = create_engine(url, poolclass=NullPool)
@@ -256,12 +316,18 @@ class Storage:
                     return self._google(key, method, body)
             elif cfg["endpoint"] != os.environ.get("S3_ENDPOINT"):
                 raise ValueError("endpoint must match S3_ENDPOINT")
+            access = os.environ[cfg["hmac_access_key_env"] if google else "S3_ACCESS_KEY_ID"]
+            secret = os.environ[cfg["hmac_secret_env"] if google else "S3_SECRET_ACCESS_KEY"]
+            region = "auto" if google else cfg["region"]
+            session = None if google else os.getenv("S3_SESSION_TOKEN") or None
+            env = dict(AWS_REGION=region, S3_ENDPOINT_URL=cfg["endpoint"].rstrip("/"), AWS_ACCESS_KEY_ID=access,
+                       AWS_SECRET_ACCESS_KEY=secret, AWS_SESSION_TOKEN=session)
+            if (result := helper_object("s3", method, cfg["bucket"], key, env, body)) is not None:
+                return result
             import boto3
             from botocore.config import Config
-            client = boto3.client("s3", endpoint_url=cfg["endpoint"], region_name="auto" if google else cfg["region"],
-                                  aws_access_key_id=os.environ[cfg["hmac_access_key_env"] if google else "S3_ACCESS_KEY_ID"],
-                                  aws_secret_access_key=os.environ[cfg["hmac_secret_env"] if google else "S3_SECRET_ACCESS_KEY"],
-                                  aws_session_token=None if google else os.getenv("S3_SESSION_TOKEN"),
+            client = boto3.client("s3", endpoint_url=cfg["endpoint"], region_name=region, aws_access_key_id=access,
+                                  aws_secret_access_key=secret, aws_session_token=session,
                                   config=Config(signature_version="s3v4", s3={"addressing_style": "path"}))
             args = dict(Bucket=cfg["bucket"], Key=key)
             if method == "HEAD":
@@ -443,7 +509,10 @@ class Storage:
                 info, scopes=["https://www.googleapis.com/auth/devstorage.read_write"])
             credentials.refresh(Request())
             token = credentials.token
-        req = urllib.request.Request(f"{cfg['endpoint']}/{cfg['bucket']}/{key}", body,
+        place = f"{cfg['endpoint']}/{cfg['bucket']}"
+        if (result := helper_object("gcs", method, place, key, dict(STORAGE_TOKEN=token), body)) is not None:
+            return result
+        req = urllib.request.Request(f"{place}/{key}", body,
                                      {"Authorization": "Bearer " + token}, method=method)
         with urllib.request.urlopen(req, timeout=10) as response:
             return response.read() if method == "GET" else True

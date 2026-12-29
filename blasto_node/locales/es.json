@@ -1,4 +1,11 @@
 {
+  "sync_review_task_notice": "Revise la tarea {{task_id}} ({{status}}) en Blasto Core.",
+  "cloud_storage": "Blasto gestiona la base de datos y el almacenamiento privado de archivos de este espacio.",
+  "cloud_guide_storage": "Revise el almacenamiento de su espacio administrado",
+  "cloud_guide_worker": "Conecte Blasto Node si desea ejecutar tareas en su equipo",
+  "cloud_guide_services": "Abra las aplicaciones incluidas desde el menú de aplicaciones",
+  "cloud_activate": "Defina su contraseña de Blasto Cloud",
+  "cloud_seat_limit": "No hay plazas de pago disponibles en su espacio de Blasto Cloud. Añada una plaza o desactive a un usuario.",
   "node_access": "Permisos de nodos",
   "node_all": "Todos los nodos, incluidos los futuros",
   "node_selected": "Nodos seleccionados",

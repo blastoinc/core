@@ -1,22 +1,21 @@
 import { equal } from "./auth"
-import { decide } from "./blasto-policy"
+import { allows, decide } from "./blasto-policy"
 import { MOVED } from "./db/serve"
+import { importCheckpoints } from "./db/checkpoint_import"
 import { legacyCheck, legacyCounts, legacyRows, legacyWrite, LegacyUnknown, sha256, type Legacy, type Row, limits } from "./db/legacy"
+import { checkFrozenReverse } from "./db/reverse"
+import { ReverseImportTarget } from "./db/reverse_target"
+import { readReverseRequest, ReverseTransportError, type ReverseStep } from "./db/reverse_transport"
 import { chunks } from "./fleet_state"
-import { Conflict, openStore, storageFailure, StorageUnavailable, upsert, type Store, type StoreEnv } from "./db/store"
+import { Conflict, openStore, storageFailure, StorageUnavailable, upsert, type Store } from "./db/store"
 import type { Fleet } from "./fleet"
+import type { Env } from "./index"
 
 // The move of Core's data out of the ForemanState Durable Object and into the database chosen with
 // BLASTO_DATABASE. scripts/migrate-to-mysql.mjs drives it through /api/migration/. The cutoverGate
 // rule in blasto/storage.blasto decides what each call may do. All of this is temporary: it is
 // deleted together with the Durable Object.
 
-type Env = StoreEnv & {
-  CORE_MIGRATION_SECRET?: string
-  LICENSE_TENANT_ID?: string
-  STORAGE_BUCKET?: R2Bucket
-  R2_BUCKET?: R2Bucket
-}
 type Saved = { frozen: boolean, frozen_at?: number, unfrozen_at?: number }
 type Hooks = {
   /** Create the Durable Object's tables if this is its first call. */
@@ -48,8 +47,16 @@ export class Cutover {
   private checking?: { next: number, wrong: number }
   /** Whether this instance froze Core itself. One that started frozen has lost what was in memory, and uses the saved copy. */
   private awake = false
+  /** Forward migration steps drain before internal reverse staging can begin. */
+  private forwardInFlight = 0
+  /** Owned by the migration path. Ordinary Durable Object callers cannot reach it. */
+  readonly reverseImport: ReverseImportTarget
 
-  constructor(private ctx: DurableObjectState, private env: Env, private fleet: Fleet, private hooks: Hooks) {}
+  constructor(private ctx: DurableObjectState, private env: Env, private fleet: Fleet, private hooks: Hooks) {
+    this.reverseImport = new ReverseImportTarget(ctx.storage, () => ({
+      ...this.moved(), object_id: ctx.id.toString(), in_flight: this.inFlight + this.forwardInFlight,
+    }))
+  }
 
   private get state(): Saved {
     return this.saved ??= this.fleet.get("cutover") ?? { frozen: false }
@@ -77,6 +84,12 @@ export class Cutover {
     if (step === "off") return reply({ error: "not_found" }, 404)
     if (step === "denied") return reply({ error: "forbidden" }, 403)
     if (step === "thaw") return reply({ error: "not_frozen" }, 409)
+    if (step === "reverse-stage" || step === "reverse-verify" || step === "reverse-apply")
+      return this.reverse(request, step, secret)
+    const changes = step !== "status"
+    if (changes && this.reverseImport.blocksForward(this.moved().frozen_at))
+      return reply({ error: "reverse_import_pending" }, 409)
+    if (changes) this.forwardInFlight++
     try {
       this.hooks.initialize()
       const body = request.method === "POST" ? await request.json().catch(() => ({})) as { from?: unknown } : {}
@@ -103,6 +116,8 @@ export class Cutover {
       if (error instanceof RangeError) return reply({ error: "refused", message: error.message }, 409)
       if (error instanceof Conflict || error instanceof StorageUnavailable) return storageFailure(error)
       throw error
+    } finally {
+      if (changes) this.forwardInFlight--
     }
   }
 
@@ -110,6 +125,36 @@ export class Cutover {
     return {
       ...this.state, in_flight: this.inFlight, database: this.env.BLASTO_DATABASE ?? null, object_id: this.ctx.id.toString(),
       backup: !!(this.env.STORAGE_BUCKET ?? this.env.R2_BUCKET),
+    }
+  }
+
+  private async reverse(request: Request, step: ReverseStep, secret: string) {
+    try {
+      const reverse = await readReverseRequest(request, step, { ...this.moved(), object_id: this.ctx.id.toString() })
+      const { expected, freeze, backend } = reverse
+      const confirm = async () => {
+        const current = this.moved()
+        if (!allows("reverseTransportInput", { kind: "frozen-target", phase: current.frozen ? "frozen" : "open",
+          same_object: this.ctx.id.toString() === expected.object_id, same_time: current.frozen_at === expected.frozen_at }))
+          throw new ReverseTransportError(409, "reverse_freeze_changed")
+        await this.stored(async store => {
+          if (store.dialect !== backend) throw new ReverseTransportError(409, "reverse_database_changed")
+          const held = await checkFrozenReverse(store, freeze)
+          if (!allows("reverseTransportInput", { kind: "target", same_object: freeze.object_id === expected.object_id,
+            same_time: held.forwardFrozenAt === expected.frozen_at }))
+            throw new ReverseTransportError(409, "reverse_freeze_changed")
+        })
+      }
+      // Read it before doing cryptographic work, and again just before changing the target's storage.
+      await confirm()
+      if (reverse.step === "reverse-stage") return reply(await this.reverseImport.stage(freeze, secret, reverse.envelope,
+        reverse.index, reverse.ciphertext, confirm))
+      if (reverse.step === "reverse-apply") return reply(await this.reverseImport.apply(freeze, secret, reverse.receipt, confirm))
+      return reply(await this.reverseImport.verify(freeze, secret, confirm))
+    } catch (error) {
+      if (error instanceof ReverseTransportError) return reply({ error: error.code }, error.status)
+      if (error instanceof Conflict || error instanceof StorageUnavailable) return storageFailure(error)
+      throw error
     }
   }
 
@@ -177,7 +222,8 @@ export class Cutover {
   private async rows() {
     if (this.mapped) return this.mapped
     const { state, seal } = this.source()
-    const mapped = await legacyRows(state(Object.fromEntries(await this.ctx.storage.list())), seal)
+    const snapshot = await importCheckpoints(this.env, this.ctx.storage, state(Object.fromEntries(await this.ctx.storage.list())))
+    const mapped = await legacyRows(snapshot, seal)
     if (this.state.frozen) this.mapped = mapped
     return mapped
   }
@@ -235,8 +281,9 @@ export class Cutover {
     const bucket = this.env.STORAGE_BUCKET ?? this.env.R2_BUCKET
     if (!bucket) throw new RangeError("no object store is bound for the backup")
     // Write down what heartbeats left in memory before the tables are read.
-    this.source()
+    const { state } = this.source()
     const kv = [...await this.ctx.storage.list()].map(([key, value]) => ({ key, value }))
+    const { checkpointHistory } = await importCheckpoints(this.env, this.ctx.storage, state(Object.fromEntries(kv.map(({ key, value }) => [key, value]))))
     const salt = crypto.getRandomValues(new Uint8Array(16)), encoder = new TextEncoder()
     const key = await crypto.subtle.deriveKey(
       { name: "HKDF", hash: "SHA-256", salt, info: encoder.encode("blasto-core-cutover-backup") },
@@ -257,7 +304,9 @@ export class Cutover {
       files.push({ key: name, lines: lines.length, sha256: await sha256(plain) })
       lines = [], size = 0
     }
-    for (const [table, rows] of [...SOURCES.map(name => [name, this.hooks.table(name)] as const), ["kv", kv] as const]) {
+    const source = [...SOURCES.map(name => [name, this.hooks.table(name)] as const), ["kv", kv] as const,
+      ...(checkpointHistory.length ? [["foreman_checkpoints", checkpointHistory] as const] : [])]
+    for (const [table, rows] of source) {
       const text = rows.map(row => JSON.stringify({ table, row }) + "\n")
       tables[table] = { rows: rows.length, sha256: await sha256(text.join("")) }
       for (const line of text) {

@@ -1,8 +1,24 @@
 // Where data may be stored. src/storage.ts talks to the object stores.
 import {
     parsed, text, yes, given, isText, isRecord, isNull, isWhole, whole, amount, isNumber, units, listHas, alnum, madeOf,
-    lowerNumeric, isAlnum, numeric, trimmed, onlyFields, nonEmpty, isFlag
+    lowerNumeric, isAlnum, numeric, quoted, trimmed, onlyFields, nonEmpty, isFlag, within
 } from "./facts.blasto";
+import { scheduleAction } from "./schedules.blasto";
+import { accessHandles } from "./access.blasto";
+import { qrRoute } from "./auth.blasto";
+import { idpManages, idpRoute } from "./identity.blasto";
+import { contextRoute } from "./context.blasto";
+import { licenseRoute } from "./licensing.blasto";
+import { tenantRoute } from "./tenants.blasto";
+import { nodeRoute } from "./fleet.blasto";
+import { mailRoute } from "./mail.blasto";
+import { connectorRoute } from "./connectors.blasto";
+import { intakePath, intakeRoute } from "./intake.blasto";
+import { workspaceAction } from "./workspaces.blasto";
+import { remoteRoute } from "./remote.blasto";
+import { browserRouteFields } from "./browser.blasto";
+import { rolloutRouteFields } from "./rollouts.blasto";
+import { componentRoute, stackRoute, updateRoute } from "./updates.blasto";
 
 export function ephemeral(): string { return "git_checkout sdk_cache build_cache browser_runtime scratch_tmp"; }
 export function durable(): string { return "bot_attachment bot_icon conversation_snapshot context_checkpoint build_artifact audit_log workspace_backup"; }
@@ -103,6 +119,27 @@ export function plainScope(value: string): boolean {
     return alnum(value, "._-") && value !== "." && value !== "..";
 }
 
+/// The indexed project and task keys of a checkpoint scope. Split only at the first separator.
+export function checkpointLookup(value: string): string {
+    const scope = text(parsed(value), "/scope");
+    const colon = i64(scope.indexOf(":") ?? 0);
+    if (colon < 1 || colon >= scope.chars() - 1) { return "null"; }
+    return JSON.stringify([scope.slice(0, colon), scope.slice(colon + 1, scope.chars())]);
+}
+
+/// A worker's token must belong to the running job at the exact scope. Reads can omit the lease ID.
+export function checkpointEligible(value: string): boolean {
+    const m = parsed(value);
+    const project = text(m, "/project");
+    const task = text(m, "/task");
+    if (project === "" || task === "" || text(m, "/scope") !== project + ":" + task ||
+        text(m, "/status") !== "running" || !isFlag(m, "/revoked") || yes(m, "/revoked") ||
+        ["model_server", "file_server"].includes(text(m, "/role")) ||
+        !isWhole(m, "/expires") || !isWhole(m, "/now") || whole(m, "/expires", 0) <= whole(m, "/now", 0)) { return false; }
+    const requested = text(m, "/requested_lease");
+    return !given(m, "/requested_lease") || requested !== "" && requested === text(m, "/lease");
+}
+
 /// How many of the ranked file servers keep a copy.
 export function replicaCount(value: string): string {
     const m = parsed(value);
@@ -122,6 +159,19 @@ export function storeBackend(value: string): string {
     if (backend === "" || !yes(m, "/bindings/" + backend)) { return ""; }
     if (nonEmpty(m, "/saved") && text(m, "/saved") !== backend) { return ""; }
     return backend;
+}
+
+/// An object storage edit or probe must keep the selected authoritative database.
+export function storeConfigSelection(value: string): boolean {
+    const m = parsed(value);
+    const selected = configDatabase(text(m, "/selected_database"), text(m, "/selected_dialect"));
+    if ((selected !== "d1" && selected !== "hyperdrive_mysql") || !isFlag(m, "/requested_present")) { return false; }
+    if (!yes(m, "/requested_present")) { return true; }
+    return configDatabase(text(m, "/requested_database"), text(m, "/requested_dialect")) === selected;
+}
+
+export function configDatabase(database: string, dialect: string): string {
+    return database === "hyperdrive" && dialect === "mysql" ? "hyperdrive_mysql" : database;
 }
 
 /// What a failed statement means. A duplicate key, a failed batch guard and a lock that another
@@ -174,6 +224,247 @@ export function storeValues(dialect: string): string {
     return dialect === "d1" || dialect === "mysql" ? mostValues().toString() : "0";
 }
 
+/// A moved checkpoint row identifies itself and its scope. Old inline pointers can omit the scope.
+export function storeCheckpoint(value: string): boolean {
+    const m = parsed(value);
+    if (text(m, "/kind") === "pointer") {
+        return !isText(m, "/recordScope") || text(m, "/recordScope") === text(m, "/scope");
+    }
+    return text(m, "/kind") === "row" && nonEmpty(m, "/id") && text(m, "/id") === text(m, "/recordId") &&
+        nonEmpty(m, "/scope") && isNumber(m, "/savedAt");
+}
+
+/// Keep completed direct-only records in the encrypted rollback plan. Unfinished effects block restoration.
+export function reverseAuxiliary(value: string): boolean {
+    const m = parsed(value);
+    const table = text(m, "/table");
+    const status = text(m, "/status");
+    if (table === "core_telemetry") { return status === "processed"; }
+    if (table === "core_containers") { return ["running", "stopped", "failed"].includes(status); }
+    if (table === "core_outbox") { return status === "dead"; }
+    return table === "core_rate_limits" || table === "core_remote_frames";
+}
+
+/// Validate the stored reverse gate against the independently verified forward markers.
+/// The bridge compares the object identities without giving their values to the policy.
+export function reverseGateValidity(value: string): string {
+    const m = parsed(value);
+    const forward = whole(m, "/forward_at", 0);
+    if (text(m, "/forward_state") !== "verified" || !within(m, "/object_width", 1, 191) ||
+        forward <= 0 || !yes(m, "/legacy_matches") || !yes(m, "/expected_matches")) { return "bad-forward"; }
+    if (!yes(m, "/gate_present")) { return "open"; }
+    const phase = text(m, "/gate_state");
+    if (!yes(m, "/gate_object_matches") || !yes(m, "/gate_dialect_matches") ||
+        whole(m, "/gate_forward_at", 0) !== forward) { return "bad-gate"; }
+    if (phase === "open") { return phase; }
+    if (!within(m, "/attempt_width", 1, 191)) { return "bad-gate"; }
+    if (phase === "draining" && whole(m, "/started_at", 0) >= forward) { return phase; }
+    if (phase === "frozen" && whole(m, "/frozen_at", 0) >= forward && whole(m, "/gate_count", -1) === 0) { return phase; }
+    return "bad-gate";
+}
+
+/// Select the next phase after checking the attempt and the count of in-flight activities.
+export function reverseFreezeStep(value: string): string {
+    const m = parsed(value);
+    const phase = text(m, "/phase");
+    if (phase !== "open" && phase !== "draining" && phase !== "frozen") { return "invalid"; }
+    const intent = text(m, "/intent");
+    const now = whole(m, "/now", 0);
+    if (intent === "admit") { return phase === "open" ? "admit" : "closed"; }
+    if (intent === "freeze") {
+        const forward = whole(m, "/forward_at", 0);
+        if (forward <= 0 || now < forward) { return "before-forward"; }
+        if (phase === "open") { return "begin"; }
+    } else if (intent !== "inspect") { return "invalid"; }
+    if (phase !== "open" && (intent === "freeze" || yes(m, "/named_attempt")) && !yes(m, "/same_attempt")) {
+        return "conflict";
+    }
+    if (!given(m, "/in_flight")) { return "count"; }
+    const active = whole(m, "/in_flight", -1);
+    if (active < 0) { return "invalid"; }
+    if (phase === "frozen") { return active === 0 ? "existing" : "unexpected-activity"; }
+    if (intent === "inspect" || active > 0) { return "wait"; }
+    const started = whole(m, "/started_at", 0);
+    if (started <= 0 || now < started) { return "before-drain"; }
+    return "finish";
+}
+
+/// Check the public shape and time ordering of a reverse proof from non-secret evidence.
+export function reverseProof(value: string): boolean {
+    const m = parsed(value);
+    const backend = text(m, "/backend");
+    const kind = text(m, "/kind");
+    const expected = whole(m, "/expected_at", 0);
+    if ((backend !== "mysql" && backend !== "d1") || !within(m, "/expected_width", 1, 191) || expected <= 0) {
+        return false;
+    }
+    if (kind === "source-freeze") { return true; }
+    const frozen = whole(m, "/frozen_at", 0);
+    if (!within(m, "/attempt_width", 1, 191) || !yes(m, "/same_object") || frozen <= 0) { return false; }
+    return kind === "source" || (kind === "target" && frozen >= expected);
+}
+
+export function reverseDigest(digest: string): boolean {
+    return digest.chars() === 64 && madeOf(digest, "0123456789abcdef");
+}
+
+/// Size and selector checks for reverse import. Ciphertext and object identities stay in the bridge.
+export function reverseTransportInput(value: string): boolean {
+    const m = parsed(value);
+    const kind = text(m, "/kind");
+    if (kind === "freeze-input") {
+        return within(m, "/object_width", 1, 191) && within(m, "/attempt_width", 1, 191) &&
+            whole(m, "/forward_at", 0) > 0 && whole(m, "/now", 0) > 0;
+    }
+    if (kind === "freeze-attempt") {
+        return (yes(m, "/optional") && !yes(m, "/present")) || within(m, "/width", 1, 191);
+    }
+    if (kind === "target") { return yes(m, "/same_object") && yes(m, "/same_time"); }
+    if (kind === "frozen-target") {
+        return text(m, "/phase") === "frozen" && yes(m, "/same_object") && yes(m, "/same_time");
+    }
+    if (kind === "held-target") {
+        return yes(m, "/frozen") && yes(m, "/same_object") && whole(m, "/in_flight", -1) === 0 &&
+            whole(m, "/frozen_at", 0) > 0;
+    }
+    const index = whole(m, "/index", -1);
+    const digest = reverseDigest(text(m, "/digest"));
+    if (kind === "source-page") { return index >= 0 && digest && whole(m, "/salt", -1) === 16; }
+    if (kind === "stage") { return index >= 0 && digest; }
+    if (kind === "apply") { return index > 0 && digest && reverseDigest(text(m, "/last")); }
+    if (kind === "page") { return index >= 0 && index < whole(m, "/count", 0) && yes(m, "/same_plan"); }
+    const length = whole(m, "/length", 0);
+    const max = whole(m, "/max", 0);
+    if (kind === "salt") { return length === 16; }
+    if (kind === "decoded") { return length > 0 && length <= max; }
+    if (kind === "encoded") { return length > 0 && max > 0 && length % 4 === 0 && length <= ((max + 2) / 3) * 4; }
+    return false;
+}
+
+/// The bound for a streamed request, or the result of checking its declared byte count.
+export function reverseRequestSize(value: string): string {
+    const m = parsed(value);
+    const kind = text(m, "/kind");
+    const max = whole(m, "/max", 0);
+    if (kind === "control") { return "4096"; }
+    if (kind === "stage" && max > 0) { return ((((max + 2) / 3) * 8) + 4096).toString(); }
+    if (kind !== "header") { return "invalid"; }
+    if (!yes(m, "/present")) { return "ready"; }
+    const declared = whole(m, "/bytes", -1);
+    if (!yes(m, "/decimal") || declared < 0) { return "invalid"; }
+    return declared > max ? "large" : "ready";
+}
+
+/// The unique key columns and accepted field types of each reverse destination.
+/// s and e are nonempty and empty text, i is an integer, n is null, and * admits any present value.
+export function reverseRowLayout(table: string): string {
+    if (table === "fleet" || table === "cutover_live") { return "part|part:i data:se"; }
+    if (table === "credentials" || table === "foreman_checkpoints") { return "id|id:se data:se"; }
+    if (table === "workers") { return "id|id:se seen:sen data:se"; }
+    if (table === "jobs") { return "id|id:se worker:sen data:se"; }
+    if (table === "events") { return "id|id:i job:se data:se"; }
+    if (table === "pending") { return "id|id:se worker:se kind:se data:se"; }
+    if (table === "kv") { return "key|key:se value:*"; }
+    if (table === "core_checkpoints") {
+        return "id|id:se owner_user_id:e scope_id:se created_at:i object_key:sen data:se";
+    }
+    if (table === "core_object_chunks") { return "object_hash part|object_hash:se part:i data:se"; }
+    if (table === "core_telemetry") {
+        return "id|id:se owner_user_id:se received_at:i status:se lease_owner:sen lease_until:in payload:se";
+    }
+    if (table === "core_rate_limits") { return "bucket window_start|bucket:se window_start:i count:i"; }
+    if (table === "core_remote_frames") { return "session_id|session_id:se seq:i updated_at:i data:se"; }
+    if (table === "core_containers") {
+        return "node_id|node_id:se status:se lease_owner:sen lease_until:in updated_at:i last_error:sen revision:i";
+    }
+    if (table === "core_outbox") {
+        return "id|id:se topic:se dedupe_key:se status:se due_at:i lease_owner:sen lease_until:in attempts:i payload:se";
+    }
+    return "";
+}
+
+/// Accept only complete rows without duplicate keys, and preserve order in split SQLite records.
+export function reversePageRows(value: string): boolean {
+    const m = parsed(value);
+    const table = text(m, "/table");
+    if (reverseRowLayout(table) === "" || whole(m, "/malformed", -1) !== 0 || whole(m, "/duplicates", -1) !== 0) {
+        return false;
+    }
+    return (table !== "fleet" && table !== "cutover_live") || whole(m, "/out_of_order", -1) === 0;
+}
+
+/// Permit the old object to stage, verify or apply only the receipt it still holds.
+export function reverseTargetStep(value: string): string {
+    const m = parsed(value);
+    const kind = text(m, "/kind");
+    const matches = yes(m, "/same_receipt");
+    const held = yes(m, "/same_freeze");
+    const exists = yes(m, "/present");
+    const applied = yes(m, "/applied");
+    if (kind === "forward") { return held ? "blocked" : "ready"; }
+    if (kind === "receipt") { return exists && matches ? "ready" : "invalid"; }
+    if (kind === "verification") { return applied ? "applied" : yes(m, "/verified") ? "reset" : "replay"; }
+    if (kind === "stage") {
+        if (!held) { return "invalid"; }
+        if (!matches) { return "conflict"; }
+        return yes(m, "/duplicate") ? "duplicate" : "stage";
+    }
+    if (kind === "complete") {
+        const count = whole(m, "/pages", 0);
+        if (held && count > 0 && whole(m, "/next", -1) === count && whole(m, "/saved_pages", -1) === count &&
+            !yes(m, "/orphan_parts")) { return "ready"; }
+        return "invalid";
+    }
+    if (kind === "verify") { return held && matches ? "ready" : "invalid"; }
+    if (kind === "apply") { return held && exists && matches ? applied ? "duplicate" : "apply" : "invalid"; }
+    return "invalid";
+}
+
+/// The table order is part of the authenticated reverse plan.
+export function reversePlanTables(kind: string): string {
+    if (kind === "legacy") { return "fleet credentials workers jobs events pending cutover_live kv"; }
+    if (kind === "sidecar") {
+        return "foreman_checkpoints core_checkpoints core_object_chunks core_telemetry core_rate_limits core_remote_frames core_containers core_outbox";
+    }
+    return "";
+}
+
+/// A manifest describes contiguous page spans and a receipt can advance only to the next page.
+export function reversePlanStep(value: string): string {
+    const m = parsed(value);
+    const kind = text(m, "/kind");
+    const digest = text(m, "/digest");
+    if (kind === "digest") { return reverseDigest(digest) ? "ready" : "invalid"; }
+    if (kind === "manifest") {
+        const forward = whole(m, "/forward_at", 0);
+        if (whole(m, "/version", 0) === 1 && forward > 0 && forward <= whole(m, "/frozen_at", 0) &&
+            yes(m, "/same_attempt") && yes(m, "/same_object") && yes(m, "/same_time") &&
+            yes(m, "/checks") && yes(m, "/pages")) { return "ready"; }
+        return "invalid";
+    }
+    if (kind === "span") {
+        const prior = whole(m, "/prior", -1);
+        const order = whole(m, "/order", -1);
+        const from = order > prior ? 0 : whole(m, "/next", -1);
+        if (order >= 0 && order >= prior && from >= 0 && whole(m, "/from", -1) === from &&
+            within(m, "/count", 1, whole(m, "/limit", 0)) && reverseDigest(digest)) {
+            return order > prior ? "new-table" : "ready";
+        }
+        return "invalid";
+    }
+    if (kind === "tables") { return yes(m, "/fleet") && yes(m, "/live") ? "ready" : "invalid"; }
+    if (kind === "rows") {
+        return whole(m, "/actual", -1) === whole(m, "/count", 0) && yes(m, "/records") ? "ready" : "invalid";
+    }
+    if (kind !== "page") { return "invalid"; }
+    const index = whole(m, "/index", -1);
+    const next = whole(m, "/next", -1);
+    const count = whole(m, "/count", -1);
+    if (!yes(m, "/present") || index < 0 || index >= count || index > next || next > count) { return "invalid"; }
+    if (yes(m, "/received") && (!yes(m, "/same_plan") || !yes(m, "/same_last"))) { return "invalid"; }
+    return index < next ? "duplicate" : "apply";
+}
+
 /// The most statements Core puts in one batch of reads, on either database. It is the number
 /// storeAdmit holds a D1 batch to, so a read sized by this rule is never refused there. Answers
 /// "0" for a database Core does not know, and nothing is read.
@@ -190,6 +481,71 @@ export function storeWiden(value: string): string {
     if (!isFlag(m, "/known") || yes(m, "/known")) { return "stop"; }
     const round = whole(m, "/round", 33);
     return round >= 1 && round < 32 ? "again" : "stop";
+}
+
+/// A managed workspace still uses the single-writer Durable Object as its coordinator.
+/// Its change journal commits to its own MySQL schema. Nobody supplies a database,
+/// alternate host, file store or identity through request parameters.
+export function cloudMode(value: string): string {
+    const m = parsed(value);
+    if (!isText(m, "/serve")) { return "unavailable"; }
+    if (text(m, "/serve") !== "managed") {
+        return given(m, "/workspace") || given(m, "/cluster") ? "unavailable" : "existing";
+    }
+    const id = text(m, "/workspace");
+    const origin = text(m, "/origin");
+    const label = origin.stripPrefix("https://").stripSuffix(".core.blasto.dev");
+    if (id.length !== 36 || !madeOf(id, "0123456789abcdef-") || id !== text(m, "/tenant") ||
+        !madeOf(text(m, "/cluster"), "abcdefghijklmnopqrstuvwxyz0123456789-") ||
+        !madeOf(label, "abcdefghijklmnopqrstuvwxyz0123456789-") || label.length > 63 ||
+        label.startsWith("-") || label.endsWith("-") || label.startsWith("xn--") ||
+        origin !== "https://" + label + ".core.blasto.dev" || text(m, "/database") !== "hyperdrive_mysql" ||
+        !yes(m, "/mysql") || !yes(m, "/bucket") || !yes(m, "/object") || yes(m, "/local") || !yes(m, "/gateway")) {
+        return "unavailable";
+    }
+    if (given(m, "/request")) {
+        if (text(m, "/request") !== origin || !yes(m, "/bound")) { return "refuse"; }
+        const path = text(m, "/path");
+        if (path.startsWith("/api/migration/") || path === "/api/storage/test" ||
+            path === "/api/license/redeem" || path === "/api/license/activate" ||
+            (path === "/api/storage/config" && text(m, "/method") !== "GET")) { return "refuse"; }
+    }
+    return "managed";
+}
+
+/// A managed signup already redeemed its invitation with Admin. Only the operator
+/// with the setup token may claim the matching owner on a signed, deployed grant.
+export function cloudSetup(value: string): string {
+    const m = parsed(value);
+    if (!yes(m, "/managed")) { return "invite"; }
+    if (!yes(m, "/token") || !yes(m, "/valid") || !yes(m, "/email") || !yes(m, "/origin")) { return "deny"; }
+    return "claim";
+}
+
+/// The account that signs in always takes one seat, even before its role is backfilled.
+/// A smaller allocation must still allow removal of excess seats and disabling an account.
+export function cloudSeats(value: string): boolean {
+    const m = parsed(value);
+    const next = whole(m, "/next", 0 - 1);
+    const before = whole(m, "/before", 0 - 1);
+    if (next < 0 || before < 0) { return false; }
+    if (next <= before) { return true; }
+    const ceiling = whole(m, "/ceiling", 0);
+    return yes(m, "/valid") && whole(m, "/limit", 0) > next && (ceiling === 0 || ceiling > next);
+}
+
+export function cloudCheck(value: string): boolean {
+    const m = parsed(value);
+    if (text(m, "/serve") !== "managed") { return false; }
+    const path = text(m, "/path");
+    if (path === "/auth/logout" || path === "/api/auth/sso/backchannel-logout") { return false; }
+    return text(m, "/method") !== "GET" || !(path === "/" || path === "/api/license/status");
+}
+
+export function cloudStorage(value: string): string {
+    const m = parsed(value);
+    if (text(m, "/database") !== "hyperdrive_mysql") { return ""; }
+    return '{"database":"hyperdrive","dialect":"mysql","objects":"r2","prefix":"core"}';
 }
 
 /// Who answers Core's requests. `/serve` is BLASTO_SERVE_FROM: unset or "durable_object" leaves the
@@ -213,33 +569,341 @@ export function storeServes(value: string): string {
     return isFlag(m, "/frozen") && yes(m, "/frozen") && isFlag(m, "/same") && yes(m, "/same") ? "database" : "unavailable";
 }
 
+/// Choose a command for a sync worker after the shared job access check.
+export function storeSyncCommand(value: string): string {
+    const m = parsed(value);
+    const action = text(m, "/action");
+    if (yes(m, "/control")) {
+        if (action === "max_jobs") { return whole(m, "/max_jobs", 0) > 0 ? "control" : "invalid"; }
+        return ["pause", "resume"].includes(action) ? "control" : "invalid";
+    }
+    if (action === "append") {
+        if (!yes(m, "/has_text")) { return "invalid"; }
+        return text(m, "/status") === "waiting" ? "append" : "conflict";
+    }
+    if (action === "answer") {
+        return yes(m, "/has_answer") && text(m, "/status") === "needs_human" ? "answer" : "invalid";
+    }
+    return ["pause", "resume", "stop", "delete"].includes(action) ? "task" : "invalid";
+}
+
 /// Which of Core's routes the database answers yet. They move to the database in groups, and one
 /// that has not moved is refused with 503, never sent to the Durable Object. The first group is
 /// the life of a job, and the answer names the route: "token" for a new worker token, "register",
 /// "heartbeat", "claim", "secrets" and "complete" for a worker, "submit" for a new task and "job" for reading a job.
-/// `/waits` says the caller asked to wait for the job to change, which has not moved. The steps
+/// `/waits` says the caller asked to wait for the job to change. Sign-in and
+/// account routes use their own handlers, and introspection reads individual identity records. The steps
 /// of the move itself stay with the Durable Object and answer "move". Everything else, and
 /// missing facts, answer "later".
 export function storeRoute(value: string): string {
     const m = parsed(value);
     if (!isText(m, "/method") || !isText(m, "/path") || !isFlag(m, "/waits")) { return "later"; }
     const method = text(m, "/method");
-    const parts: string[] = text(m, "/path").slice(0, 1000).split("/");
+    const path = text(m, "/path");
+    if (method === "GET" && path === "/api/events") { return "events"; }
+    if (method === "GET" && (path === "/api/state" || path === "/api/workers")) { return "dashboard"; }
+    if (method === "GET" && path === "/api/projects") { return "projects"; }
+    if (method === "POST" && path === "/api/sync/heartbeat") { return "sync-heartbeat"; }
+    const call = method + " " + path;
+    if (method === "GET" && ["/.well-known/apple-app-site-association", "/.well-known/assetlinks.json",
+        "/api/capabilities", "/api/help/docs"].includes(path)) { return "info"; }
+    if (call === "POST /api/help/ask") { return "help"; }
+    if (licenseRoute(call) !== "missing") { return "license"; }
+    if (tenantRoute(call) !== "") { return "tenant"; }
+    if (path === "/api/context/system" || path.startsWith("/api/context/system/")) {
+        const action = path === "/api/context/system" ? "" : path.stripPrefix("/api/context/system/");
+        return contextRoute(method + " " + action) === "missing" ? "later" : "context";
+    }
+    if (["GET /api/config", "PUT /api/config", "GET /api/nodes", "GET /api/toolchains",
+        "GET /api/health/fleet", "POST /api/review", "POST /api/projects"].includes(call)) { return "fleet"; }
+    if (call === "POST /api/control") { return "control"; }
+    if (nodeRoute(method, path) !== "") { return "fleet"; }
+    const identity = idpRoute(call);
+    if (identity === "introspect") { return "introspect"; }
+    if (identity !== "") { return "identity"; }
+    if (idpManages(path)) { return "identity-admin"; }
+    if (qrRoute(call) !== "") { return "qr"; }
+    if (accessHandles(path)) { return "access"; }
+    if (["forgot", "reset", "verify-request", "verify-confirm"].includes(mailRoute(call))) { return "recovery"; }
+    if (mailRoute(call) !== "") { return "mail"; }
+    if (["GET /", "GET /security", "GET /api/auth/settings", "POST /auth/setup", "POST /auth/login", "POST /auth/logout",
+         "POST /api/auth/password", "POST /api/auth/providers", "POST /api/auth/token"].includes(call)) { return "account"; }
+    if (["GET /auth/github/login", "GET /auth/github/callback", "POST /auth/github/callback"].includes(call)) { return "github-browser"; }
+    if (["GET /api/auth/sso/providers", "GET /api/auth/sso/start", "GET /api/auth/sso/callback", "POST /api/auth/sso/link/confirm",
+         "POST /api/auth/sso/handoff", "POST /api/auth/sso/logout", "POST /api/auth/sso/backchannel-logout",
+         "GET /api/admin/sso/config", "PUT /api/admin/sso/config"].includes(call)) { return "sso"; }
+    if (call === "GET /api/app-switcher" || call === "GET /api/preferences" || call === "POST /api/preferences" ||
+        path === "/api/profile/theme" || path === "/api/profile/chat") { return "profile"; }
+    if ((method === "GET" || method === "POST") && path === "/api/github/repos") { return "github-repos"; }
+    if ((method === "GET" && path === "/api/github/pulls") ||
+        (method === "POST" && ["/api/github/pulls/link", "/api/github/pulls/merge"].includes(path))) { return "github-pulls"; }
+    if (method === "POST" && path === "/api/v1/ai/route") { return "ai-app"; }
+    if (method === "POST" && ["/api/nodes/ai-chat", "/api/nodes/workers-ai"].includes(path)) { return "ai-worker"; }
+    if (method === "POST" && ["/api/nodes/model-server", "/api/nodes/model-route", "/api/nodes/model-release"].includes(path)) { return "model-pool"; }
+    const intake = intakePath(path);
+    if (method === "POST" && intake === "/api/intake/telemetry") { return "telemetry"; }
+    const action = intakeRoute(method, intake);
+    if (action !== "" && action !== "missing") { return "intake"; }
+    if (["GET", "PUT", "POST", "DELETE"].includes(method) && (path === "/api/files" || path.startsWith("/api/files/"))) {
+        return "storage-io";
+    }
+    if (method === "POST" && path === "/api/state/checkpoints") { return "storage-io"; }
+    if (method === "GET" && ["/api/storage/policy", "/api/storage/config"].includes(path)) { return "storage-read"; }
+    if ((method === "PUT" && path === "/api/storage/config") || (method === "POST" && path === "/api/storage/test")) { return "storage-io"; }
+    const parts: string[] = path.slice(0, 1000).split("/");
     if ((parts[0] ?? "x") !== "" || (parts[1] ?? "") !== "api") { return "later"; }
+    if (storeConnectorSettings(method, parts)) { return "connector-local"; }
     const group = parts[2] ?? "";
     const name = parts[3] ?? "";
+    if (method === "GET" && group === "state" && name === "checkpoints" && parts.length === 6 &&
+        alnum(parts[4] ?? "", "_.:-") && parts[5] === "latest") { return "storage-io"; }
+    if (group === "secrets" && ((parts.length === 3 && ["GET", "POST"].includes(method)) ||
+        (parts.length === 4 && ((method === "GET" && name === "match") ||
+        (method === "DELETE" && alnum(name, "_.-")))))) { return "remote"; }
+    if (alnum(name, "_.-")) {
+        if (parts.length === 4 && group === "projects" && method === "PUT") { return "fleet"; }
+        if (parts.length === 5 && method === "POST") {
+            if (group === "workers" && parts[4] === "recover") { return "fleet"; }
+            if (group === "jobs" && ["pause", "resume", "stop", "delete", "answer", "append"].includes(parts[4])) {
+                return "job-command";
+            }
+        }
+    }
+    if (group === "workspaces" && workspaceAction(method, parts) !== "") { return "workspaces"; }
+    if (group === "browser") {
+        const browser = browserRouteFields(method + " " + path);
+        if ((browser.get("known") ?? "false") === "true") {
+            return method === "GET" && (parts[5] ?? "") === "stream" ? "browser-stream" : "browser";
+        }
+    }
+    if (group === "trust" && name !== "") { return "trust"; }
+    if (group === "update" && stackRoute(method + " " + path) !== "") { return "stack-update"; }
+    if (group === "update") {
+        const update = updateRoute(method + " " + path);
+        if (update === "start") { return "update-write"; }
+        if (method === "GET" && update !== "") { return "update-read"; }
+    }
+    if (componentRoute(method + " " + path.stripPrefix("/api/"))) {
+        return method === "GET" ? "component-read" : "component-write";
+    }
+    if (group === "updates") {
+        const rollout = rolloutRouteFields(method + " " + path.stripPrefix("/api/updates/"));
+        if ((rollout.get("route") ?? "") !== "") { return "worker-updates"; }
+    }
+    if ((method === "POST" && path === "/api/connectors/1password/configure") ||
+        (method === "DELETE" && path === "/api/connectors/1password")) { return "remote"; }
+    if (group === "remote-sessions") {
+        if (parts.length === 3 && (method === "GET" || method === "POST")) { return "remote"; }
+        if (!alnum(name, "_.-")) { return "later"; }
+        const step = remoteRoute(method + " " + parts.slice(4, parts.length).join("/"));
+        return step === "404" || step === "405" ? "later" : "remote";
+    }
     if (name === "") { return "later"; }
-    if (group === "migration") { return parts.length === 4 ? "move" : "later"; }
+    if (group === "connections" && name === "oauth" && parts.length === 6 && alnum(parts[4] ?? "", "_")) {
+        const stage = parts[5] ?? "";
+        if ((method === "POST" && ["start", "callback"].includes(stage)) || (method === "GET" && stage === "callback")) {
+            return "connections-oauth";
+        }
+    }
+    if (group === "connectors" && name === "oauth" && parts.length === 6 && alnum(parts[4] ?? "", "_-") &&
+        ["GET", "POST"].includes(method) && ["start", "callback"].includes(parts[5] ?? "")) { return "hub-oauth"; }
+    if (group === "connectors") {
+        if (name === "1password" && method === "GET" && parts.length === 5 &&
+            ["status", "vaults", "items"].includes(parts[4] ?? "")) { return "onepassword-read"; }
+        if (parts.length === 4 && name === "shared" && method === "POST") { return "hub-provider"; }
+        if (parts.length === 4 && (name === "shared" && method === "GET" || name === "shares" && ["GET", "POST"].includes(method))) {
+            return "connector-local";
+        }
+        const action = parts[5] ?? "";
+        const target = parts[4] ?? "";
+        if (method === "POST" && parts.length === 6 && alnum(target, "_-")) {
+            if (name === "oauth" && ["refresh", "revoke"].includes(action)) { return "hub-provider"; }
+            if ((["accounts", "custom"].includes(name) && action === "test") || (name === "custom" && action === "invoke")) {
+                return "hub-provider";
+            }
+        }
+        const operation = connectorRoute(method + " " + text(m, "/path").stripPrefix("/api/connectors/"));
+        if (!operation.startsWith("{\"route\":\"\",")) { return "hub-provider"; }
+    }
+    if (group === "vcs" && ["prs", "actions"].includes(name) && ["GET", "POST"].includes(method)) { return "vcs"; }
+    if (group === "migration") {
+        if (parts.length !== 4) { return "later"; }
+        return ["reverse-freeze", "reverse-plan", "reverse-page"].includes(name) ? "reverse-source" : "move";
+    }
+    if (group === "v1" && name === "schedules") {
+        return scheduleAction(method + " " + text(m, "/path")) !== "" ? "schedule" : "later";
+    }
     if (method === "GET") {
-        return group === "jobs" && parts.length === 4 && !yes(m, "/waits") ? "job" : "later";
+        return group === "jobs" && parts.length === 4 ? (yes(m, "/waits") ? "job-wait" : "job") : "later";
     }
     if (method !== "POST") { return "later"; }
     if (group === "tasks") { return parts.length === 4 && name === "submit" ? "submit" : "later"; }
     if (group !== "nodes") { return "later"; }
-    if (parts.length === 4) { return name === "tokens" ? "token" : name === "register" || name === "secrets" ? name : "later"; }
+    if (parts.length === 4) { return name === "tokens" ? "token" : name === "register" || name === "secrets" || name === "container" ? name : "later"; }
     if (parts.length !== 5) { return "later"; }
     const step = parts[4] ?? "";
-    return step === "heartbeat" || step === "claim" || step === "complete" ? step : "later";
+    return step === "heartbeat" || step === "claim" || step === "complete" || step === "revoke" ? step : "later";
+}
+
+export function outboxQueue(value: string): string {
+    if (value === "blasto-core-jobs") { return "jobs"; }
+    if (value === "blasto-core-telemetry") { return "telemetry"; }
+    return "";
+}
+
+export function outboxQueueLane(topic: string): string {
+    return topic === "telemetry" || topic === "intake-upload" ? "telemetry" : "jobs";
+}
+
+/// A delivery only acknowledges a terminal row after any requested dead-letter send succeeds.
+export function outboxDisposition(value: string): string {
+    const m = parsed(value);
+    if (isFlag(m, "/found") && !yes(m, "/found")) { return "ack"; }
+    if (yes(m, "/found") && text(m, "/status") === "dead" && yes(m, "/dlq")) { return "forward"; }
+    return "retry";
+}
+
+/// Reserve room for revision guards, split rows and the recovery log in each write.
+export function recoveryWindow(value: string): string {
+    const m = parsed(value);
+    const now = whole(m, "/now", 0);
+    const seconds = whole(m, "/ttl", 0);
+    const ttl = (seconds > 0 ? seconds : 120) * 1000;
+    return "{\"limit\":50,\"batch\":" + (mostStatements() / 12).toString() + ",\"offline\":" +
+        (now - ttl).toString() + ",\"degraded\":" + (now - ttl / 2).toString() + "}";
+}
+
+export function outboxBatch(): i64 { return 20; }
+
+export function outboxQueueId(value: string): boolean {
+    const parts: string[] = value.slice(0, 37).split("-");
+    const widths: i64[] = [8, 4, 4, 4, 12];
+    if (value.chars() !== 36 || parts.length !== widths.length) { return false; }
+    for (let i: u32 = 0; i < 5; i++) {
+        const part = parts[i] ?? "";
+        if (part.chars() !== widths[i] || !madeOf(part, "0123456789abcdef")) { return false; }
+    }
+    return true;
+}
+
+export function outboxQueueDelay(value: string): i64 {
+    const m = parsed(value);
+    const when = Math.max(whole(m, "/due", 0), whole(m, "/leased", 0));
+    const remaining = Math.min(43200000, when - whole(m, "/now", 0));
+    return Math.max(1, (remaining + 999) / 1000);
+}
+
+/// Timing of dashboard streams and job wait polls, in milliseconds.
+export function dashboardTiming(value: string): string {
+    const m = parsed(value);
+    const route = text(m, "/route");
+    if (route === "events") { return "{\"pollMs\":1000,\"closeMs\":55000}"; }
+    if (route === "job" && isWhole(m, "/poll")) { return whole(m, "/poll", 0) === 0 ? "500" : "1000"; }
+    return "";
+}
+
+/// Page size for dashboard reads. A missing cursor and limit keep the original full response.
+export function dashboardPage(value: string): string {
+    const m = parsed(value);
+    const raw = text(m, "/limit");
+    const size: i64 = 100;
+    let limit: i64 = yes(m, "/cursor") ? size : 0;
+    if (!isNull(m, "/limit")) {
+        limit = numeric(raw) && raw.chars() <= 3 ? i64(raw) : 0 - 1;
+        if (limit < 1 || limit > size) { limit = 0 - 1; }
+    }
+    return "{\"size\":" + size.toString() + ",\"limit\":" + limit.toString() + "}";
+}
+
+/// Decode the cursor for the first or second ordered list. An invalid cursor returns null.
+export function dashboardCursor(value: string): string {
+    const m = parsed(value);
+    if (isNull(m, "/cursor")) { return "{\"second\":false,\"after\":null}"; }
+    const cursor = text(m, "/cursor");
+    const second = cursor.startsWith("1:");
+    if (cursor.chars() > 385 || (!second && !cursor.startsWith("0:"))) { return "null"; }
+    const after = second ? cursor.stripPrefix("1:") : cursor.stripPrefix("0:");
+    return "{\"second\":" + (second ? "true" : "false") + ",\"after\":" + (after === "" ? "null" : quoted(after)) + "}";
+}
+
+/// After the first list, either continue it or use the space left for the second list.
+export function dashboardPageTail(value: string): string {
+    const m = parsed(value);
+    if (isText(m, "/next")) { return "{\"next\":" + quoted("0:" + text(m, "/next")) + ",\"size\":0,\"include\":false}"; }
+    const left = whole(m, "/limit", 0) - whole(m, "/rows", 0);
+    return "{\"next\":null,\"size\":" + Math.max(1, left).toString() + ",\"include\":" + (left > 0 ? "true" : "false") + "}";
+}
+
+/// Continue the second list if it has another page, including a row read only to see if it exists.
+export function dashboardNext(value: string): string {
+    const m = parsed(value);
+    if (yes(m, "/include")) { return isText(m, "/next") ? "1:" + text(m, "/next") : ""; }
+    return whole(m, "/rows", 0) > 0 ? "1:" : "";
+}
+
+/// Routes in the authentication unit use the shared auth lock and do not load connection secrets.
+export function storeAuthRuntime(route: string): boolean {
+    return ["account", "identity", "identity-admin", "sso", "github-browser", "qr", "access", "recovery", "profile"].includes(route);
+}
+
+/// These routes commit Trust's admission before an external provider can act.
+export function storeProviderAdmission(route: string): boolean {
+    return ["github-pulls", "vcs", "hub-provider", "update-write", "component-write"].includes(route);
+}
+
+/// Connector and AI settings that can be answered with stored state. Provider requests and
+/// callbacks take separate paths, since the database can rerun a settings request after a conflict.
+export function storeConnectorSettings(method: string, parts: string[]): boolean {
+    const group = parts[2] ?? "";
+    const name = parts[3] ?? "";
+    const item = parts[4] ?? "";
+    if (parts.length === 3) {
+        if (group === "connections") { return method === "GET" || method === "POST"; }
+        return group === "voice-models" && (method === "GET" || method === "PUT");
+    }
+    if (parts.length === 4) {
+        if (group === "connections") {
+            if (method === "GET") { return ["catalog", "context", "providers"].includes(name); }
+            // The providers alias is handled by Hub and supports GET only.
+            return name !== "providers" && alnum(name, "_-") && ["PUT", "PATCH", "DELETE"].includes(method);
+        }
+        if (group === "connectors") {
+            return (method === "GET" && name === "providers") ||
+                (["GET", "POST"].includes(method) && ["accounts", "custom"].includes(name));
+        }
+        if (group === "github") { return method === "GET" && ["app", "status"].includes(name); }
+        if (group === "vcs") {
+            return (method === "GET" && name === "providers") ||
+                (name === "bindings" && ["GET", "POST", "DELETE"].includes(method));
+        }
+        if (group === "ai") { return method === "GET" && name === "models"; }
+        if (group === "workers-ai") {
+            return (method === "GET" && name === "status") ||
+                (method === "POST" && ["connect", "disconnect"].includes(name));
+        }
+        return false;
+    }
+    if (parts.length === 5 && group === "connectors") {
+        if (name === "apple" && item === "device-bridge") { return method === "GET" || method === "POST"; }
+        return ["accounts", "custom"].includes(name) && alnum(item, "_-") && ["PATCH", "DELETE"].includes(method);
+    }
+    return parts.length === 6 && group === "ai" && name === "keys" && ["global", "user"].includes(item) &&
+        alnum(parts[5] ?? "", "_.-") && ["GET", "PUT", "DELETE"].includes(method);
+}
+
+/// Account edits invalidate the signed-in user's cached GitHub access.
+export function storeGitHubCacheChange(value: string): boolean {
+    const m = parsed(value);
+    const method = text(m, "/method");
+    const parts: string[] = text(m, "/path").split("/");
+    if (!storeConnectorSettings(method, parts) || method === "GET") { return false; }
+    const group = parts[2] ?? "";
+    return group === "connections" || (group === "connectors" && (parts[3] ?? "") === "accounts");
+}
+
+/// Keep submitted IDs within the identifier width shared by D1 and MySQL.
+export function taskIdWidth(id: string): boolean {
+    return id.chars() >= 1 && id.chars() <= 191;
 }
 
 /// What happens to a row of the outbox: work that follows a change and reaches outside Core, such
@@ -250,7 +914,7 @@ export function storeRoute(value: string): string {
 /// with missing facts, "skip".
 export function outboxTake(value: string): string {
     const m = parsed(value);
-    if (text(m, "/status") !== "pending" || !isWhole(m, "/attempts") || !isFlag(m, "/due") || !isFlag(m, "/leased")) { return "skip"; }
+    if (!["pending", "leased"].includes(text(m, "/status")) || !isWhole(m, "/attempts") || !isFlag(m, "/due") || !isFlag(m, "/leased")) { return "skip"; }
     const attempts = whole(m, "/attempts", 0 - 1);
     if (attempts < 0) { return "skip"; }
     if (!yes(m, "/due") || yes(m, "/leased")) { return "wait"; }
@@ -272,9 +936,29 @@ export function outboxWait(value: string): string {
 }
 
 /// How long, in seconds, whoever took a row of the outbox has before another may take it. The
-/// topics Core knows are "email" and "oauth". An unknown topic has no time, so it is never taken.
+/// topics Core knows are email, OAuth, logout, intake uploads and container lifecycle. An unknown topic has no time.
 export function outboxLease(topic: string): string {
-    return topic === "email" || topic === "oauth" ? "60" : "";
+    return topic === "email" || topic === "oauth" || topic === "logout" || topic === "intake-upload" || topic === "container-launch" || topic === "container-stop" ? "60" : "";
+}
+
+/// Admits and advances a container operation using only the saved lifecycle and public outcomes.
+export function containerStep(value: string): string {
+    const m = parsed(value);
+    const phase = text(m, "/phase");
+    const status = text(m, "/status");
+    if (phase === "revoke") { return text(m, "/kind") === "container" ? "stop" : ""; }
+    if (phase === "stage-launch") { return yes(m, "/bound") ? "starting" : ""; }
+    if (phase === "stage-stop") { return yes(m, "/bound") || yes(m, "/exists") ? "stopping" : ""; }
+    if (phase === "dispatch-launch") {
+        if (!isFlag(m, "/revoked")) { return "missing"; }
+        if (yes(m, "/revoked")) { return "stop"; }
+        if (!["starting", "failed"].includes(status)) { return ""; }
+        return yes(m, "/hasArguments") ? "launch" : "missing";
+    }
+    if (phase === "launch-result" && isFlag(m, "/started")) { return yes(m, "/started") ? "running" : "failed"; }
+    if (phase === "launch-race") { return yes(m, "/exists") && !yes(m, "/revoked") ? "conflict" : "stop"; }
+    if (phase === "dispatch-stop" && status === "stopping" && yes(m, "/revoked")) { return "stopped"; }
+    return "";
 }
 
 /// Whether a finished check of the move lets the database be marked as holding Core's data. Every
@@ -299,8 +983,9 @@ export function storeOutside(method: string): string {
 /// "request", or "alarm" or "wait" for work the Durable Object starts itself. `/configured` is the
 /// length of the migration secret and `/match` whether the caller presented it. Answers "pass",
 /// "frozen" (503), "off" (404), "denied" (403), "thaw" (409: the step needs a frozen Core), or the
-/// step to run: "status", "freeze", "unfreeze", "plan", "copy", "verify" or "export". Without a
-/// secret of 32 characters or more the migration routes do not exist. Missing facts are refused.
+/// Forward and reverse target steps use the retained Durable Object. The direct source asks with
+/// `/reverse_source` for its freeze, plan or page. A migration secret of at least 32 characters opens
+/// these routes. Missing facts are refused.
 export function cutoverGate(value: string): string {
     const m = parsed(value);
     if (!isFlag(m, "/frozen") || !isText(m, "/kind")) { return "frozen"; }
@@ -313,10 +998,16 @@ export function cutoverGate(value: string): string {
     if (!isFlag(m, "/match") || !yes(m, "/match")) { return "denied"; }
     const step = path.slice(15, path.chars());
     const method = text(m, "/method");
+    if (yes(m, "/reverse_source")) {
+        if (step === "reverse-freeze" && ["GET", "POST"].includes(method)) { return step; }
+        if (method === "POST" && ["reverse-plan", "reverse-page"].includes(step)) { return step; }
+        return "off";
+    }
     if (method === "GET") { return step === "status" ? "status" : "off"; }
     if (method !== "POST") { return "off"; }
     if (step === "freeze" || step === "unfreeze" || step === "plan") { return step; }
-    if (step === "copy" || step === "verify" || step === "export") { return frozen ? step : "thaw"; }
+    if (step === "copy" || step === "verify" || step === "export" ||
+        step === "reverse-stage" || step === "reverse-verify" || step === "reverse-apply") { return frozen ? step : "thaw"; }
     return "off";
 }
 

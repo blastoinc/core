@@ -1,4 +1,4 @@
-// Email delivery settings. src/email.ts holds the credentials and sends the messages.
+// Email delivery settings. src/email.ts holds the credentials and services/mail.blasto sends the messages.
 import {
     parsed, text, yes, isNumber, amount, spaces, trimmed, methodOf, pathOf
 } from "./facts.blasto";
@@ -53,6 +53,23 @@ export function mailTransport(value: string): string {
     return provider === "gmail" ? "api" : "graph";
 }
 
+/// How one message leaves: "binding" for Cloudflare's own link, the name of a provider's API, "smtp" and the server to use,
+/// or nothing. Gmail and Microsoft 365 use their API when there is a token, unless the settings ask for SMTP.
+export function mailDelivery(value: string): string {
+    const m = parsed(value);
+    const provider = text(m, "/provider");
+    if (provider === "cloudflare") { return yes(m, "/binding") ? "binding" : provider; }
+    if (provider === "smtp") {
+        const port = text(m, "/smtp_port");
+        return "smtp " + text(m, "/smtp_host") + ":" + (port === "" ? "587" : port);
+    }
+    if (provider !== "gmail" && provider !== "microsoft" && provider !== "apple") { return ""; }
+    if (provider !== "apple" && text(m, "/transport") !== "smtp" && yes(m, "/token")) { return provider; }
+    const listed = text(m, "/listed");
+    if (listed !== "") { return "smtp " + listed; }
+    return provider === "gmail" ? "smtp smtp.gmail.com:587" : provider === "microsoft" ? "smtp smtp.office365.com:587" : "smtp smtp.mail.me.com:587";
+}
+
 /// A mail server outside this machine and its private network.
 export function mailHost(value: string): boolean {
     const name = trimmed(value).toLowerCase().stripSuffix(".");
@@ -93,27 +110,4 @@ export function mailRoute(request: string): string {
     if (path === "/api/capabilities") { return "capabilities"; }
     if (path === "/api/email/status") { return "status"; }
     return path === "/api/setup/walkthrough" ? "walkthrough" : "";
-}
-
-/// The next step of sending a message over SMTP, "more" when the reply goes on, or "" to stop. Evidence has the step that
-/// the server answers, the first four characters of one line of its reply, and whether more had already arrived ("early").
-/// It never has an address, a password or the message.
-export function mailStep(value: string): string {
-    const m = parsed(value);
-    const step = text(m, "/step");
-    const line = text(m, "/line");
-    const code = line.slice(0, 3);
-    const steps = ["greeting", "hello", "encrypt", "hello again", "sign in", "user", "password", "from", "to", "data", "message"];
-    const codes = ["220", "250", "220", "250", "334", "334", "235", "250", "250", "354", "250"];
-    const next = ["hello", "encrypt", "hello again", "sign in", "user", "password", "from", "to", "data", "message", "goodbye"];
-    for (let i = 0; i < steps.length; i++) {
-        if (steps[i] === step && codes[i] === code) {
-            // Every line of a reply but the last has a hyphen after its code.
-            if (line === code + "-") { return "more"; }
-            if (line !== code && line !== code + " ") { return ""; }
-            // Nothing may arrive before encryption starts, or it could be someone else speaking.
-            return step === "encrypt" && yes(m, "/early") ? "" : next[i];
-        }
-    }
-    return "";
 }

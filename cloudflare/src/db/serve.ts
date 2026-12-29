@@ -7,6 +7,8 @@ import { openStore, StorageUnavailable } from "./store"
 const first = new Map<string, string>()
 /** The row of core_meta that a passed check of the move leaves: `{ state, frozen_at, object_id }`. */
 export const MOVED = "moved"
+/** The direct admission phase for the current verified move. */
+export const REVERSE_FREEZE = "reverse_frozen"
 // When each deployment last found its database to be the one that holds Core's data.
 const confirmed = new WeakMap<object, number>()
 
