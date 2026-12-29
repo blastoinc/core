@@ -47,6 +47,7 @@ import { Conflict, StorageUnavailable, storageFailure } from "./db/store"
 import { isRequestEffectPause, RequestEffectChanged, type requestEffects } from "./db/request_effects"
 import type { GitHubRepoHooks } from "./github_repos"
 import type { VcsRequestEffect } from "./vcs"
+import { executeWorkspaceCommand } from "./workspaces"
 
 export interface Job extends ReviewJob {
   task_id: string
@@ -143,6 +144,13 @@ export interface Heartbeat {
  * What the request handler needs from where it runs. The Durable Object provides it today. Each
  * member here is something the database-backed service has to provide before it can serve.
  */
+export interface WorkspaceExecution {
+  record: Record<string, any>
+  current: string
+  source: string
+  command: ReturnType<typeof control>
+}
+
 export interface Host {
   env: Env
   ctx: DurableObjectState
@@ -164,13 +172,15 @@ export interface Host {
   scheduleAlarm(deadline: number): Promise<void>
   wakeSchedules(state?: any): Promise<void>
   componentUpdates(): ComponentUpdates
+  componentOperation?: (path: string, body: Record<string, unknown>, current: string) => Promise<Record<string, any>>
+  startUpdate?: (current: string, lang: Language) => Promise<Response>
   broadcast(project?: string): void
   subscribe(project: string): Response
   jobDetail?: (project: string, id: string, current: string) => Promise<Response>
   dashboard?: (url: URL, project: string, current: string, lang: Language,
     readable: (project: string) => boolean, settings: boolean) => Promise<Response>
   sync(body: Heartbeat, owner: MailState, notify: Notify, current: string, lang?: Language): Response | Promise<Response>
-  stopSynced(current: string, stop: Record<string, string>): any
+  stopSynced(current: string, stop: Record<string, string>): void | Promise<void>
   snapshot(prefix: string, current: string): any
   enqueue(worker: string, kind: string, data: object): any
   /** In place of sending a notification at once: a host that sends it after its change is saved. */
@@ -199,6 +209,7 @@ export interface Host {
   admitTelemetry?: (current: string) => Promise<number>
   telemetryIntake?: (current: string) => IntakeOptions
   readIntake?: () => ReturnType<typeof intakeBody>
+  deferWorkspace?: (execution: WorkspaceExecution) => void
 }
 
 /** Core's request handling: sign-in, permissions and every route. It keeps nothing between requests. */
@@ -406,7 +417,7 @@ export class CoreService {
           const headers = { "Cache-Control": "no-store" }
           if (typeof result === "string") return new Response(result, { headers: { ...headers, "Content-Type": "text/csv; charset=utf-8" } })
           if (result.drained) {
-            this.host.stopSynced(current, result.stop)
+            await this.host.stopSynced(current, result.stop)
             this.host.broadcast()
           }
           return Response.json({ ok: true, api_version: "v1", ...result }, { headers })
@@ -637,7 +648,9 @@ export class CoreService {
       if (["/api/health", "/api/status", "/api/updates/components", "/api/updates/rollback"].includes(path) ||
           path.startsWith("/api/recovery/") || path === "/api/updates/rollout" && !workerRollout) {
         try {
-          const result = await this.host.componentUpdates().handle(request.method, path.slice(5), body)
+          const result = post && this.host.componentOperation
+            ? await this.host.componentOperation(path.slice(5), body, current)
+            : await this.host.componentUpdates().handle(request.method, path.slice(5), body)
           if (path === "/api/health" || path === "/api/status") {
             result.capabilities = [...info.capabilities, ...result.capabilities, "trust_guardrails"]
             return Response.json({ ...result, trust_guardrails: metadata.capabilities.trust_guardrails },
@@ -660,6 +673,7 @@ export class CoreService {
       }
       if (path === stackPath || path.startsWith(stackPath + "/"))
         return this.host.stack.handle(request.method + " " + path, body, caller?.kind === "service", lang, current)
+      if (post && path === "/api/update" && this.host.startUpdate) return await this.host.startUpdate(current, lang)
       if (path === "/api/update" || path.startsWith("/api/update/"))
         return await this.host.updater.handle(url, request.method, admin, lang)
       if (admin && post && path === "/api/sync/heartbeat")
@@ -712,11 +726,18 @@ export class CoreService {
       if (database && database !== "durable_object")
         await this.host.scheduleAlarm(Date.now() + 1000)
       if (res?.ok && post && /^\/api\/workspaces\/[\w.-]+\/exec$/.test(path) && this.host.env.FOREMAN_WORKSPACE_EXECUTOR) {
-        const output = await this.executeWorkspace(res, this.host.env.FOREMAN_WORKSPACE_EXECUTOR)
-        const { status, stdout, stderr } = await output.clone().json<Record<string, any>>()
+        const record = await res.json<Record<string, any>>()
+        if ("deferWorkspace" in this.host) {
+          this.host.deferWorkspace!({ record, current, source, command })
+          return Response.json(null)
+        }
+        const result = await executeWorkspaceCommand(record, this.host.env.FOREMAN_WORKSPACE_EXECUTOR)
+        this.host.ctx.storage.transactionSync(() => this.host.fleet.finishCommand(record.workspace_id, record.id, result))
+        const { status, stdout, stderr } = result
         this.host.fleet.trust(current, source, policy =>
           policy.audit("workspace.exec", status, command ?? {}, null, { stdout, stderr }, "high_risk"))
-        return output
+        delete record.env
+        return Response.json({ ...record, ...result })
       }
       if (owner && res?.ok && post && /^\/api\/nodes\/[\w.-]+\/revoke$/.test(path))
         notify(owner, "notification", "Worker access revoked for " + path.split("/")[3] + ". Check active jobs.", "worker_health")
@@ -786,29 +807,6 @@ export class CoreService {
         else this.host.ctx.waitUntil(idp.notifyLogout(this.host.fleet, this.host.env, url.origin, ended))
       }
     }
-  }
-
-  private async executeWorkspace(response: Response, executor: Fetcher) {
-    const record = await response.json<Record<string, any>>()
-    const start = Date.now()
-    let result
-    try {
-      const reply = await executor.fetch("https://workspace/exec", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(record),
-        signal: AbortSignal.timeout(Math.ceil(record.timeout * 1000)),
-      })
-      const { exit_code, stdout, stderr } = await reply.json<Record<string, unknown>>()
-      if (!reply.ok || !Number.isInteger(exit_code) || typeof stdout !== "string" || typeof stderr !== "string")
-        throw Error("Invalid executor response")
-      result = { status: "completed", exit_code, stdout, stderr }
-    } catch {
-      result = { status: "failed", exit_code: null, stdout: "", stderr: "Workspace executor failed or timed out" }
-    }
-    result = scrub(result)
-    delete record.env
-    Object.assign(result, { duration_ms: Date.now() - start })
-    this.host.ctx.storage.transactionSync(() => this.host.fleet.finishCommand(record.workspace_id, record.id, result))
-    return Response.json({ ...record, ...result })
   }
 
   private legacy(prefix: string, path: string, get: boolean, post: boolean, body: any, current: string) {

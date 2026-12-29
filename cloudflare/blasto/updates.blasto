@@ -1,6 +1,6 @@
 // Core releases and the deployment that installs one. src/update.ts calls GitHub and saves the job.
 import {
-    parsed, text, yes, isFlag, whole, amount, numeric, alnum, given, isWhole, isNumber, nonEmpty, choice, methodOf, pathOf
+    parsed, text, yes, isFlag, whole, amount, numeric, alnum, given, isWhole, isNumber, nonEmpty, choice, methodOf, pathOf, quoted
 } from "./facts.blasto";
 
 /// Comparable parts of a plain release version such as v1.2.3 with up to four numbers.
@@ -69,6 +69,32 @@ export function deployRun(value: string): string {
     if (text(m, "/status") !== "completed") { return "running"; }
     if (text(m, "/conclusion") !== "success") { return "failed"; }
     return amount(m, "/age", 0.0) > 120000.0 ? "stale" : "rollout";
+}
+
+/// Changes to persist after provider work, or null to use the deployment already saved for polling.
+export function deployDispatchOutcome(value: string): string {
+    const m = parsed(value);
+    if (yes(m, "/no_token")) { return "{\"state\":\"failed\",\"key\":\"deploy_connect\"}"; }
+    if (!yes(m, "/prepared") || !isWhole(m, "/status")) {
+        if (yes(m, "/prepared") && yes(m, "/database")) { return "null"; }
+        return "{\"state\":\"failed\",\"key\":\"deploy_error\"}";
+    }
+    const workflow = text(m, "/method") === "workflow";
+    const status = whole(m, "/status", 0);
+    if (status < 200 || status > 299) {
+        const key = workflow ? "deploy_rejected" : "deploy_hook";
+        return "{\"state\":\"failed\",\"key\":" + quoted(key) + ",\"value\":" + quoted(status.toString()) + "}";
+    }
+    if (!workflow) { return "{\"key\":\"deploy_build\"}"; }
+    if (yes(m, "/database")) { return "null"; }
+    return "{\"key\":\"deploy_wait\",\"after\":" + whole(m, "/after", 0).toString() + "}";
+}
+
+/// A decision after reloading the saved deployment, including changes made by a concurrent status poll.
+export function deployAcknowledgment(value: string): string {
+    const m = parsed(value);
+    if (yes(m, "/conflict") && yes(m, "/same_revision")) { return "conflict"; }
+    return yes(m, "/same_deployment") ? "latest" : "original";
 }
 
 // Updates of the whole stack. src/stack_updates.ts stores what the installer on the customer's computer reports. Keep in step
