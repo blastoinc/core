@@ -4,33 +4,45 @@ permissions:
   contents: read
 jobs:
   attachment:
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { runner: ubuntu-22.04, runtime: locked, isolation: process }
-          - { runner: ubuntu-latest, runtime: latest, isolation: process }
-          - { runner: ubuntu-latest, runtime: locked, isolation: none }
+        runtime: [latest, no-isolation, debian]
     env:
       WRANGLER_SEND_METRICS: "false"
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: npm ci --ignore-scripts
+        if: matrix.runtime != 'debian'
         working-directory: cloudflare
       - run: npm install --no-save --package-lock=false --ignore-scripts miniflare@latest
         if: matrix.runtime == 'latest'
         working-directory: cloudflare
       - name: Verify the D1 attachment in fresh Workers
+        if: matrix.runtime != 'debian'
         working-directory: cloudflare
         env:
           ATTACHMENT_DIAGNOSTIC: socket
           D1_DIAGNOSTIC_BINDING: session
-          TEST_ISOLATION: ${{ matrix.isolation }}
+          TEST_RUNTIME: ${{ matrix.runtime }}
         run: |
           npm ls miniflare workerd
-          timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-isolation="$TEST_ISOLATION" \
+          isolation=process
+          if [[ "$TEST_RUNTIME" == no-isolation ]]; then isolation=none; fi
+          timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-isolation="$isolation" \
             --test-name-pattern '^intake integration attachment on d1$' test/direct_service.test.mjs
+      - name: Verify the D1 attachment in Debian Workers
+        if: matrix.runtime == 'debian'
+        working-directory: cloudflare
+        run: |
+          docker run --rm --network host -e CI=true -e WRANGLER_SEND_METRICS=false -e ATTACHMENT_DIAGNOSTIC=socket \
+            -v "$GITHUB_WORKSPACE:/source" -w /source/cloudflare node:22-trixie bash -ec '
+              npm ci --ignore-scripts
+              timeout --kill-after=5s 135s node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit \
+                --test-name-pattern "^intake integration attachment on d1$" test/direct_service.test.mjs'
