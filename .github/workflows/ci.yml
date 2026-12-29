@@ -301,6 +301,9 @@ jobs:
       - name: Run the outbox on D1 and MySQL
         working-directory: cloudflare
         run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test test/outbox_direct.test.mjs
+      - name: Run schedules and archive jobs on D1 and MySQL
+        working-directory: cloudflare
+        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-concurrency=1 test/job_archive_cron_direct.test.mjs test/job_archive_direct.test.mjs test/schedules_direct.test.mjs
       # The real Worker moves its Durable Object's data into each database. It writes rows with fixed keys, so it also runs alone.
       - name: Run the move out of the Durable Object on D1 and MySQL
         working-directory: cloudflare

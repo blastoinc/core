@@ -20,6 +20,10 @@ import type { Env } from "../index"
 import { fleetCalls, withFleet, workOn } from "./request"
 import { updateReviews } from "../review"
 import { hash } from "../auth"
+import { readJobDetail } from "./job_detail"
+import { archiveJobs } from "./job_archive"
+import { scheduled } from "../background"
+import { dueSchedules, runScheduleSlot } from "./schedules"
 import { loadSyncWorker, readSyncCommands, syncCommandWrites, syncHeartbeatWrites } from "./sync_workers"
 import { syncHeartbeat } from "./sync_service"
 import { admitTelemetry, processedTelemetry } from "./telemetry"
@@ -70,6 +74,32 @@ async function called(fleet: any, calls: [string, ...unknown[]][], swallow = fal
 }
 
 const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => Promise<unknown>> = {
+  dueSchedules: (store, now) => dueSchedules(store, now),
+  runScheduleSlot: (store, { slot, valid = true }, env) => runScheduleSlot(store, env as Env, slot, { valid }),
+
+  async jobDuringArchive(store, { project, task, current, now }) {
+    let reads = 0
+    const detail = await readJobDetail(store, project, task, async row => {
+      if (++reads === 1 && now) await archiveJobs(store, now)
+      return row.owner_user_id === current
+    })
+    return { detail, reads }
+  },
+
+  async archive(store, { now, change }) {
+    let raced = false
+    return archiveJobs({ ...store, async atomic(statements) {
+      if (change && !raced) {
+        raced = true
+        const key = [change.project, change.task]
+        const [job] = await store.query("SELECT data FROM core_jobs WHERE project_id=? AND task_id=?", key)
+        await store.run("UPDATE core_jobs SET status=?, data=?, finished_at=NULL, revision=revision+1 WHERE project_id=? AND task_id=?",
+          [change.status, JSON.stringify({ ...JSON.parse(job.data), status: change.status }), ...key])
+      }
+      return store.atomic(statements)
+    } }, now)
+  },
+
   githubCacheRead: (store, { scope, now }) => readGitHubRepoCache(store, scope, now),
   githubCacheClaim: (store, { scope, now }) => claimGitHubRepoRefresh(store, scope, now),
   githubCacheInvalidate: (store, { scope }) => invalidateGitHubRepoCache(store, scope),
@@ -439,6 +469,7 @@ const operations: Record<string, (store: Store, input: any, env?: StoreEnv) => P
 }
 
 export default {
+  scheduled: (event: ScheduledController, env: StoreEnv) => scheduled(event, env as Env),
   async fetch(request: Request, env: StoreEnv): Promise<Response> {
     const { op, input } = await request.json<{ op: string; input: unknown }>()
     let store: Store | undefined

@@ -122,6 +122,25 @@ export function unfinished(d: Map<string,string>): boolean {
     return choice(d, "/status", "waiting running paused needs_human");
 }
 
+export function archiveStatuses(): string { return "completed stopped"; }
+
+/// Leave review and blocked jobs where operators can act on them.
+export function jobArchiveTerminal(status: string): boolean {
+    return archiveStatuses().split(" ").includes(status);
+}
+
+/// One hourly pass takes at most 25 jobs finished more than seven days ago.
+export function jobArchivePlan(value: string): string {
+    const m = parsed(value);
+    if (!isWhole(m, "/now") || whole(m, "/now", 0) < 0) { return "null"; }
+    const before = whole(m, "/now", 0) - 7 * 24 * 60 * 60 * 1000;
+    return "{\"before\":" + before.toString() + ",\"limit\":25,\"statuses\":" + JSON.stringify(archiveStatuses().split(" ")) + "}";
+}
+
+export function jobDependencyStatuses(value: string): string {
+    return value === "" ? "review completed" : "";
+}
+
 /// How many milliseconds a reader waits for a job to change, or 0 to answer at once. The reader names the revision
 /// it already has and 1 to 25 seconds. Core holds 20 waits per person and 200 in total. blasto_node/job_waits.py
 /// has the same rule.

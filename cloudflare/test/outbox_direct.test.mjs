@@ -27,11 +27,15 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
     sent.push(await request.json())
     return Response.json({ success: true })
   }
+  // Other MySQL suites use the same database without this fixture's encryption key.
+  let clearCredentials
+  if (backend === "mysql") t.after(() => clearCredentials?.())
   const { ok } = await start(t, backend, { outbound, bindings: { EMAIL_PROVIDER: "cloudflare", CLOUDFLARE_ACCOUNT_ID: "acct",
     CLOUDFLARE_EMAIL_API_TOKEN: "mail-token", EMAIL_FROM: "core@example.test",
     BLASTO_CONNECTOR_KEY: "test-encryption", BLASTO_OAUTH_GITHUB_CLIENT_ID: "github-client", BLASTO_OAUTH_GITHUB_CLIENT_SECRET: "github-secret",
     BLASTO_OAUTH_LINEAR_CLIENT_ID: "linear-client", BLASTO_OAUTH_LINEAR_CLIENT_SECRET: "linear-secret" } })
   for (const table of [...TABLES, "core_locks", "core_outbox"]) await ok("run", ["DELETE FROM " + table])
+  clearCredentials = () => ok("run", ["DELETE FROM core_secrets WHERE original_key IN (?,?)", ["connectors", "connections"]])
   const rows = () => ok("query", ["SELECT id, topic, dedupe_key, status, attempts, lease_until FROM core_outbox ORDER BY due_at, id", []])
   const queue = (effect, key) => ok("outboxQueue", { effect, key })
   const drain = ids => ok("outboxDrain", { ids })
@@ -192,15 +196,20 @@ for (const [backend, skip] of backends) test("work that follows a change, on " +
   await t.test("a row taken late in a pass gets its whole lease", async () => {
     await queue(email("Slow"), "k-slow")
     await queue(email("After"), "k-after")
-    const leases = []
+    const leases = [], started = Date.now()
+    let firstFinished
     mail.meanwhile = async () => {
-      leases.push(...(await rows()).filter(row => row.lease_until != null).map(row => Number(row.lease_until) - Date.now()))
-      await new Promise(resolve => setTimeout(resolve, 1500))
+      leases.push(...(await rows()).filter(row => row.lease_until != null).map(row => Number(row.lease_until)))
+      if (leases.length === 1) {
+        await new Promise(resolve => setTimeout(resolve, 1500))
+        firstFinished = Date.now()
+      }
     }
     assert.equal(await drain(), 2)
     mail.meanwhile = undefined
     assert.equal(leases.length, 2)
-    assert.ok(leases.every(left => left > 59_000), String(leases))
+    assert.ok(leases[0] >= started + 59_900, "the first row has a full lease")
+    assert.ok(leases[1] >= firstFinished + 59_900, "the second row has a full lease after the first dispatch")
   })
 
   // The first extension comes after 20 seconds, so this one takes its time.

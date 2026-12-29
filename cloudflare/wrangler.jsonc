@@ -16,7 +16,7 @@
   // "send_email": [{ "name": "EMAIL" }],
   "observability": {"enabled": true},
   // Timed work once the database holds Core's data (BLASTO_SERVE_FROM). Until then the Durable Object's alarm does it and this does nothing.
-  "triggers": {"crons": ["* * * * *"]},
+  "triggers": {"crons": ["* * * * *", "0 * * * *"]},
   // Optional storage bindings. Replace example IDs and uncomment the desired lines.
   // "d1_databases": [{"binding":"DB","database_name":"core","database_id":"YOUR_D1_ID","migrations_dir":"../migrations/d1"}],
   // "r2_buckets": [{"binding":"STORAGE_BUCKET","bucket_name":"blastoinc-core"}],

@@ -21,9 +21,9 @@ type Found = Record<string, any>
 /** One read. `extra` rows help rebuild the state but belong to another section, so they are never written. */
 type Read = { table: string, columns?: string, where?: string, params?: SqlValue[], order?: string, extra?: boolean }
 type Synced = { worker: string | null, data: string }
-type Loaded = { doc: Record<string, any>, credentials: Map<string, unknown>, jobs: Map<string, Synced>, latestJob?: number }
+type Loaded = { doc: Record<string, any>, credentials: Map<string, unknown>, jobs: Map<string, Synced>, latestJob?: number, archives: Map<string, string> }
 type Shape = { reads: Read[], build(found: Found[][], state: Loaded): void }
-export type WorkScope = { intake?: boolean }
+export type WorkScope = { scheduleId?: string; intake?: boolean }
 
 /** D1 batches reads in one call. At MySQL's READ COMMITTED isolation each SELECT gets its own snapshot. */
 async function readBatch(store: Store, selects: Statement[]): Promise<Found[][]> {
@@ -67,6 +67,7 @@ const parse = (text: unknown) => JSON.parse(String(text))
 const map = (rows: Found[], key: string, column = "data") => Object.fromEntries(rows.map(row => [row[key], parse(row[column])]))
 const some = <T extends object>(value: T) => Object.keys(value).length ? value : undefined
 const keyOf = (table: string, row: Found) => table + "\0" + KEYS[table].map(column => row[column]).join("\0")
+const jobKey = (project: string, task: string) => project + "\0" + task
 const same = (saved: unknown, value: unknown) => value === null || value === undefined ? saved === null || saved === undefined
   : saved !== null && saved !== undefined && String(saved) === String(value)
 const where = (table: string, row: Found) =>
@@ -89,7 +90,7 @@ function intakeShape(read: Read): Shape {
 }
 
 /** How one section is read and how its rows become state again: the reverse of legacyRows. */
-async function shape(name: string, { intake }: WorkScope = {}): Promise<Shape> {
+async function shape(name: string, { intake, scheduleId }: WorkScope = {}): Promise<Shape> {
   const cut = name.indexOf(":"), kind = name.slice(0, cut), id = name.slice(cut + 1)
   const all = (table: string, order?: string): Read => ({ table, order })
   const one = (table: string, where: string, params: SqlValue[], order?: string): Read => ({ table, where, params, order })
@@ -128,7 +129,7 @@ async function shape(name: string, { intake }: WorkScope = {}): Promise<Shape> {
     case "tokens": return table(all("core_node_tokens"), "id", field(id), true)
     case "projects": return table(all("core_projects"), "id", field(id))
     case "reservations": return table(all("core_reservations"), "id", field(id))
-    case "schedules": return table(all("core_schedules"), "id", field(id))
+    case "schedules": return table(scheduleId ? one("core_schedules", "id=?", [scheduleId]) : all("core_schedules"), "id", field(id))
     case "free_premium_usage": return table(all("core_usage"), "tenant_id", field(id))
     case "config": case "worker_updates": return setting("global", "", id, field(id))
     case "user_configs": return settings("config", field(id))
@@ -148,7 +149,9 @@ async function shape(name: string, { intake }: WorkScope = {}): Promise<Shape> {
       if (rows.length) state.doc.project_shares = shares
     } }
     // The newest run comes first.
-    case "schedule_runs": return { reads: [all("core_schedule_runs", "schedule_id, created_at DESC, run_key DESC")], build: ([rows], state) => {
+    case "schedule_runs": return { reads: [scheduleId
+      ? one("core_schedule_runs", "schedule_id=?", [scheduleId], "created_at DESC, run_key DESC")
+      : all("core_schedule_runs", "schedule_id, created_at DESC, run_key DESC")], build: ([rows], state) => {
       const runs: Record<string, unknown[]> = {}
       for (const row of rows) (runs[row.schedule_id] ??= []).push(parse(row.data))
       if (rows.length) state.doc.schedule_runs = runs
@@ -165,15 +168,21 @@ async function shape(name: string, { intake }: WorkScope = {}): Promise<Shape> {
         state.doc.queues.default ??= {}
         state.latestJob = Number(newest?.newest ?? 0)
       } }
+      // Every project has a queue, even an empty one. The dependency rows only index what each job holds.
+      const live = "(project_id, task_id) IN (SELECT project_id, task_id FROM core_jobs)"
       return {
-        // Every project has a queue, even an empty one. The dependency rows only index what each job holds.
-        reads: [all("core_jobs", "project_id, created_at, task_id"), all("core_job_events", "project_id, task_id, event_key"),
-          all("core_job_dependencies"), { table: "core_projects", columns: "id", extra: true }],
-        build: ([jobs, events, , projects], state) => {
+        reads: [all("core_jobs", "project_id, created_at, task_id"),
+          one("core_job_events", live, [], "project_id, task_id, event_key"),
+          one("core_job_dependencies", live, []), { table: "core_projects", columns: "id", extra: true },
+          { table: "core_job_archive", columns: "project_id, task_id, status", order: "project_id, task_id", extra: true,
+            where: "(project_id, task_id) IN (SELECT d.project_id, d.depends_on FROM core_job_dependencies d " +
+              "JOIN core_jobs j ON j.project_id=d.project_id AND j.task_id=d.task_id)" }],
+        build: ([jobs, events, , projects, archives], state) => {
           const queues: Record<string, Record<string, any>> = Object.fromEntries(projects.map(row => [row.id, {}]))
           for (const row of jobs) (queues[row.project_id] ??= {})[row.task_id] = parse(row.data)
-          // An event whose job is gone belongs to nothing and is left out.
           for (const row of events) if (queues[row.project_id]?.[row.task_id]) (queues[row.project_id][row.task_id].events ??= []).push(parse(row.data))
+          // Archived prerequisites can unblock a claim, and never take part in the writable queue diff.
+          for (const row of archives) state.archives.set(jobKey(row.project_id, row.task_id), row.status)
           // With no project stored there is only the one a new fleet starts with, and its queue comes with it.
           if (projects.length || jobs.length) state.doc.queues = queues
         },
@@ -278,6 +287,7 @@ export class Unit {
   private done = false
   private extra: Statement[] = []
   private missed = new Set<string>()
+  private archives = new Map<string, string>()
 
   private constructor(private store: Store, private tools: Tools) {}
 
@@ -331,7 +341,7 @@ export class Unit {
     locks.forEach((name, index) => unit.locks.set(name, Number(found[index][0]?.revision ?? -1)))
 
     // A value that was split into parts is read whole before anything is rebuilt. The stored row keeps its pointer.
-    const state: Loaded = { doc: {}, credentials: new Map(), jobs: new Map() }
+    const state: Loaded = { doc: {}, credentials: new Map(), jobs: new Map(), archives: new Map() }
     const split: { table: string, row: Found, column: string, pointer: string, held?: Map<string, Found> }[] = []
     let next = locks.length
     const rows = shapes.map((item, index) => {
@@ -388,11 +398,17 @@ export class Unit {
     unit.current = JSON.stringify(state.doc)
     unit.credentials = state.credentials
     unit.synced = state.jobs
+    unit.archives = state.archives
     unit.latestJob = state.latestJob ?? 0
     return unit
   }
 
   has(section: string) { return this.stored.has(section) || (section.startsWith("under:") && this.prefixes.has(section.slice(6))) }
+
+  archivedDependency(project: string, task: string) {
+    if (!this.has("doc:queues")) throw this.miss("doc:queues")
+    return this.archives.get(jobKey(project, task))
+  }
 
   useIntake(owner: string) {
     if (!this.intakeOwners.has(owner)) throw this.miss("intake:" + owner)
@@ -581,11 +597,14 @@ export class Unit {
         if (saved && columns.every(column => same(saved[column], row[column]))) { unchanged.add(item); continue }
         touch(item)
         if (!saved) {
-          inserts.push({ table, row: table === "core_jobs" ? { ...row, created_at: place++, updated_at: now, finished_at: null } : row })
+          inserts.push({ table, row: table === "core_jobs" ? { ...row, created_at: place++, updated_at: now,
+            finished_at: rule("jobArchiveTerminal", String(row.status)) === "true" ? now : null } : row })
           continue
         }
         const key = where(table, row), revised = "revision" in saved
-        const extra = (kept(table).includes("updated_at") ? ",updated_at=" + now : "") + (revised ? ",revision=revision+1" : "")
+        const finished = table === "core_jobs" && row.status !== saved.status
+          ? ",finished_at=" + (rule("jobArchiveTerminal", String(row.status)) === "true" ? now : "NULL") : ""
+        const extra = (kept(table).includes("updated_at") ? ",updated_at=" + now : "") + finished + (revised ? ",revision=revision+1" : "")
         updates.push({
           sql: "UPDATE " + table + " SET " + columns.map(column => column + "=?").join(",") + extra + " WHERE " + key.sql + (revised ? " AND revision=?" : ""),
           params: [...columns.map(column => row[column]), ...key.params, ...(revised ? [Number(saved.revision)] : [])],
@@ -623,6 +642,7 @@ export class Unit {
       }
     }
 
+    await this.checkArchiveIDs(inserts)
     const statements = [...deletes, ...this.deletedAuth(authDeletes), ...updates, ...this.inserted(inserts)]
     if (!statements.length) {
       if (this.extra.length) await this.store.atomic(this.extra)
@@ -662,6 +682,19 @@ export class Unit {
       flush()
     }
     return statements
+  }
+
+  private async checkArchiveIDs(inserts: { table: string, row: Found }[]) {
+    const jobs = inserts.filter(({ table }) => table === "core_jobs").map(({ row }) => row)
+    if (!jobs.length) return
+    const size = Math.floor(Number(rule("storeValues", this.store.dialect)) / 2)
+    for (let start = 0; start < jobs.length; start += size) {
+      const part = jobs.slice(start, start + size)
+      const taken = await this.store.query("SELECT 1 FROM core_job_archive WHERE " +
+        part.map(() => "(project_id=? AND task_id=?)").join(" OR ") + " LIMIT 1",
+        part.flatMap(({ project_id, task_id }) => [project_id, task_id]))
+      if (taken.length) throw new Conflict("duplicate")
+    }
   }
 
   /** Lists keep what they share with what is stored: rows no longer at the front go, and new rows are added at the end. */

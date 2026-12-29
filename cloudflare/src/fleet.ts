@@ -158,6 +158,7 @@ export function transition(action: string, status: string) {
 }
 const reject = (lang: Language) => (status: number) => Response.json({ ok: false, error: t("rejected", lang) }, { status })
 const json = (data: unknown) => Response.json(data, { headers: { "Cache-Control": "no-store" } })
+let dependencyStatuses: string[] | undefined
 const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10)
 function usageWindow(record: Data | undefined, now: number) {
   const day = utcDay(now)
@@ -1390,7 +1391,7 @@ export class Fleet {
     return Object.values<Data>(s.schedules ?? {})
   }
 
-  async schedule(url: URL, method: string, data: Data, current: string, user?: User, blocked = false) {
+  async schedule(url: URL, method: string, data: Data, current: string, user?: User, blocked = false, due?: number) {
     const automatic = !user
     const id = url.pathname.split("/")[4]
     const prior: Data | undefined = method === "POST" && url.pathname.endsWith("/run")
@@ -1399,6 +1400,7 @@ export class Fleet {
     const body = prior && schedules.submission(prior)
     const command = body && control(endpoint, "POST", body)
     const prepared = command && await prepare(command)
+    const slot = due === undefined ? undefined : { due, id: await hash(JSON.stringify(["schedule-run", id, due])) }
     // Reload after hashing. Never submit a stale task or overwrite intervening queue changes.
     const execute = () => {
       const { s } = this.read()
@@ -1426,10 +1428,13 @@ export class Fleet {
           throw error
         }
       }
-      const response = automatic
-        ? Response.json({ run: schedules.fire(s, s.schedules?.[id], now, false, submit) })
-        : schedules.route(s, user, current, Object.hasOwn(users, current) ? users[current].created_at : null,
-          method, url, data, now, submit)
+      if (automatic) {
+        const run = schedules.fire(s, s.schedules?.[id], now, false, submit, slot)
+        if (run) this.write(JSON.stringify(s))
+        return Response.json({ run })
+      }
+      const response = schedules.route(s, user, current, Object.hasOwn(users, current) ? users[current].created_at : null,
+        method, url, data, now, submit)
       if (method !== "GET") this.write(JSON.stringify(s))
       return response
     }
@@ -2470,7 +2475,10 @@ export class Fleet {
           const project = j.project ?? "default"
           if (full.has(project) || j.status !== "waiting") continue
           const queue = queues[project]
-          if (j.depends_on?.some((id: string) => !["review", "completed"].includes(queue[id]?.status))) continue
+          if (j.depends_on?.length) {
+            const ready = dependencyStatuses ??= ask("jobDependencyStatuses", "").split(" ").filter(Boolean)
+            if (j.depends_on.some((id: string) => !ready.includes(queue[id]?.status ?? this.state.archivedDependency?.(project, id) ?? ""))) continue
+          }
           if (!canRun(n, j, current)) continue
           const homes = s.workspaceHomes ??= {} // workspace -> the worker that last ran it
           const routed = isRouted(j)

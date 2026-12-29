@@ -259,7 +259,7 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, workspa
     const lines = []
     return { code: await migrate(options(["--target", backend, ...args]), call, { log: line => lines.push(line), wait: () => sleep(20) }), lines }
   }
-  const tick = async (name = "database") => (await mf.getWorker(name)).scheduled({ cron: "* * * * *" })
+  const tick = async (name = "database", cron = "* * * * *") => (await mf.getWorker(name)).scheduled({ cron, scheduledTime: Date.now() })
   const mark = async () => (await sql("SELECT v FROM core_meta WHERE k='moved'")).map(row => JSON.parse(row.v))
   const browser = (path, init) => mf.dispatchFetch("https://core.test" + path, init)
   const getObject = async key => (await mf.getR2Bucket("STORAGE_BUCKET", "object")).get(key)

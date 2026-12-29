@@ -1,6 +1,6 @@
 // Core's request handler on the database: one request, its own state, one write at the end.
 import { Access } from "../access"
-import { allows, decide, holds, verdict } from "../blasto-policy"
+import { allows, ask, decide, holds, verdict } from "../blasto-policy"
 import { cookie, hash, type Session } from "../auth"
 import { BrowserSessions, browserFrames } from "../browser"
 import { ComponentUpdates } from "../component_updates"
@@ -21,6 +21,7 @@ import { introspectFromStore } from "./identity"
 import { readJobDetail } from "./job_detail"
 import { DirectJobWaits } from "./job_waits"
 import { drain, outboxFor, renewFirst, type Effect } from "./outbox"
+import { licenseKeys } from "./license_keys"
 import { workOn } from "./request"
 import { databaseSso } from "./sso"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
@@ -62,30 +63,6 @@ type DeferredRequest = {
   connection?: OAuthReceipt<PendingConnection>
   hubOAuth?: OAuthReceipt<HubOAuthPending>
   hubProvider?: HubProviderTarget & { current?: string }
-}
-
-/** What the Durable Object keeps beside its tables and the handler still reads: the license record and the machine it was activated on. */
-function licenseKeys(store: Store, tenant: string, later: (what: string) => never) {
-  const column = (key: string) => key === "blasto-license" ? "data" : key === "machine-hash" ? "machine_hash" : later("the stored value " + key)
-  return {
-    async get(key: string) {
-      const name = column(key), [row] = await store.query("SELECT machine_hash, data FROM core_licenses WHERE tenant_id=?", [tenant])
-      if (!row) return undefined
-      return (name === "data" ? JSON.parse(String(row.data)) : row.machine_hash) ?? undefined
-    },
-    /** The statements that save a value. */
-    saving(key: string, value: unknown): Statement[] {
-      const name = column(key)
-      return [
-        insertIfAbsent(store.dialect, "core_licenses", ["tenant_id"], { tenant_id: tenant, machine_hash: null, data: "null" }),
-        { sql: "UPDATE core_licenses SET " + name + "=?, revision=revision+1 WHERE tenant_id=?",
-          params: [name === "data" ? JSON.stringify(value) : String(value), tenant] },
-      ]
-    },
-    async put(key: string, value: unknown) {
-      await store.atomic(this.saving(key, value))
-    },
-  }
 }
 
 // The text an agent is writing lives in core_job_live between a worker's heartbeat and the next read of its job.
@@ -177,6 +154,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     const remoteId = mark ? String(JSON.parse(String(mark.v)).object_id ?? "") : ""
     const github = { refresh: undefined as (() => Promise<unknown>) | undefined }
     const workspace = { execution: undefined as WorkspaceExecution | undefined }
+    const scheduleId = kind === "schedule" ? JSON.parse(ask("scheduleRoute", request.method + " " + path)).id || undefined : undefined
     const ticket = crypto.randomUUID()
     const signIn = holds("storeAuthRuntime", kind)
     const connectorSettings = kind === "connector-local"
@@ -446,7 +424,7 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       subscription = subscribed
       last = fleet
       return answer
-    }, { intake: kind === "telemetry" || kind === "intake" }, signIn ? ["sso"] : [], !signIn, connectionList ? CONNECTION_LIST_SECTIONS : [])
+    }, { scheduleId, intake: kind === "telemetry" || kind === "intake" }, signIn ? ["sso"] : [], !signIn, connectionList ? CONNECTION_LIST_SECTIONS : [])
     const attempt = async () => {
       const answer = await run()
       if (!(answer instanceof Response)) {

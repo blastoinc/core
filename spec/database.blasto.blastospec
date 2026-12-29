@@ -104,6 +104,19 @@
     "tests": ["cloudflare/test/direct_store.test.mjs", "cloudflare/test/direct_concurrency.test.mjs",
       "cloudflare/test/migrate_direct.test.mjs", "cloudflare/test/unit_direct.test.mjs", "cloudflare/test/fleet_direct.test.mjs", "cloudflare/test/cutover.test.mjs"
     ],
+    "archives": {
+      "module": "cloudflare/src/db/job_archive.ts",
+      "cron": "0 * * * *",
+      "rules": ["jobArchivePlan", "jobArchiveTerminal", "jobDependencyStatuses"],
+      "rule": "One archive pass moves up to 25 jobs that entered completed or stopped more than seven days ago. Entering a terminal status records finished_at, and reopening the job clears it. A previously stored direct job can age from a known updated_at. Imported jobs without a known timestamp have no archive eligibility. The move checks the source's revision and queue position, copies the record, removes the source and live text, and advances its project's change revision in one atomic write. Archived events, dependency rows and split values keep their existing keys. Job detail reads authorize the selected owner, load events and retry if the live row moves to the archive during the read. Claims resolve prerequisite statuses from live jobs and the archive. New submissions refuse IDs that still belong to an archive record.",
+      "tests": ["cloudflare/test/job_archive_direct.test.mjs", "cloudflare/test/job_archive_cron_direct.test.mjs"]
+    },
+    "schedules": {
+      "module": "cloudflare/src/db/schedules.ts",
+      "cron": "* * * * *",
+      "rule": "The minute trigger reads a bounded page of active due times from the schedule index. It checks the license before the retryable unit. A unit loads one schedule and its history, uses scheduleDue to confirm the deadline and reject a recorded slot even when separate reads see different commits, and commits the job, run and next deadline together. The automatic run key is derived from the schedule ID and the due time. Concurrent deliveries can only commit the slot once. HTTP routes use the existing schedule handler and read a single schedule and history when the path includes its ID.",
+      "tests": ["cloudflare/test/schedules_direct.test.mjs", "cloudflare/test/direct_service.test.mjs"]
+    },
     "telemetry": {
       "module": "cloudflare/src/db/telemetry.ts",
       "rule": "telemetryDatabaseWindow in cloudflare/blasto/intake.blasto defines the per-user upload limit and Retry-After. The counter is keyed by the user digest and the ten-second window. Core checks the counter before consuming the request body, including the first request to a new isolate. A guarded increment and the redacted batch in core_telemetry commit with the intake changes. A race for the final slot is retried and reads the saturated counter. Large batch payloads are split in core_object_chunks. Database submissions, including jobs created by telemetry, commit their job changes in the request unit. The submissionMaintenance rule leaves worker health and expired lease maintenance to the recovery paths. Intake reads existing task IDs, queue ordering, free-license counts and the sender's Trust policy. The submissionIdAvailable rule in cloudflare/blasto/fleet.blasto refuses a task ID already present in the request queue or indexed in storage. It appends new audit records without reading old entries.",
@@ -185,7 +198,7 @@
     },
     "serving": {
       "summary": "Which store answers a request. One Worker release holds both ways, and a variable and the mark of a passed check choose between them.",
-      "status": "Database mode serves worker and job routes, browser and GitHub sign-in, account recovery, user and access management, MFA, QR, OpenID Connect, broker sign-in, dashboard state, workers and project lists, sync heartbeats, project events and job waits. Routes still being moved answer 503 in this mode. The request and the minute trigger drain the outbox. Queue consumers, schedules and hourly work are pending.",
+      "status": "Database mode serves worker and job routes, browser and GitHub sign-in, account recovery, user and access management, MFA, QR, OpenID Connect, broker sign-in, dashboard state, workers and project lists, sync heartbeats, project events and job waits. Routes still being moved answer 503 in this mode. The request and the minute trigger drain the outbox. The minute trigger runs due schedules and the hourly trigger archives terminal jobs. Queue consumers are pending.",
       "modules": ["cloudflare/src/db/serve.ts", "cloudflare/src/db/direct.ts", "cloudflare/src/db/outbox.ts", "cloudflare/src/background.ts"],
       "dashboard_rules": "dashboardPage, dashboardCursor, dashboardPageTail and dashboardNext define the page limit, cursor and transitions between the two ordered lists. Worker views read only unexpired reservations for the nodes visible on that page.",
       "variable": "BLASTO_SERVE_FROM: unset or durable_object serves from the Durable Object, database serves from the selected database. Any other value answers 503.",

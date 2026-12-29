@@ -923,6 +923,48 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
     assert.deepEqual(await sql("SELECT task_id, status, revision FROM core_jobs ORDER BY task_id"), before)
   })
 
+  await t.test("hourly archiving keeps the job response and history readable", async () => {
+    const id = "archive-" + randomUUID()
+    const path = "/api/jobs/" + id
+    const finished = Date.now() - 8 * 86400000
+    const job = { id, task_id: id, project: "default", owner_user_id: "owner", status: "completed", result: "kept" }
+    await sql("INSERT INTO core_jobs (project_id, task_id, tenant_id, owner_user_id, status, created_at, updated_at, finished_at, data) " +
+      "VALUES ('default',?,'owner','owner','completed',?,?,?,?)", [id, finished, finished, finished, JSON.stringify(job)])
+    await sql("INSERT INTO core_job_events (project_id,task_id,event_key,created_at,data) VALUES ('default',?,?,?,?)",
+      [id, "000000000000", finished, JSON.stringify({ message: "saved" })])
+    const before = await database(path)
+    assert.equal(before.status, 200)
+    assert.equal(before.body.events[0].message, "saved")
+    await tick("database", "0 * * * *")
+    assert.equal((await sql("SELECT task_id FROM core_job_archive WHERE task_id=?", [id])).length, 1)
+    assert.deepEqual(await database(path), before)
+    assert.equal((await database(path, { token: "wrong" })).status, 401)
+  })
+
+  await t.test("schedule routes and the database clock share one durable history", async () => {
+    const base = "/api/v1/schedules"
+    const created = await database(base, { method: "POST", body: { task: "A scheduled task", trigger: { kind: "daily", time: "06:00" } } })
+    assert.equal(created.status, 201, JSON.stringify(created.body))
+    const path = base + "/" + created.body.schedule.id
+    assert.deepEqual((await database(base)).body.schedules.map(record => record.id), [created.body.schedule.id])
+    assert.equal((await database(path + "/pause", { method: "POST", body: {} })).body.schedule.next_run_at, null)
+    const manual = (await database(path + "/run", { method: "POST", body: {} })).body.run
+    assert.deepEqual([manual.triggered_by, manual.status], ["manual", "submitted"])
+    const resumed = (await database(path + "/resume", { method: "POST", body: {} })).body.schedule
+    const due = Date.now() - 120_000
+    resumed.next_run_at = new Date(due).toISOString()
+    await sql("UPDATE core_schedules SET next_run_at=?, data=?, revision=revision+1 WHERE id=?", [due, JSON.stringify(resumed), resumed.id])
+    await Promise.all([tick(), tick()])
+    const history = await database(path + "/runs")
+    assert.equal(history.status, 200, JSON.stringify(history.body))
+    assert.deepEqual(history.body.runs.map(run => [run.triggered_by, run.status]), [["schedule", "submitted"], ["manual", "submitted"]])
+    assert.notEqual(history.body.runs[0].job_id, manual.job_id)
+    assert.ok(Date.parse((await database(path)).body.schedule.next_run_at) > Date.now())
+    assert.equal((await database(path, { method: "DELETE" })).body.deleted, true)
+    assert.deepEqual(await sql("SELECT run_key FROM core_schedule_runs WHERE schedule_id=?", [resumed.id]), [])
+    assert.equal((await database("/api/jobs/" + history.body.runs[0].job_id)).status, 200)
+  })
+
   await t.test("the Durable Object's Worker is left alone by the clock", async () => {
     // Its own alarm does this work. There the trigger does nothing, and asks no database.
     await tick("object")
