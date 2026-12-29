@@ -1,6 +1,6 @@
 import type { RemoteFrames } from "../remote_desktop"
 import { CHUNKS, limits, sha256 } from "./legacy"
-import { decodeFrame, expiredFrame, frameLifetime, frameObject, type FrameHead, type remoteFrameObjects } from "./remote_frame_objects"
+import { decodeFrame, expiredFrame, frameIsFresh, frameLifetime, frameObject, type FrameHead, type remoteFrameObjects } from "./remote_frame_objects"
 import { Conflict, StorageUnavailable, type Statement, type Store } from "./store"
 import type { Unit } from "./unit"
 
@@ -43,7 +43,7 @@ export function remoteFrames(store: Store, unit: Unit, objects?: ReturnType<type
       const [row] = rows
       if (!row) return
       const metadata: FrameHead = { seq: Number(row.seq), updated_at: Number(row.updated_at) }
-      if (now - metadata.updated_at >= frameLifetime()) return expiredFrame(metadata, now)
+      if (!frameIsFresh(metadata, now)) return expiredFrame(metadata, now)
       let payload = String(row.data)
       const object = frameObject(payload)
       if (object) {

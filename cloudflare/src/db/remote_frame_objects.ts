@@ -1,4 +1,4 @@
-import { ask } from "../blasto-policy"
+import { allows, ask, decide } from "../blasto-policy"
 import { sha256 } from "./legacy"
 import { RequestEffectChanged, type requestEffects } from "./request_effects"
 import { StorageUnavailable } from "./store"
@@ -10,26 +10,25 @@ const ordinalWidth = 16
 
 export type FrameHead = { seq: number, updated_at: number }
 type FrameObject = { key: string, bytes: number, sha: string }
-type Snapshot = { head: FrameHead, object: FrameObject }
+type Snapshot = { head: FrameHead, object: FrameObject & { until: number } }
 
 export const frameLifetime = () => Number(ask("remoteFrameLifetime", ""))
 export const expiredFrame = (head: FrameHead, now: number) => ({ ...head, updated_at: now })
-function deadline(key: string) {
-  const parsed = key.startsWith(prefix) &&
-    /^(\d{16})\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.exec(key.slice(prefix.length))
-  const time = parsed ? Number(parsed[1]) : NaN
-  return Number.isSafeInteger(time) && time > 0 ? time : undefined
-}
-export function frameObject(data: string): FrameObject | undefined {
+export const frameIsFresh = (head: FrameHead, now: number, until?: number) =>
+  allows("remoteFrameFresh", { at: head.updated_at, now, until })
+const deadline = (key: string) => Number(ask("remoteFrameDeadline", key)) || undefined
+
+export function frameObject(data: string): Snapshot["object"] | undefined {
   if (!data.startsWith(pointer)) return
+  let object: FrameObject | null
   try {
-    const object: FrameObject = JSON.parse(data.slice(pointer.length))
-    if (typeof object.key !== "string" || !deadline(object.key) || !Number.isSafeInteger(object.bytes) ||
-        object.bytes <= 0 || typeof object.sha !== "string" || !/^[0-9a-f]{64}$/.test(object.sha)) throw Error()
-    return object
+    object = JSON.parse(data.slice(pointer.length))
   } catch {
     throw new StorageUnavailable("invalid remote frame object")
   }
+  const until = Number(decide("remoteFramePointer", { key: object?.key, bytes: object?.bytes, sha: object?.sha }))
+  if (!object || !until) throw new StorageUnavailable("invalid remote frame object")
+  return { key: object.key, bytes: object.bytes, sha: object.sha, until }
 }
 
 export function decodeFrame(text: string, head: FrameHead) {
@@ -67,9 +66,8 @@ export function remoteFrameObjects(bucket: R2Bucket, run: ReturnType<typeof requ
       if (!read) return
       if (read.id !== id || read.context !== context) throw new RequestEffectChanged()
       const { head, object } = read
-      const until = Math.min(deadline(object.key)!, head.updated_at + frameLifetime())
       const checked = Math.max(now, await clock())
-      if (checked >= until) return expiredFrame(head, checked)
+      if (!frameIsFresh(head, checked, object.until)) return expiredFrame(head, checked)
       // Authorization reruns before this method. A replacement can coexist with the original snapshot.
       const payload = await run("remote-frame-get", object.key, async () => {
         try {
@@ -84,7 +82,7 @@ export function remoteFrameObjects(bucket: R2Bucket, run: ReturnType<typeof requ
         }
       })
       const readAt = Date.now()
-      if (readAt >= until) return expiredFrame(head, readAt)
+      if (!frameIsFresh(head, readAt, object.until)) return expiredFrame(head, readAt)
       if (payload === null) throw new StorageUnavailable("remote frame object missing")
       return decodeFrame(payload, head)
     },
@@ -98,9 +96,10 @@ export async function expireRemoteFrameObjects(bucket: R2Bucket, databaseNow: nu
   let startAfter: string | undefined
   for (let page = 0; page < 10; page++) {
     const found = await bucket.list({ prefix, limit: 1000, startAfter })
-    const expired = found.objects.filter(object => (deadline(object.key) ?? Infinity) <= cutoff).map(object => object.key)
+    const dated = found.objects.map(object => ({ key: object.key, until: deadline(object.key) }))
+    const expired = dated.filter(object => (object.until ?? Infinity) <= cutoff).map(object => object.key)
     if (expired.length) await bucket.delete(expired)
-    if (!found.truncated || found.objects.some(object => (deadline(object.key) ?? 0) > cutoff)) break
+    if (!found.truncated || dated.some(object => (object.until ?? 0) > cutoff)) break
     startAfter = found.objects.at(-1)?.key
     if (!startAfter) break
   }

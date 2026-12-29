@@ -26,7 +26,7 @@ import { workerNeeds, workerReport, syncJobStatus, syncReview, syncStorageJobs, 
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
 import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubRepoPaging, githubMatch, githubCacheRecords, githubCacheWindow, githubCacheState, githubCacheFailure, githubRoute, githubAppId, githubCreate, githubCreateStatus, githubRepoPageLink, githubRepoPageResult, providerHttpSuccess } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspaceCommandUpdate, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
-import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFrameLifetime, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
+import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFrameLifetime, remoteFrameDeadline, remoteFramePointer, remoteFrameFresh, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute, mailStep } from "./mail.blasto";
 import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, githubPullLinkAccept, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorProviderDispatch, connectorProviderWrite, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, connectionCallback, callbackCompany, connectionProjects, connectionLabel, connectionName, clientField, databasePlan, databaseSignIn, databaseStep, databaseOutcome } from "./connectors.blasto";
 import { idpRoute, idpManages, indexedIntrospectionUser, indexedIntrospectionService, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
@@ -1951,6 +1951,18 @@ test(remoteRoute("PUT ") === "405");
 test(remoteRoute("PATCH ") === "update");
 test(remoteRoute("GET frame") === "frame");
 test(remoteFrameLifetime() === 60000);
+test(remoteFrameDeadline("@core/remote-frames/v1/0000000000060000/12345678-1234-abcd-9abc-123456789abc") === 60000);
+test(remoteFrameDeadline("@core/remote-frames/v1/0000000000060000/12345678-1234-ABcd-9abc-123456789abc") === 0);
+test(remoteFrameDeadline("@core/remote-frames/v1/9007199254740992/12345678-1234-abcd-9abc-123456789abc") === 0);
+test(remoteFrameDeadline("@core/remote-frames/v2/0000000000060000/12345678-1234-abcd-9abc-123456789abc") === 0);
+test(remoteFramePointer("{\"\":\"o3\",\"/key\":\"s76:@core/remote-frames/v1/0000000000060000/12345678-1234-abcd-9abc-123456789abc\",\"/bytes\":\"i9\",\"/sha\":\"s64:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}") === 60000);
+test(remoteFramePointer("{\"\":\"o3\",\"/key\":\"s76:@core/remote-frames/v1/0000000000060000/12345678-1234-abcd-9abc-123456789abc\",\"/bytes\":\"i0\",\"/sha\":\"s64:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}") === 0);
+test(remoteFramePointer("{\"\":\"o3\",\"/key\":\"s76:@core/remote-frames/v1/0000000000060000/12345678-1234-abcd-9abc-123456789abc\",\"/bytes\":\"i9\",\"/sha\":\"s64:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaF\"}") === 0);
+test(remoteFrameFresh("{\"\":\"o2\",\"/at\":\"i1\",\"/now\":\"i60000\"}") === true);
+test(remoteFrameFresh("{\"\":\"o2\",\"/at\":\"i1\",\"/now\":\"i60001\"}") === false);
+test(remoteFrameFresh("{\"\":\"o3\",\"/at\":\"i1000\",\"/now\":\"i1199\",\"/until\":\"i1200\"}") === true);
+test(remoteFrameFresh("{\"\":\"o3\",\"/at\":\"i1000\",\"/now\":\"i1200\",\"/until\":\"i1200\"}") === false);
+test(remoteFrameFresh("{\"\":\"o2\",\"/at\":\"i0\",\"/now\":\"i1\"}") === false);
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s20:/api/remote-sessions\",\"/waits\":\"f\"}") === "remote");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s28:/api/remote-sessions/r/frame\",\"/waits\":\"f\"}") === "remote");
 test(storeRoute("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s21:/api/browser/sessions\",\"/waits\":\"f\"}") === "browser");
@@ -3350,6 +3362,9 @@ function main(op: string, value: string): void {
     if (op === "remoteAdmission") { console.log(remoteAdmission(value)); }
     if (op === "remoteRoute") { console.log(remoteRoute(value)); }
     if (op === "remoteFrameLifetime") { console.log(remoteFrameLifetime()); }
+    if (op === "remoteFrameDeadline") { console.log(remoteFrameDeadline(value)); }
+    if (op === "remoteFramePointer") { console.log(remoteFramePointer(value)); }
+    if (op === "remoteFrameFresh") { console.log(remoteFrameFresh(value)); }
     if (op === "remoteFill") { console.log(remoteFill(value)); }
     if (op === "passkeyChallenge") { console.log(passkeyChallenge(value)); }
     if (op === "passkeyAnswer") { console.log(passkeyAnswer(value)); }

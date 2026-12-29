@@ -247,13 +247,18 @@ for (const [backend, skip] of backends) test("Core update commits its deployment
 
 for (const [backend, skip] of backends) test("Core update reconciles a workflow run observed during dispatch on " + backend, { skip, timeout: 120_000 }, async t => {
   const provider = providerGate(t)
+  const note = stage => { if (process.env.CI === "true") console.log(backend + " workflow fixture " + stage) }
   const repository = "fixture/core", workflow = "/repos/" + repository + "/actions/workflows/deploy-cloudflare.yml"
   const runUrl = "https://github.com/" + repository + "/actions/runs/2"
   let launches = 0, readable = false
   const outbound = async request => {
     const { pathname } = new URL(request.url)
-    if (pathname === "/repos/blastoinc/core/releases/latest") return Response.json({ tag_name: "v999.0.0" })
+    if (pathname === "/repos/blastoinc/core/releases/latest") {
+      note("release read")
+      return Response.json({ tag_name: "v999.0.0" })
+    }
     if (pathname === workflow + "/runs") {
+      note(readable ? "workflow list read" : "workflow list refused")
       if (!readable) return new Response(null, { status: 403 })
       return Response.json({ workflow_runs: launches ? [{ id: 2, status: "in_progress" }, { id: 1 }] : [{ id: 1 }] })
     }
@@ -261,24 +266,29 @@ for (const [backend, skip] of backends) test("Core update reconciles a workflow 
     assert.equal(request.method, "POST")
     assert.equal(request.headers.get("Authorization"), "Bearer fixture-workflow-token")
     launches++
+    note("dispatch received")
     await provider.arrive()
+    note("dispatch response released")
     return new Response(null, { status: 204 })
   }
-  const { object, database, late, run, sql } = await pair(t, backend, { outbound, httpDispatch: true,
+  const { database, late, run, sql } = await pair(t, backend, { outbound, httpDispatch: true,
     extraBindings: { CORE_RELEASES_TOKEN: "fixture-releases-token", CORE_UPDATE_REPO: repository } })
   for (const table of TABLES) await sql("DELETE FROM " + table)
-  const connected = await object("/api/connections", { method: "POST", body: { provider: "github", token: "fixture-workflow-token" } })
-  assert.equal(connected.status, 200, JSON.stringify(connected.body))
   assert.equal((await run("--skip-backup")).code, 0)
+  const connected = await database("/api/connections", { method: "POST", body: { provider: "github", token: "fixture-workflow-token" } })
+  assert.equal(connected.status, 200, JSON.stringify(connected.body))
+  note("workflow credential configured in the database Worker")
   const start = () => database("/api/update", { method: "POST", body: {} })
   const failed = await start()
   assert.deepEqual([failed.status, failed.body.state, launches], [200, "failed", 0])
   assert.equal((await late("/api/update/status")).body.state, "failed")
+  note("pre-dispatch failure recorded")
   readable = true
   const launched = await provider.during(start, async () => {
     const reported = await late("/api/update/status")
     assert.equal(reported.status, 200, JSON.stringify(reported.body))
     assert.equal(reported.body.run_url, runUrl)
+    note("second Worker recorded the run")
   })
   assert.equal(launched.status, 200, JSON.stringify(launched.body))
   assert.equal(launched.body.state, "running")
@@ -468,7 +478,7 @@ for (const [backend, skip] of backends) test("large remote frames publish immuta
   assert.deepEqual([first.body.seq, second.body.seq].sort(), [2, 3])
   const saved = (await sql("SELECT seq,data FROM core_remote_frames WHERE session_id=?", [id]))[0]
   assert.equal(saved.data.startsWith("r2:"), true)
-  const key = JSON.parse(saved.data.slice("r2:".length)).key
+  const stored = JSON.parse(saved.data.slice("r2:".length)), key = stored.key
   const newest = values[first.body.seq === 3 ? 0 : 1]
   assert.equal((await late(frame)).body.frame_data_url === newest, true)
   assert.equal((await database(path + "/frame?workspace=r2-frame-b")).status, 404)
@@ -477,6 +487,17 @@ for (const [backend, skip] of backends) test("large remote frames publish immuta
   assert.ok(objects.includes(key))
   assert.equal((await sql("SELECT object_hash FROM core_object_chunks WHERE object_hash=?",
     [createHash("sha256").update("remote-frame:" + id).digest("hex")])).length, 0)
+
+  const pointTo = data => sql("UPDATE core_remote_frames SET data=? WHERE session_id=?", ["r2:" + JSON.stringify(data), id])
+  await pointTo({ ...stored, sha: "invalid" })
+  assert.equal((await late(frame)).status, 503)
+  const past = String(Date.now() - 1000).padStart(16, "0")
+  await pointTo({ ...stored, key: prefix + past + "/" + key.split("/").at(-1) })
+  const expired = await late(frame)
+  assert.equal(expired.status, 200)
+  assert.equal(expired.body.seq, Number(saved.seq))
+  assert.equal(expired.body.frame_data_url, undefined)
+  await pointTo(stored)
 
   // A put may have finished without publishing its SQL head. The clock can collect it later.
   const orphan = prefix + String(Date.now() - 180_000).padStart(16, "0") + "/" + crypto.randomUUID()
