@@ -203,10 +203,18 @@ jobs:
           done
       - name: Run the Worker on the database, on D1 and MySQL
         working-directory: cloudflare
-        run: >-
-          node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit
-          --test-skip-pattern "^(sign-in and account state stay consistent|parallel model reservations respect server capacity|intake integration|${CORE_WORKSPACE_DB_TESTS})"
-          test/direct_service.test.mjs
+        run: |
+          failed=0
+          skipped="^(sign-in and account state stay consistent|parallel model reservations respect server capacity|intake integration|${CORE_WORKSPACE_DB_TESTS})"
+          for backend in d1 mysql; do
+            test_database="$MYSQL_TEST_URL"
+            other=d1
+            if [[ "$backend" == d1 ]]; then test_database=""; other=mysql; fi
+            printf 'Checking the database Worker on %s\n' "$backend"
+            MYSQL_TEST_URL="$test_database" timeout --kill-after=5s 240s node --import ./test/fixtures/miniflare_hyperdrive.mjs \
+              --test --test-force-exit --test-skip-pattern "$skipped| on ${other}$" test/direct_service.test.mjs || failed=1
+          done
+          exit "$failed"
       - name: Verify Trust, updates, browser, remote sessions and workspaces on D1 and MySQL
         working-directory: cloudflare
         run: |
