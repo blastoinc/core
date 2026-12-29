@@ -1,5 +1,6 @@
 """Per-job HOME directories for isolated CLI runs."""
 
+import base64
 import hashlib
 import json
 import logging
@@ -10,7 +11,8 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -24,6 +26,8 @@ _CLAUDE_ACCOUNT_KEYS = ("oauthAccount", "userID")
 _KEYCHAIN_ITEM = "Claude Code-credentials"
 _KEYCHAIN_S = 10  # a locked Keychain may wait for a password that nobody is there to type
 REFRESH_S = 60
+_CODEX_S = 60  # Codex may have to renew the login first
+_CODEX_HOST_ENV = ("CODEX_HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
 _REFRESH = threading.Lock()
 
 
@@ -336,6 +340,77 @@ def keychain_claude_token(refresh):
         _LOG.warning("Found no usable Claude login in the Keychain of this Mac")
         return None
     return login[0]
+
+
+def codex_access_token(argv, cwd, env):
+    """Return the access token of the host's ChatGPT login in Codex, or None.
+
+    Codex can keep its login in the system's credential store, under a name made from CODEX_HOME, so a job home
+    never finds it there. Codex itself reads it here with the host's home, and renews it first when it has to.
+    """
+    env = {**env, **{key: os.environ[key] for key in _CODEX_HOST_ENV if key in os.environ}, "PWD": str(cwd)}
+    try:
+        proc = host.start([*argv, "app-server"], cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    timer = threading.Timer(_CODEX_S, host.kill, [proc])
+    timer.start()
+
+    def ask(number, method, params):
+        proc.stdin.write(json.dumps({"id": number, "method": method, "params": params}) + "\n")
+        proc.stdin.flush()
+        for line in proc.stdout:
+            answer = json.loads(line)
+            if answer.get("id") == number:
+                return answer["result"]
+        raise ValueError("no answer")
+
+    token = None
+    try:
+        ask(1, "initialize", {"clientInfo": {"name": "blasto-node", "version": "1"}})
+        proc.stdin.write('{"method":"initialized"}\n')
+        login = ask(2, "getAuthStatus", {"includeToken": True, "refreshToken": False})
+        token = login["authToken"] if login["authMethod"] == "chatgpt" else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    finally:
+        with suppress(OSError):
+            proc.stdin.close()  # Codex ends by itself
+        try:
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
+            host.kill(proc)
+            proc.wait()
+        timer.cancel()
+        host.finish(proc)
+        proc.stdout.close()
+    if not isinstance(token, str) or not token:
+        _LOG.warning("Found no usable ChatGPT login in Codex on this computer")
+        return None
+    return token
+
+
+def write_codex_login(home, token):
+    """Sign a job home in to Codex with an access token only, and return the file.
+
+    Codex replaces its refresh token at each renewal, so a job that had it could sign the host out.
+    """
+    try:
+        claims = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4)))
+        account = claims["https://api.openai.com/auth"]["chatgpt_account_id"]
+    except (IndexError, KeyError, TypeError, ValueError):
+        _LOG.warning("Codex returned a ChatGPT login without an account")
+        return None
+    dest = Path(home) / ".codex" / "auth.json"
+    _write_secret(dest, json.dumps({
+        "auth_mode": "chatgpt",
+        "OPENAI_API_KEY": None,
+        "tokens": {"id_token": token, "access_token": token, "refresh_token": "", "account_id": account},
+        "last_refresh": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }).encode())
+    return dest
 
 
 def isolated_cli_env(home):

@@ -18,7 +18,9 @@ from ..context_limit import OPTIONS
 from ..environment import is_credential
 from ..events import Draft, current_sink, parse_line
 from ..i18n import t
-from ..job_home import REFRESH_S, isolated_cli_env, isolated_job_home, keychain_claude_token
+from ..job_home import (
+    REFRESH_S, codex_access_token, isolated_cli_env, isolated_job_home, keychain_claude_token, write_codex_login,
+)
 from ..redaction import finished, scrub
 from ..models import ProviderConfig, ProviderResult
 from ..toolchains import prefer_runtime_path
@@ -240,10 +242,17 @@ class CodingProvider(ABC):
                 provider=self.config.type,
                 allow_host_login=allow_host_login,
             ) as home:
+                borrowed = None
                 if allow_host_login and self.config.type == "claude":
                     self._use_host_claude_login(env, home)
+                elif allow_host_login and self.config.type == "codex":
+                    borrowed = self._use_host_codex_login(env, home)
                 env.update(isolated_cli_env(home))
-                return self._run(prompt, cwd, timeout, cancel, event_sink, env)
+                try:
+                    return self._run(prompt, cwd, timeout, cancel, event_sink, env)
+                finally:
+                    if borrowed:  # never saved on the host, which keeps the complete login
+                        borrowed.unlink(missing_ok=True)
         return self._run(prompt, cwd, timeout, cancel, event_sink, env)
 
     def _use_host_claude_login(self, env, home):
@@ -263,6 +272,18 @@ class CodingProvider(ABC):
         if token:
             self.secrets.hide(token)
             env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+
+    def _use_host_codex_login(self, env, home):
+        """Sign in to Codex when the host has no login file to copy. Return the file that must not be saved back."""
+        if (home / ".codex" / "auth.json").exists():
+            return None
+        argv = self.config.command or ["codex"]
+        program = host.resolve(argv[0], env.get("PATH"))
+        token = program and codex_access_token([*program, *argv[1:]], home, env)
+        if not token:
+            return None
+        self.secrets.hide(token)
+        return write_codex_login(home, token)
 
     def _run(self, prompt, cwd, timeout, cancel, event_sink, env):
         start = time.monotonic()
