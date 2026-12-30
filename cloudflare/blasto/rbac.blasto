@@ -292,6 +292,25 @@ export function newVibeRole(value: string): string {
     return !yes(m, "/given") && (core === "member" || core === "admin") ? "developer" : "";
 }
 
+/// Whether a new user starts with the owner's default projects: the request names none and gives a role in Core.
+export function newUserProjects(value: string): boolean {
+    const m = parsed(value);
+    return !yes(m, "/given") && text(m, "/core_role") !== "none";
+}
+
+/// Why defaults for new users cannot be saved. Empty accepts them. The host confirms that the projects exist.
+export function newUserDefaults(value: string): string {
+    const m = parsed(value);
+    if (!isList(m, "/fields")) { return "Invalid field"; }
+    for (let i: i64 = 0; i < units(m, "/fields"); i++) {
+        const field = text(m, item("/fields", i));
+        if (field !== "projects" && field !== "sso_role") { return "Invalid field"; }
+    }
+    // Nobody becomes an owner or admin by signing in.
+    if (text(m, "/sso_role") !== "viewer" && text(m, "/sso_role") !== "member") { return "Invalid role"; }
+    return projectRoles(value) ? "" : "Invalid project role";
+}
+
 /// Every role a user has on a project is a known one. The host confirms that the projects exist.
 // A missing grant preserves pre-existing installations. An explicit list is closed.
 export function nodeAccess(value: string): boolean {

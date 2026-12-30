@@ -342,7 +342,12 @@
     },
     {
       "id": "new-user-vibe-role",
-      "rule": "A new Core member or admin gets vibe_role developer when the request names no Vibe role in vibe_role or apps.vibe. Core viewers, users with Core role none and users created by single sign-on start with none. The default applies only at creation and never changes an existing user. The dashboard form suggests the same role.",
+      "rule": "A new Core member or admin gets vibe_role developer when the request names no Vibe role in vibe_role or apps.vibe. Core viewers and users with Core role none start with none. Users created by single sign-on follow the Core role that new-user-defaults gives them, which is viewer unless an owner changes it. The default applies only at creation and never changes an existing user. The dashboard form suggests the same role.",
+      "severity": "must"
+    },
+    {
+      "id": "new-user-defaults",
+      "rule": "An owner may save project roles that new users start with, and viewer or member as the Core role of users created by Blasto single sign-on. Without a saved choice there are no default projects and the role is viewer. The projects apply only at creation, only when the request names no projects and never to a user with Core role none. A project deleted since is skipped. Single sign-on still creates a user only for an invited address, never as an owner or admin. Existing users never change. The dashboard form for a new user starts with the same projects.",
       "severity": "must"
     },
     {
@@ -1591,6 +1596,18 @@
           "path": "/api/rbac/roles",
           "auth": "bearer_or_session",
           "notes": "Implemented. Returns the roles of core, vibe, bots, pulse, command_center and admin, the same catalogs under apps, project roles and the permission list. Owners, admins and members hold connections:manage."
+        },
+        {
+          "method": "GET",
+          "path": "/api/rbac/defaults",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Requires users:manage. Returns what new users start with: projects (project role by project ID) and sso_role (viewer or member). Defaults to no projects and viewer."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/rbac/defaults",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Changes the given fields and returns both. Rejects unknown fields, projects and roles with 400."
         },
         {
           "method": "PUT",

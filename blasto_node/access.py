@@ -10,9 +10,9 @@ from urllib.parse import urlsplit
 from . import mfa, tenants
 from .auth import cookie, credentials, end_sessions, password_hash, read_cookie, start_session
 from .human import now as timestamp
-from .rbac import (APP_ROLES, OWNER_APP_ROLES, OWNER_ID, PERMISSIONS, Refused, app_access, app_grants, delete_user,
-                   fill_owner_apps, has_permission, is_app, new_user_data, persist_apps, permissions, require_permission, roles,
-                   save_user)
+from .rbac import (APP_ROLES, OWNER_APP_ROLES, OWNER_ID, PERMISSIONS, Refused, app_access, app_grants,
+                   change_new_user_defaults, delete_user, fill_owner_apps, has_permission, is_app, new_user_data,
+                   new_user_defaults, persist_apps, permissions, require_permission, roles, save_user)
 
 MFA_COOKIE = "blasto_core_mfa"
 CHALLENGE_S, SESSION_S = 300, 43200
@@ -176,6 +176,8 @@ def _needs(method, path, pid):
             return pid, ("fleet:manage",)
         case ["admin", "sso", "clients" | "sessions", *_]:
             return pid, ("settings:write",)
+        case ["rbac", "defaults"]:
+            return pid, ("users:manage",) if read else None
         case ["rbac", _] | ["auth", "me"] | ["context", "system", *_]:
             # System context applies its scope-specific authorization after MFA.
             return pid, ()
@@ -251,7 +253,7 @@ def authorize(s, caller, method, path, pid, token, now):
 
 
 def handles(path):
-    return re.fullmatch(r"/api/(?:users(?:/.*)?|rbac/(?:roles|check)|mfa/policy|auth/me)", path)
+    return re.fullmatch(r"/api/(?:users(?:/.*)?|rbac/(?:roles|check|defaults)|mfa/policy|auth/me)", path)
 
 
 def handle(s, caller, method, path, data, base, token, now):
@@ -275,6 +277,12 @@ def handle(s, caller, method, path, data, base, token, now):
         allowed = has_permission(users.get(key), permission, project)
         return {"allowed": allowed, "user_id": key, "permission": permission, "project": project,
                 "permissions": list(permissions(users.get(key), project))}
+    if path == "/api/rbac/defaults" and method in ("GET", "PUT"):
+        saved, projects = s.get("new_user_defaults"), s.get("projects") or {"default": {}}
+        if method == "GET":
+            return new_user_defaults(saved, projects)
+        s["new_user_defaults"] = change_new_user_defaults(saved, data, projects)
+        return s["new_user_defaults"]
     if path == "/api/mfa/policy" and method in ("GET", "PUT"):
         policy = mfa.resolve_policy(s.get("mfa_policy"))
         if method == "PUT":
@@ -314,7 +322,9 @@ def _users(s, users, caller, method, parts, data, base, token, now):
     if not parts:
         if target:
             raise Refused("That user ID is taken", 409)
-        user = save_user(users, key, new_user_data(data), s.get("projects") or {"default": {}}, timestamp())
+        projects = s.get("projects") or {"default": {}}
+        defaults = new_user_defaults(s.get("new_user_defaults"), projects)
+        user = save_user(users, key, new_user_data(data, defaults), projects, timestamp())
         _guard(caller.user, None, user)
         user.update(secret)
         s.setdefault("users", {})[key] = user

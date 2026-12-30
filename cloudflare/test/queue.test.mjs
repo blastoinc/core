@@ -316,6 +316,25 @@ test("The user form suggests a Vibe role that follows the Core role", () => {
   assert.equal(pick("admin"), "none")
 })
 
+test("Only owners see the defaults for new people, and the form for a new user starts with them", async () => {
+  for (const core_role of ["owner", "admin"]) {
+    const ui = dashboard(script), shown = []
+    const answers = { "rbac/roles": { core: {}, vibe: {}, project: { viewer: [], contributor: [] }, apps: {} },
+      "mfa/policy": { policy: { mode: "optional", required_roles: [], allowed_methods: [], required_methods: [] }, status: { user_id: "a" } },
+      users: { users: [{ id: "a", core_role, username: "a", apps: {}, projects: { site: "viewer" }, mfa_methods: [], active: true }] },
+      "rbac/defaults": { projects: { site: "contributor" }, sso_role: "member" } }
+    ui.context.api = async path => answers[path] ?? { sessions: [], nodes: [] }
+    ui.context.checkboxes = ui.context.userRow = ui.context.appRow = () => {}
+    ui.context.projectSelects = (id, grants) => shown.push([id, grants.site])
+    ui.userDialog.showModal = () => {}
+    await ui.context.loadAccess()
+    assert.deepEqual([ui.newUserDefaults.hidden, ui.defaultSsoRole.value], [core_role !== "owner", "member"])
+    ui.newUser.onclick()
+    ui.context.openUser(answers.users.users[0])
+    assert.deepEqual(shown, [["defaultProjects", "contributor"], ["userProjects", "contributor"], ["userProjects", "viewer"]])
+  }
+})
+
 test("Only owners see and load sharing, vault, 1Password and remote sessions", async () => {
   for (const [core_role, hidden] of [["owner", false], ["admin", true], ["member", true]]) {
     const ui = dashboard(script), asked = []

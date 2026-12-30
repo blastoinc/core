@@ -179,13 +179,38 @@ def _app_grant(app, value):
     return {**grant, "derived": True} if value.get("derived") is True else grant
 
 
-def new_user_data(data):
-    """Give a new Core member or admin the developer role in Vibe, unless the request names a Vibe role."""
+def new_user_defaults(saved, projects):
+    """Return what the owner chose for new users, without the projects deleted since."""
+    saved = saved or {}
+    return {"projects": {p: r for p, r in saved.get("projects", {}).items() if p in projects},
+            "sso_role": saved.get("sso_role", "viewer")}
+
+
+def change_new_user_defaults(saved, data, projects):
+    changed = {**new_user_defaults(saved, projects), **data}
+    if data.keys() - {"projects", "sso_role"}:
+        raise ValueError("invalid field")
+    if changed["sso_role"] not in ("viewer", "member"):  # Nobody becomes an owner or admin by signing in.
+        raise ValueError("invalid role")
+    if not isinstance(changed["projects"], dict) or any(
+            p not in projects or r not in PROJECT_ROLES for p, r in changed["projects"].items()):
+        raise ValueError("invalid project role")
+    return changed
+
+
+def new_user_data(data, defaults):
+    """Fill in what the request for a new user leaves out.
+
+    A Core member or admin gets the developer role in Vibe. Everyone with a role in Core gets the default projects.
+    """
     apps = data.get("apps") if isinstance(data.get("apps"), dict) else {}
     core = apps.get("core") if isinstance(apps.get("core"), dict) else {}
-    if "vibe_role" in data or "vibe" in apps or data.get("core_role", core.get("role", "member")) not in ("member", "admin"):
-        return data
-    return {**data, "vibe_role": "developer"}
+    role, data = data.get("core_role", core.get("role", "member")), dict(data)
+    if "vibe_role" not in data and "vibe" not in apps and role in ("member", "admin"):
+        data["vibe_role"] = "developer"
+    if "projects" not in data and role != "none":
+        data["projects"] = defaults["projects"]
+    return data
 
 
 def save_user(users, key, data, projects, now):

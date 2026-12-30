@@ -114,6 +114,13 @@ class SSOTests(unittest.TestCase):
         uid = sso.match(self.state, self.config, dict(p, sub="invited", email="invite@example.org"))
         self.assertIn(uid, self.state["project_shares"]["project"])
 
+    def test_new_users_get_the_owners_defaults(self):
+        self.state["project_shares"] = {"project": {"\0new@example.org": {"pending": True, "role": "viewer"}}}
+        self.state["new_user_defaults"] = {"projects": {"default": "contributor", "gone": "viewer"}, "sso_role": "member"}
+        user = self.state["users"][sso.match(self.state, self.config, dict(self.claims, sub="new", email="new@example.org"))]
+        self.assertEqual((user["core_role"], user["vibe_role"], user["projects"]),
+                         ("member", "developer", {"default": "contributor"}))
+
     def test_fleet_login_isolation_and_logout(self):
         fleet = Fleet(self.enterContext(tempfile.TemporaryDirectory()))
         base = "https://app.example.org"

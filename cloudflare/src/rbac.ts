@@ -255,6 +255,31 @@ export function saveUser(users: Users, id: unknown, data: Data, projects: Data, 
   return users[id] = user
 }
 
+export type NewUserDefaults = { projects: Record<string, string>; sso_role: string }
+
+/** What the owner chose for new users, without the projects deleted since. */
+export function newUserDefaults(saved: Partial<NewUserDefaults> | undefined, projects: Data): NewUserDefaults {
+  return { projects: Object.fromEntries(Object.entries(saved?.projects ?? {}).filter(([id]) => Object.hasOwn(projects, id))),
+    sso_role: saved?.sso_role ?? "viewer" }
+}
+
+export function changeNewUserDefaults(saved: Partial<NewUserDefaults> | undefined, data: Data, projects: Data): NewUserDefaults {
+  const next = { ...newUserDefaults(saved, projects), ...data }
+  check(isMap(next.projects), "Invalid project role")
+  const refused = decide("newUserDefaults", { fields: Object.keys(data), sso_role: next.sso_role,
+    roles: [...new Set(Object.values(next.projects))], projects: Object.keys(next.projects).every((p) => Object.hasOwn(projects, p)) })
+  check(!refused, refused)
+  return next
+}
+
+/** Fill in the Vibe role and the projects that the request for a new user leaves out. */
+export function newUserData(data: Data, defaults: NewUserDefaults): Data {
+  const core_role = data.core_role ?? data.apps?.core?.role ?? "member"
+  const vibe_role = decide("newVibeRole", { core_role, given: data.vibe_role !== undefined || data.apps?.vibe !== undefined })
+  return { ...data, ...(vibe_role && { vibe_role }),
+    ...(allows("newUserProjects", { core_role, given: data.projects !== undefined }) && { projects: defaults.projects }) }
+}
+
 export function deleteUser(users: Users, id: string) {
   keepOwner(users, id)
   delete users[id]

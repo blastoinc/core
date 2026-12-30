@@ -336,6 +336,9 @@ dialog form>.row:last-child{justify-content:flex-end}
 <article><div class="row head"><h2>[[team_permissions]]</h2><button class="btn btn-primary" id="newUser">[[add_user]]</button></div>
 <small>[[only_the_owner_signs_in_here]]</small>
 <div id="users" class="rows"></div><p id="userStatus" role="status"></p>
+<form id="newUserDefaults" class="fields" hidden><h3>[[new_people]]</h3><small>[[new_people_hint]]</small><div id="defaultProjects"></div>
+<label>[[new_people_sso]]<select id="defaultSsoRole"></select></label>
+<div class="row"><button class="btn btn-secondary">[[new_people_save]]</button><span class="form-status" role="status"></span></div></form>
 <h3>[[two_factor_authentication_2fa]]</h3>
 <form id="mfaPolicy"><label>[[policy]] <select id="mfaMode"><option value="optional">[[optional_label]]</option><option value="required">[[required_for_everyone]]</option><option value="required_for_roles">[[required_for_some_roles]]</option></select></label>
 <div id="mfaRolesRow">[[roles_that_need_2fa]]<div class="row" id="mfaRoles"></div></div>
@@ -2474,7 +2477,7 @@ onSave($('voiceForm'),async()=>{
 $('voiceEnabled').onchange=()=>
   saveVoice({conversation_mode:{enabled:$('voiceEnabled').checked}})
 const mfaNames={totp:t('authenticator_app'),security_key:t('security_key'),passkey:t('passkey')}
-let projectList=[], users=[], roles, mfaPolicy, me='', editingUser=null
+let projectList=[], users=[], roles, newUsers={projects:{}}, mfaPolicy, me='', editingUser=null
 const userTitle=u=>u.display_name||u.username||u.email
 function checkboxes(id,names,chosen){
   $(id).replaceChildren()
@@ -2487,10 +2490,17 @@ function checkboxes(id,names,chosen){
 const chosen=id=>Array.from($(id).querySelectorAll(':checked'),box=>box.value)
 async function loadAccess(message='',projects){
   // A user is edited together with the project grants, so the list waits for the projects.
-  const [names,{policy,status},found]=await Promise.all([roles??api('rbac/roles'),api('mfa/policy'),api('users'),projects,loadSessions()])
-  roles=names
+  const [names,{policy,status},found,defaults]=await Promise.all([roles??api('rbac/roles'),api('mfa/policy'),api('users'),
+    api('rbac/defaults'),projects,loadSessions()])
+  roles=names;newUsers=defaults
   mfaPolicy=policy;me=status.user_id
   users=found.users
+  $('newUserDefaults').hidden=users.find(u=>u.id===me)?.core_role!=='owner'
+  if(!isEditing($('newUserDefaults'))){
+    projectSelects('defaultProjects',newUsers.projects)
+    $('defaultSsoRole').replaceChildren(...['viewer','member'].map(r=>new Option(r,r)))
+    $('defaultSsoRole').value=newUsers.sso_role
+  }
   if(!isEditing($('mfaPolicy'))){
     $('mfaMode').value=policy.mode
     $('mfaRolesRow').hidden=policy.mode!=='required_for_roles'
@@ -2568,6 +2578,16 @@ function userRow(u){
   const remove=async()=>{await api(path,undefined,'DELETE');await finish(t('user_removed'))}
   rowAction(row,t('remove'),remove,'btn-danger',{ask:()=>confirmDanger(t('remove_alt')+userTitle(u)+'?',t('remove'))})
 }
+function projectSelects(id,grants){
+  $(id).replaceChildren()
+  for(const p of projectList){
+    const select=add(add($(id),'label',p.name),'select','')
+    select.dataset.project=p.id
+    select.append(new Option(t('no_access'),''),...Object.keys(roles.project).map(r=>new Option(r,r)))
+    select.value=grants[p.id]||''
+  }
+}
+const chosenProjects=id=>Object.fromEntries(Array.from($(id).querySelectorAll('select'),s=>[s.dataset.project,s.value]).filter(([,role])=>role))
 const newVibeRole=()=>['member','admin'].includes($('userCore').value)?'developer':'none'
 function openUser(u=null){
   editingUser=u
@@ -2594,13 +2614,7 @@ function openUser(u=null){
   $('userActive').checked=u?.active??true
   // The sign-in owner always keeps full access. Its username is set under Auth & Security.
   $('userName').disabled=$('userCore').disabled=$('userVibe').disabled=$('userActive').disabled=u?.id==='owner'
-  $('userProjects').replaceChildren()
-  for(const p of projectList){
-    const select=add(add($('userProjects'),'label',p.name),'select','')
-    select.dataset.project=p.id
-    select.append(new Option(t('no_access'),''),...Object.keys(roles.project).map(r=>new Option(r,r)))
-    select.value=u?.projects[p.id]||''
-  }
+  projectSelects('userProjects',(u||newUsers).projects)
   $('userIdentity').hidden=u?.id==='owner'
   $('userPassword').value='';$('userPassword').placeholder=u?.has_password?t('saved_leave_blank_to_keep'):''
   $('userClearPassword').checked=false;$('userClearRow').hidden=!u?.has_password
@@ -2639,8 +2653,7 @@ function appGrants(){
 }
 $('newUser').onclick=$('newIdentity').onclick=()=>openUser()
 onSave($('userForm'),async()=>{
-  const projects=Object.fromEntries(Array.from($('userProjects').querySelectorAll('select'),s=>[s.dataset.project,s.value]).filter(([,role])=>role))
-  const data={email:$('userEmail').value.trim()||null,display_name:$('userDisplay').value.trim()||null,projects}
+  const data={email:$('userEmail').value.trim()||null,display_name:$('userDisplay').value.trim()||null,projects:chosenProjects('userProjects')}
   if(editingUser?.id!=='owner')Object.assign(data,{username:$('userName').value.trim()||null,
     core_role:$('userCore').value,vibe_role:$('userVibe').value,active:$('userActive').checked,apps:appGrants(),
     ...($('userClearPassword').checked?{password:null}:$('userPassword').value?{password:$('userPassword').value}:{})})
@@ -2656,6 +2669,9 @@ onSave($('userForm'),async()=>{
   await loadAccess(t('user_saved'))
 },{track:false,errorBox:$('userForm').querySelector('.minus'),pendingLabel:t('saving'),successLabel:t('saved')})
 $('mfaMode').onchange=()=>$('mfaRolesRow').hidden=$('mfaMode').value!=='required_for_roles'
+onSave($('newUserDefaults'),async()=>{
+  newUsers=await api('rbac/defaults',{projects:chosenProjects('defaultProjects'),sso_role:$('defaultSsoRole').value},'PUT')
+})
 onSave($('mfaPolicy'),async()=>{
   await api('mfa/policy',{mode:$('mfaMode').value,required_roles:chosen('mfaRoles'),
     allowed_methods:chosen('mfaAllowed'),required_methods:chosen('mfaRequired')},'PUT')

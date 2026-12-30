@@ -206,6 +206,31 @@ test("New members and admins can use Vibe unless the request says otherwise", as
   assert.equal(await role("one", {}, bearer((await api("/api/users/ada/token", {})).token)), "developer")
 })
 
+test("New users start with the owner's default projects unless the request names projects", async t => {
+  const { api } = server(t), path = "/api/rbac/defaults", put = { method: "PUT" }
+  assert.deepEqual(await api(path), { projects: {}, sso_role: "viewer" })
+  await api("/api/projects", { id: "site", name: "Site", repos: ["org/site"] })
+  const projects = { default: "contributor", site: "viewer" }
+  assert.deepEqual(await api(path, { projects }, put), { projects, sso_role: "viewer" })
+  assert.deepEqual(await api(path, { sso_role: "member" }, put), { projects, sso_role: "member" })
+  for (const bad of [{ sso_role: "admin" }, { sso_role: "owner" }, { projects: { missing: "viewer" } }, { projects: { site: "king" } },
+    { projects: [] }, { core_role: "member" }])
+    await api(path, bad, { ...put, status: 400 })
+  const start = async (id, fields = {}) => (await api("/api/users", { id, username: id, ...fields })).projects
+  assert.deepEqual(await start("sam"), projects)
+  assert.deepEqual(await start("vic", { core_role: "viewer" }), projects)
+  // The request's own choice wins, and someone without a role in Core gets no project.
+  assert.deepEqual(await start("kim", { projects: {} }), {})
+  assert.deepEqual(await start("nia", { core_role: "none" }), {})
+  assert.deepEqual((await api("/api/users/kim", { display_name: "Kim" }, { method: "PATCH" })).projects, {})
+  // Whoever manages users sees the defaults. Only an owner changes them.
+  await start("ada", { core_role: "admin" })
+  const [ada, sam] = [await api("/api/users/ada/token", {}), await api("/api/users/sam/token", {})].map(({ token }) => bearer(token))
+  assert.equal((await api(path, undefined, ada)).sso_role, "member")
+  await api(path, { sso_role: "viewer" }, { ...ada, ...put, status: 403 })
+  await api(path, undefined, { ...sam, status: 403 })
+})
+
 test("Members manage only their own connections", async t => {
   const { api } = server(t)
   const user = async (id, core_role) => {
