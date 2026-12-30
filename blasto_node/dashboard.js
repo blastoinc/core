@@ -150,7 +150,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <div id="error" role="alert"></div>
 <div class="layout"><div id="sidebar"><nav id="nav" aria-label="[[settings]]">
 <button class="nav-item" aria-current="page" data-open="general">[[settings]]</button><button class="nav-item" data-open="access">[[team_permissions]]</button>
-<button class="nav-item" data-open="connections">[[connections_secrets]]</button><button class="nav-item" data-open="machines">[[machines]]</button><button class="nav-item" data-open="system">[[system]]</button><button class="nav-item" data-open="schedules">[[schedules]]</button></nav></div>
+<button class="nav-item" data-open="connections">[[connections_secrets]]</button><button class="nav-item" data-open="machines">[[machines]]</button><button class="nav-item" data-open="system">[[system]]</button></nav></div>
 <div><section data-page="general">
 <p>[[coding_in_vibe]] <a hidden id="vibeLink">[[open_vibe]]</a></p>
 <p><a class="btn btn-secondary" id="machinesLink" href="#machines">[[get_blasto_node]]</a></p>
@@ -457,21 +457,6 @@ dialog form>.row:last-child{justify-content:flex-end}
 <article><h2>[[storage_recovery]]</h2><p id="storageStatus" role="status"></p>
 <p><small>[[storage_fixed_help]]</small></p>
 <div id="storageRules"></div></article></details></section>
-<section data-page="schedules" hidden>
-<article><div class="row"><h2>[[schedules]]</h2><button class="btn btn-primary" id="scheduleNew">[[schedule_new]]</button></div>
-<form id="scheduleForm" hidden>
-<div class="row"><label>[[name]] <input id="scheduleName" required></label><label>[[project]] <select id="scheduleProject"></select></label></div>
-<label>[[schedule_prompt]]<textarea id="schedulePrompt" required></textarea></label>
-<label>[[speed_mode]] <select id="scheduleSpeed"><option value="">[[default]]</option><option value="standard">[[standard]]</option><option value="fast">[[fast]]</option><option value="speed">[[speed]]</option></select></label>
-<div class="row"><label>[[schedule_trigger]] <select id="scheduleKind">
-<option value="daily">[[schedule_daily]]</option>
-<option value="weekly">[[schedule_weekly]]</option></select></label>
-<span class="row" id="scheduleDaily"><label>[[schedule_time]] <input type="time" id="scheduleTime" required></label>
-<label id="scheduleWeekdayWrap" hidden>[[schedule_weekday]] <select id="scheduleWeekday"><option value="0">[[weekday_0]]</option><option value="1">[[weekday_1]]</option><option value="2">[[weekday_2]]</option><option value="3">[[weekday_3]]</option><option value="4">[[weekday_4]]</option><option value="5">[[weekday_5]]</option><option value="6">[[weekday_6]]</option></select></label></span>
-<input type="hidden" id="scheduleZone"></div>
-<p class="row"><button class="btn btn-primary" id="scheduleSave">[[save_changes]]</button>
-<button class="btn btn-secondary" type="button" id="scheduleCancel">[[cancel]]</button><span role="alert" id="scheduleError"></span></p>
-</form></article><div id="scheduleList" aria-live="polite"></div></section>
 </div></div>
 <dialog id="connectionDialog" aria-labelledby="connectionTitle"><form id="connectionForm" autocomplete="off">
 <h2 id="connectionTitle">[[add_connection]]</h2>
@@ -666,7 +651,7 @@ phone.onchange=placeNav
 placeNav()
 async function api(path,data,method=data?'POST':'GET',download=false){
   const url=new URL('/api/'+path,location.origin)
-  if(!path.startsWith('v1/schedules'))url.searchParams.set('project',project)
+  url.searchParams.set('project',project)
   const upload=typeof FormData!=='undefined'&&data instanceof FormData
   const headers=upload?{}:{'Content-Type':'application/json'}
   const r=await fetch(url,{headers,method,body:upload?data:JSON.stringify(data)})
@@ -926,89 +911,6 @@ function appSwitcher(){
 }
 const switcherUI=appSwitcher()
 
-const schedulesPath='v1/schedules'
-let editingSchedule, scheduleRequest=0, lastSchedules=''
-function scheduleFields(){
-  const kind=$('scheduleKind').value
-  $('scheduleWeekdayWrap').hidden=$('scheduleWeekday').disabled=kind!=='weekly'
-  $('scheduleZone').value=Intl.DateTimeFormat(locale).resolvedOptions().timeZone||'UTC'
-}
-function scheduleEditor(record){
-  editingSchedule=record
-  const trigger=record?.trigger
-  $('scheduleName').value=record?.name||''
-  const target=record?.project||project, names=new Map([[target,target],...projectList.map(p=>[p.id,p.name])])
-  $('scheduleProject').replaceChildren(...Array.from(names,([id,name])=>new Option(name,id)))
-  $('scheduleProject').value=target
-  $('scheduleProject').disabled=!!record
-  $('schedulePrompt').value=record?.task.prompt||''
-  $('scheduleSpeed').value=record?.task.speed_mode||''
-  $('scheduleKind').value=trigger?.kind==='weekly'?'weekly':'daily'
-  $('scheduleTime').value=trigger?.time||'09:00'
-  $('scheduleWeekday').value=String(trigger?.weekday??1)
-  $('scheduleZone').value=trigger?.timezone||Intl.DateTimeFormat(locale).resolvedOptions().timeZone||'UTC'
-  $('scheduleError').textContent=''
-  BlastoUI.setFormDirty($('scheduleForm'),false)
-  scheduleFields()
-  $('scheduleForm').hidden=false
-  $('scheduleName').focus()
-}
-$('scheduleKind').onchange=()=>scheduleFields()
-$('scheduleNew').onclick=()=>scheduleEditor()
-$('scheduleCancel').onclick=()=>{$('scheduleForm').hidden=true;BlastoUI.setFormDirty($('scheduleForm'),false)}
-onSave($('scheduleForm'),async()=>{
-  const record=editingSchedule, kind=$('scheduleKind').value
-  const zone=$('scheduleZone').value||Intl.DateTimeFormat(locale).resolvedOptions().timeZone||'UTC'
-  const trigger=kind==='weekly'?{kind,time:$('scheduleTime').value,timezone:zone,weekday:Number($('scheduleWeekday').value)}:
-    {kind:'daily',time:$('scheduleTime').value,timezone:zone}
-  const task={...record?.task,prompt:$('schedulePrompt').value}
-  if($('scheduleSpeed').value)task.speed_mode=$('scheduleSpeed').value
-  else delete task.speed_mode
-  const body={name:$('scheduleName').value,task,project:$('scheduleProject').value}
-  if(!record||JSON.stringify(trigger)!==JSON.stringify(record.trigger))body.trigger=trigger
-  try{await api(schedulesPath+(record?'/'+record.id:''),body,record?'PATCH':'POST')}
-  catch(error){throw error.status===400?Error(t('schedule_invalid')):error}
-  $('scheduleForm').hidden=true
-  notice(t('saved'))
-  await loadSchedules()
-},{button:$('scheduleSave'),errorBox:$('scheduleError')})
-function triggerSummary(trigger){
-  const clock=new Intl.DateTimeFormat(locale,{timeStyle:'short',timeZone:'UTC'})
-  const day=trigger.kind==='weekly'?t('weekday_'+trigger.weekday):t('schedule_daily')
-  return [day,clock.format(new Date('2000-01-01T'+trigger.time+'Z'))].join(' · ')
-}
-async function loadSchedules(){
-  const request=++scheduleRequest, {schedules}=await api(schedulesPath)
-  quick=schedules.some(s=>s.status==='active'&&Date.parse(s.next_run_at)-Date.now()<60000)
-  const snapshot=JSON.stringify(schedules)
-  if(request!==scheduleRequest||snapshot===lastSchedules)return
-  lastSchedules=snapshot
-  const list=$('scheduleList'), when=new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeStyle:'short'})
-  list.replaceChildren()
-  if(!schedules.length)add(list,'p',t('schedule_none'))
-  const sources={core:t('blasto_core'),bots:t('schedule_bots'),vibe:t('schedule_vibe')}
-  for(const s of schedules){
-    const card=add(list,'article',''), active=s.status==='active', path=schedulesPath+'/'+s.id
-    add(card,'h3',s.name+' · '+(active?t('schedule_active'):t('paused')))
-    const source=Object.hasOwn(sources,s.source.kind)?sources[s.source.kind]:s.source.kind
-    add(card,'small',[s.project,triggerSummary(s.trigger),t('schedule_source',{source}),s.source.bot_id].filter(Boolean).join(' · '))
-    const status=!s.last_run?t('schedule_never'):s.last_run.status==='submitted'?t('schedule_submitted'):t('failed')
-    add(card,'p',t('schedule_next',{time:s.next_run_at?when.format(new Date(s.next_run_at)):'–'})+' · '+t('schedule_last',{status}))
-    const row=add(card,'div','')
-    row.className='row'
-    rowAction(row,t('edit'),()=>scheduleEditor(s))
-    const action=async name=>{await api(path+'/'+name,{});notice(s.name+' · '+t('done'));await loadSchedules()}
-    rowAction(row,active?t('pause'):t('resume'),()=>action(active?'pause':'resume'))
-    rowAction(row,t('schedule_run'),()=>action('run'))
-    const remove=async()=>{
-      await api(path,{},'DELETE')
-      if(editingSchedule?.id===s.id)$('scheduleCancel').onclick()
-      notice(t('deleted')+s.name)
-      await loadSchedules()
-    }
-    rowAction(row,t('delete_alt'),remove,'btn-danger',{ask:()=>confirmDanger(t('schedule_delete',{name:s.name}),t('delete_alt'))})
-  }
-}
 function rowAction(row,label,action,style,opts){
   const button=add(row,'button',label,style)
   onAction(button,action,opts)
@@ -1264,7 +1166,6 @@ $('machinesLink').onclick=e=>{e.preventDefault();openPage('machines')}
 async function refresh(){
   quick=false
   if(page==='machines')return firstLoad(['machineList'],loadMachines)
-  if(page==='schedules')return firstLoad(['scheduleList'],loadSchedules)
   if(page!=='system')return
   // The computer that updates the stack can come back at any time.
   if(stack!==false)stackPanel().catch(()=>{})

@@ -43,7 +43,6 @@ class ModelControlsTests(unittest.TestCase):
         self.assertEqual(tag, "input")  # custom IDs as well as the suggested models
         self.assertEqual(controls[attrs["list"]][0], "datalist")
         self.assertEqual(controls["providerSpeed"][0], "select")
-        self.assertEqual(controls["scheduleSpeed"][0], "select")
         self.assertIn("providerStatus", controls)
         self.assertEqual(controls["aiToken"][1]["type"], "password")
         self.assertEqual(controls["aiToken"][1]["autocomplete"], "off")
@@ -138,7 +137,7 @@ class PlainLanguageTests(unittest.TestCase):
                         "remoteStart", "workersAi", "voiceModels", "systemContext", "vRepo"):
             self.assertTrue(inside[control], control)
         for control in ("providerModel", "save", "mailProvider", "mailUsername", "users", "mfaPolicy",
-                        "hubProviders", "accounts", "updateStart", "scheduleForm"):
+                        "hubProviders", "accounts", "updateStart"):
             self.assertFalse(inside[control], control)
 
 

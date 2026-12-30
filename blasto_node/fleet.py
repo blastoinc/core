@@ -1212,7 +1212,7 @@ class Fleet:
                        if node_allowed(state, uid, name) and node.get("role") not in ("model_server", "file_server")
                        and node_status(node, now, self.ttl) == "online"}
 
-    def identify(self, state, auth, cookies, assertion, method="", path=""):
+    def identify(self, state, auth, cookies, assertion, method="", path="", app_session=""):
         owner = state.get("owner")
         admin = environment.api_token()
         service = bool(admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()))
@@ -1222,12 +1222,14 @@ class Fleet:
         item = None if bearer else browser_auth.cookie_session(state, cookies)
         session = not bearer and (item["user_id"] == "owner" if item else browser_auth.signed_in(owner, cookies, assertion))
         token = auth[7:] if bearer else browser_auth.session_cookie(cookies)
+        app = idp.client_caller(state, method, path, auth, app_session)
         return (access.identify(state, auth, service, session) or access.session_caller(state, item)
-                or sso.identify(state, token) or idp.app_caller(state, method, path, auth))
+                or sso.identify(state, token) or idp.app_caller(state, method, path, auth) or app and app[0])
 
-    def authorize(self, auth, cookies, assertion="", method="GET", path="/api/update/check", mfa="", user_id=""):
+    def authorize(self, auth, cookies, assertion="", method="GET", path="/api/update/check", mfa="", user_id="",
+                  app_session=""):
         state = self.peek()
-        caller = self.identify(state, auth, cookies, assertion)
+        caller = self.identify(state, auth, cookies, assertion, method, path, app_session)
         if not caller:
             raise Denied()
         access.authorize(state, caller, method, path, "default", access.session_token(mfa, cookies), time.time())
@@ -1555,7 +1557,7 @@ class Fleet:
             return metadata()
         pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
         oauth = re.fullmatch(r"/api/connections/oauth/([a-z0-9_]+)/(start|callback)", path)
-        app = idp.client_caller(s, auth, app_session) if (method, path) == ("POST", ai_route.PATH) else None
+        app = idp.client_caller(s, method, path, auth, app_session)
         caller = None if path.startswith("/auth/") else (
             scheduled or access.identify(s, auth, bearer, signed) or local or app and app[0])
         current = current_user(caller, user_id)

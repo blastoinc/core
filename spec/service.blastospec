@@ -4,7 +4,7 @@
   "service": "core",
   "repo": "blastoinc/core",
   "revision": 57,
-  "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
+  "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
     "cloudflare-worker"
@@ -147,7 +147,7 @@
     },
     {
       "id": "dashboard-loading",
-      "rule": "Both runtimes load the independent parts of the dashboard side by side. A part that is refused does not stop the others. The user list waits for the projects, because saving a user sends the project roles, and the voice models wait for the settings. Empty lists show a localized loading line until their first answer. The open Machines, Workers or Schedules page reads again every 5 seconds while a rollout or a worker update runs or a schedule is due within a minute, and every 15 seconds otherwise. Reads by the timer never overlap. A hidden tab does not poll and reads at once when it is shown again.",
+      "rule": "Both runtimes load the independent parts of the dashboard side by side. A part that is refused does not stop the others. The user list waits for the projects, because saving a user sends the project roles, and the voice models wait for the settings. Empty lists show a localized loading line until their first answer. The open Machines or Workers page reads again every 5 seconds while a rollout or a worker update runs, and every 15 seconds otherwise. Reads by the timer never overlap. A hidden tab does not poll and reads at once when it is shown again.",
       "severity": "should"
     },
     {
@@ -192,7 +192,7 @@
     },
     {
       "id": "plain-dashboard",
-      "rule": "The dashboard uses plain labels in English and Spanish and never shows RBAC, RPC or HMAC. Connections & Secrets is one view with one service list. Saved Keys for coding jobs, custom connections and custom secrets sit below it and stay in their own store. Coding jobs receive Saved Keys. A job that names a repository, runs outside a bot chat, requests no specific keys and has no GitHub key of its own also receives its owner's connected GitHub account as GITHUB_TOKEN. No other connected service reaches a job. Rarely used controls sit in collapsed Advanced sections and keep their element IDs, including server AI, voice models, memory and source control in General. Code changes always open a pull request, and merging stays a human approval. Intake defaults to pull requests. Routing is automatic. The Advanced JSON editor is gone. Worker updates stay on the stable channel with automatic rollback; the dashboard offers Check for updates, Pause updates and Resume updates. Storage and license status are read-only. License keys and redemption stay in Blasto Admin. Recovery controls stay in the operator app. Schedules offer Daily and Weekly in the device time zone. Single sign-on keeps Google, Microsoft and GitHub and matches verified email. Voice models keep one default. Blasto Remote offers Take control and reconnects an existing session after reload. Source control binds GitHub once and shows no pull request or pipeline controls; the /api/vcs routes are unchanged. System context keeps automatic learning. Apps connect through Blasto sign-in. Setup walkthrough stays in Core.",
+      "rule": "The dashboard uses plain labels in English and Spanish and never shows RBAC, RPC or HMAC. Connections & Secrets is one view with one service list. Saved Keys for coding jobs, custom connections and custom secrets sit below it and stay in their own store. Coding jobs receive Saved Keys. A job that names a repository, runs outside a bot chat, requests no specific keys and has no GitHub key of its own also receives its owner's connected GitHub account as GITHUB_TOKEN. No other connected service reaches a job. Rarely used controls sit in collapsed Advanced sections and keep their element IDs, including server AI, voice models, memory and source control in General. Code changes always open a pull request, and merging stays a human approval. Intake defaults to pull requests. Routing is automatic. The Advanced JSON editor is gone. Worker updates stay on the stable channel with automatic rollback; the dashboard offers Check for updates, Pause updates and Resume updates. Storage and license status are read-only. License keys and redemption stay in Blasto Admin. Recovery controls stay in the operator app. There is no Schedules page: each bot manages its own schedules in Blasto Bots, and projects do in Blasto Vibe, through the schedules API. Single sign-on keeps Google, Microsoft and GitHub and matches verified email. Voice models keep one default. Blasto Remote offers Take control and reconnects an existing session after reload. Source control binds GitHub once and shows no pull request or pipeline controls; the /api/vcs routes are unchanged. System context keeps automatic learning. Apps connect through Blasto sign-in. Setup walkthrough stays in Core.",
       "severity": "should"
     },
     {
@@ -429,6 +429,11 @@
       "id": "forge-app-token",
       "severity": "must",
       "rule": "In both runtimes Core accepts the access token it gave Blasto Forge Desktop (quick-desktop) on GET /api/ai/models, POST /api/tasks/submit, GET /api/jobs/{id}, POST /api/jobs/{id}/append, GET /api/github/repos, POST /api/github/repos, GET /api/github/app and POST /api/connectors/oauth/github/start, and acts as that user. The token must be unexpired, its session must be live, and its user must be active, still allowed in Core and past any required MFA. The user's Core permissions, projects, license and safety policy apply as they do in a browser session. Tokens of every other app, ID tokens and refresh tokens are refused there with 401. Only an owner may start a GitHub connection, and finishing one needs a browser session. Every other job action, connector, setting and user route refuses Forge's token too."
+    },
+    {
+      "id": "vibe-coding-session",
+      "severity": "must",
+      "rule": "In both runtimes Core accepts requests from Blasto Vibe's server for the person signed in to Vibe, on the routes of Vibe's Coding page only: projects, state, control, tasks/submit, jobs, review, connections (GET), ai/models, profile/chat (GET), github repos, files and pulls, nodes, workers/{worker}/recover, browser/sessions, workspaces, v1/schedules, trust/kill-switch and approving or denying a trust approval. The exact list is vibeRoutes in cloudflare/blasto/auth.blasto. Vibe proves the confidential client secret of a client of the vibe app with HTTP Basic and names a live Core session in X-Blasto-Session. The user must be active, still allowed in Vibe and past any required MFA. X-Blasto-User-Id is ignored. The user's Core permissions, projects, license and safety policy apply as they do in a browser session. Other apps, public clients, ended sessions and every other route get 401. Personal tokens keep working."
     },
     {
       "id": "app-sign-out",

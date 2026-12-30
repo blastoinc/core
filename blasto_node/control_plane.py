@@ -12,7 +12,7 @@ from dataclasses import asdict
 from socket import gethostname
 from urllib.parse import parse_qs, parse_qsl, unquote, urlsplit
 
-from . import USER_AGENT, environment, tenants
+from . import USER_AGENT, environment, idp, tenants
 from .auth import mfa_header, session_cookie
 from .browser import Refused
 from .connections import SecretStore, make_redactor, redact
@@ -101,7 +101,8 @@ def fetch_node_secrets(api, job, *, with_providers=False):
     return response if with_providers else response["env"]
 
 
-def browser_api(fleet, sessions, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id=""):
+def browser_api(fleet, sessions, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id="",
+                app_session=""):
     """Serve /api/browser/sessions* without holding the fleet lock, because browsers can be slow.
 
     Return a status and a JSON object, or an iterator of frames for a server-sent event stream.
@@ -116,9 +117,11 @@ def browser_api(fleet, sessions, method, url, data, auth, base, cookies="", asse
         sessions = viewer
     else:
         token = ""
-        current = fleet.authorize(auth, cookies, assertion, method, path, mfa, user_id)
+        current = fleet.authorize(auth, cookies, assertion, method, path, mfa, user_id, app_session)
         sessions = sessions.for_user(current)
-        if method != "GET" and not auth.startswith("Bearer ") and origin != base.rstrip("/"):
+        machine = auth.startswith("Bearer ") or app_session and not cookies and idp.client_caller(
+            fleet.peek(), method, path, auth, app_session)
+        if method != "GET" and not machine and origin != base.rstrip("/"):
             return 403, {}
     if not match:
         return 404, {}
