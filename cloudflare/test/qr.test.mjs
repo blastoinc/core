@@ -178,7 +178,11 @@ test("Forge's own token sends work to Core as its user and nothing else", async 
   await request("/api/jobs/" + id + "/append", { text: "No" }, viewer, 403)
   await request("/api/tasks/submit", { prompt: "No" }, viewer, 403)
   await request("/api/github/repos", { name: "no" }, viewer, 403)
+  // A member connects a GitHub account of their own. A Core viewer may not.
+  await request(oauth + "start", {}, viewer)
+  await request("/api/users/sam", { core_role: "viewer" }, bearer("setup-token"), 200, "PATCH")
   await request(oauth + "start", {}, viewer, 403)
+  await request("/api/users/sam", { core_role: "member" }, bearer("setup-token"), 200, "PATCH")
 
   // Anyone signed in may read the GitHub app's public ID, even without a project.
   const kim = { username: "kim", password: randomUUID() }

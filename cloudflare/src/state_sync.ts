@@ -2,6 +2,7 @@ import { userKey } from "./tenants"
 import { Storage, type Config } from "./storage"
 import { WORKER_STORAGE_RULES } from "./storage_policy"
 import type { Env } from "./index"
+import { allows } from "./blasto-policy"
 
 interface Payload {
   task_state?: unknown
@@ -31,6 +32,16 @@ export function checkpointKey(uid: string, scope: string) {
 }
 
 export const scopeId = (job: Record<string, unknown>) => (job.project ?? "default") + ":" + job.task_id
+
+type Job = Record<string, any>
+const party = (job: Job) => ({ owner: job.owner_user_id ?? "owner", bot: job.bot_id ?? "" })
+
+/** The checkpoint scope of the failed task that this one continues, if it may read it. */
+export function earlierScope(queue: Record<string, Job>, job: Job) {
+  if (!job.continue_from || !Object.hasOwn(queue, job.continue_from)) return
+  const earlier = queue[job.continue_from]
+  if (allows("continuesTask", { ...party(job), earlier: { status: earlier.status, ...party(earlier) } })) return scopeId(earlier)
+}
 
 export async function saveCheckpoint(storage: Storage, data: Checkpoint): Promise<Pointer> {
   const scope = data.scope_id

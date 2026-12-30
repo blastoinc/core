@@ -11,7 +11,7 @@ from . import mfa, tenants
 from .auth import cookie, credentials, end_sessions, password_hash, read_cookie, start_session
 from .human import now as timestamp
 from .rbac import (APP_ROLES, OWNER_APP_ROLES, OWNER_ID, PERMISSIONS, Refused, app_access, app_grants, delete_user,
-                   fill_owner_apps, has_permission, is_app, persist_apps, permissions, require_permission, roles,
+                   fill_owner_apps, has_permission, is_app, new_user_data, persist_apps, permissions, require_permission, roles,
                    save_user)
 
 MFA_COOKIE = "blasto_core_mfa"
@@ -187,8 +187,10 @@ def _needs(method, path, pid):
             return pid, ("settings:read",)
         case ["ai", "keys", "user", _]:
             return pid, ("settings:read",)
-        case ["connections" | "secrets", *_]:
-            return pid, ("settings:write",)
+        case ["connectors", "shares"] | ["connectors", "1password", *_]:
+            return pid, None  # These reach the owner's own accounts and vault.
+        case ["connections" | "connectors" | "secrets", *_]:
+            return pid, ("connections:manage",)
         case ["config" | "voice-models" | "update", *_]:
             return pid, ("settings:read" if read else "settings:write",)
         case ["tenants", "me"] | ["projects", "shared"] | ["github", "app"] if read:
@@ -312,7 +314,7 @@ def _users(s, users, caller, method, parts, data, base, token, now):
     if not parts:
         if target:
             raise Refused("That user ID is taken", 409)
-        user = save_user(users, key, data, s.get("projects") or {"default": {}}, timestamp())
+        user = save_user(users, key, new_user_data(data), s.get("projects") or {"default": {}}, timestamp())
         _guard(caller.user, None, user)
         user.update(secret)
         s.setdefault("users", {})[key] = user
