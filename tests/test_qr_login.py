@@ -81,6 +81,9 @@ class QrLoginTests(unittest.TestCase):
     def bearer(self, path, data, token):
         return self.fleet.handle("POST", path, data, "Bearer " + token, BASE, "", origin=BASE, ip="203.0.113.8")
 
+    def role(self, core_role):
+        self.fleet.handle("PATCH", "/api/users/sam", {"core_role": core_role}, "Bearer offline-test", BASE, "", origin=BASE)
+
     def link(self, **who):
         created = self.bearer("/api/auth/qr/create", {"mode": "link"}, who["token"]) if "token" in who else self.call(
             "/api/auth/qr/create", {"mode": "link"}, who["cookie"])
@@ -192,11 +195,19 @@ class QrLoginTests(unittest.TestCase):
         self.assertEqual(self.work(forge, "GET", "/api/jobs/" + shared)["prompt"], "Shared")
         with self.assertRaises(Refused):
             self.work(forge, "GET", f"/api/jobs/{shared}?project=other")
-        for method, path in (("POST", "/api/tasks/submit"), ("POST", "/api/github/repos"), ("POST", f"/api/jobs/{shared}/append"),
-                             ("POST", "/api/connectors/oauth/github/start")):
+        for method, path in (("POST", "/api/tasks/submit"), ("POST", "/api/github/repos"), ("POST", f"/api/jobs/{shared}/append")):
             with self.assertRaises(Refused):
                 self.work(forge, method, path, {"prompt": "No", "name": "no", "text": "No"})
         self.assertIn("providers", self.work(forge, "GET", "/api/ai/models"))
+        # A member connects a GitHub account of their own. A viewer may not.
+        start = "/api/connectors/oauth/github/start"
+        with patch.dict(os.environ, BLASTO_PUBLIC_URL="https://core.example.org", BLASTO_OAUTH_GITHUB_CLIENT_ID="github-app",
+                        BLASTO_OAUTH_GITHUB_CLIENT_SECRET=secrets.token_hex()):
+            self.assertIn("client_id=github-app", self.work(forge, "POST", start)["authorize_url"])
+            self.role("viewer")
+            with self.assertRaises(Refused):
+                self.work(forge, "POST", start)
+            self.role("member")
         # Anyone signed in may read the GitHub app's public ID, even without a project.
         app = "/api/github/app"
         kim = {"username": "kim", "password": secrets.token_hex()}

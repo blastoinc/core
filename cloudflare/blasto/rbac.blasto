@@ -53,7 +53,7 @@ export function firstWords(all: string, count: u32): string {
 }
 
 export function corePermissions(): string {
-    return "tasks:read tasks:write settings:read settings:write fleet:manage users:manage mfa:policy";
+    return "tasks:read tasks:write settings:read connections:manage settings:write fleet:manage users:manage mfa:policy";
 }
 export function vibePermissions(): string { return "vibe:read vibe:chat vibe:code vibe:admin"; }
 export function projectPermissions(): string { return "project:read project:write project:approve project:manage"; }
@@ -78,7 +78,7 @@ export function knownRole(app: string, role: string): boolean {
 export function rolePermissions(app: string, role: string): string {
     if (!knownRole(app, role) || role === "none") { return ""; }
     if (app === "core") {
-        const count: u32 = role === "owner" ? 7 : role === "admin" ? 6 : role === "member" ? 3 : 1;
+        const count: u32 = role === "owner" ? 8 : role === "admin" ? 7 : role === "member" ? 4 : 1;
         return firstWords(corePermissions(), count);
     }
     if (app === "vibe") { return firstWords(vibePermissions(), role === "admin" ? 4 : role === "developer" ? 3 : 1); }
@@ -282,6 +282,14 @@ export function userRecord(value: string): string {
         return "Invalid role";
     }
     return "";
+}
+
+/// The Vibe role of a new user when the request names none: developer for a Core member or admin.
+/// Empty keeps the request as it is.
+export function newVibeRole(value: string): string {
+    const m = parsed(value);
+    const core = text(m, "/core_role");
+    return !yes(m, "/given") && (core === "member" || core === "admin") ? "developer" : "";
 }
 
 /// Every role a user has on a project is a known one. The host confirms that the projects exist.

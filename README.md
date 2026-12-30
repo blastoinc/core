@@ -268,11 +268,11 @@ Change credentials with the current password to invalidate existing sessions. Ge
 
 | Scope | Roles |
 | --- | --- |
-| Core | `owner`, `admin` (everything except the 2FA policy and changing owners), `member` (tasks), `viewer` (read tasks) |
+| Core | `owner`, `admin` (everything except the 2FA policy and changing owners), `member` (tasks and their own connections), `viewer` (read tasks) |
 | Vibe | `admin`, `developer`, `viewer`, `none` |
 | Project | `owner`, `maintainer` (approve and merge), `contributor` (submit), `viewer` |
 
-Core owners and admins have full access to every project. Members and viewers see only the projects where they have a role. Users can also have a password and a role in each app (`apps`), which Core checks when they sign in to that app. See [single sign-on](docs/SSO_BROKER.md#core-as-the-identity-provider-for-your-apps). The sign-in owner and the last active owner cannot be demoted, deactivated or deleted.
+Core owners and admins have full access to every project. Members and viewers see only the projects where they have a role. New members and admins start as a `developer` in Vibe unless you choose another role. Viewers start with `none`. Users can also have a password and a role in each app (`apps`), which Core checks when they sign in to that app. See [single sign-on](docs/SSO_BROKER.md#core-as-the-identity-provider-for-your-apps). The sign-in owner and the last active owner cannot be demoted, deactivated or deleted.
 
 - `GET/POST /api/users` and `GET/PUT/PATCH/DELETE /api/users/<id>` manage users. `POST /api/users/<id>/token` creates or replaces a user's token, or revokes it with `{"revoke": true}`.
 - `GET /api/rbac/roles` lists roles and permissions. `POST /api/rbac/check` with `permission`, and optionally `project` and `user_id`, answers whether a user is allowed. Add `app` to check a role in one app.
@@ -298,7 +298,7 @@ Security keys and passkeys need HTTPS or `localhost`, not an IP address, and bel
 
 ### Connections & Secrets
 
-Open **Settings → Connections & Secrets** as an administrator. Connect services at the top of the page. Under **Saved Keys** at the bottom, **Add Key for Jobs** offers named accounts for GitHub, cloud services, development tools and AI providers. Use **Add Custom Secret** for any other environment variable. Coding jobs receive Saved Keys. A job that names a repository also receives the owner's connected GitHub account when it has no saved GitHub key. They never receive other connected services. Keep labels and project IDs free of sensitive data. Use the official CLIs for subscription sign-in with `codex login`, `claude auth login` or `gemini`.
+Open **Settings → Connections & Secrets**. Owners, admins and members each set up their own connections, and nobody else can use them unless an owner [shares an action](docs/CONNECTORS.md#share-one-action). Viewers cannot add connections. Connect services at the top of the page. Under **Saved Keys** at the bottom, **Add Key for Jobs** offers named accounts for GitHub, cloud services, development tools and AI providers. Use **Add Custom Secret** for any other environment variable. Coding jobs receive Saved Keys. A job that names a repository also receives the owner's connected GitHub account when it has no saved GitHub key. They never receive other connected services. Keep labels and project IDs free of sensitive data. Use the official CLIs for subscription sign-in with `codex login`, `claude auth login` or `gemini`.
 
 **Upgrading** - Upgrade the control plane and workers together. Reconnect previous GitHub and OpenRouter credentials here and explicitly choose their scope. The old shared tokens are unused and removed on the first successful vault change. Existing browser sign-in stays linked.
 
@@ -308,7 +308,7 @@ The UI starts with the current project. You can list several project IDs or ente
 
 **OAuth** - API Key / Token works without a callback. For providers that support OAuth, set `BLASTO_PUBLIC_URL` to the stable HTTPS origin (Cloudflare defaults to the Worker origin), register `/api/connections/oauth/<provider>/callback` there, and set `BLASTO_OAUTH_<PROVIDER>_CLIENT_ID` and `BLASTO_OAUTH_<PROVIDER>_CLIENT_SECRET` using the uppercase provider ID. For GitHub, the fallback is `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` or the app created during setup. The app must allow the connection callback and have the required repository permissions. The automatic sign-in app starts with no repository permissions. Use a separate connection client or PAT if needed. Reconnect when an OAuth access token expires. On Cloudflare the callback page submits a same-origin POST so all GETs remain read-only.
 
-**API** - Authenticate with an administrator bearer token or session. `GET /api/connections/catalog` lists providers, field names, setup hints and OAuth availability. `GET /api/connections` and `GET /api/secrets` expose the same masked entries. For example, send either JSON body to `POST /api/connections`.
+**API** - Authenticate with a bearer token or session of an owner, admin or member. `GET /api/connections/catalog` lists providers, field names, setup hints and OAuth availability. `GET /api/connections` and `GET /api/secrets` expose the same masked entries. For example, send either JSON body to `POST /api/connections`.
 
 ```json
 {"provider":"github","account_label":"Work","env":{"GITHUB_TOKEN":"<token>"},"projects":["store"],"is_default":true}

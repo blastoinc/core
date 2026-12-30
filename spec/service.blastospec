@@ -331,6 +331,16 @@
       "severity": "must"
     },
     {
+      "id": "new-user-vibe-role",
+      "rule": "A new Core member or admin gets vibe_role developer when the request names no Vibe role in vibe_role or apps.vibe. Core viewers, users with Core role none and users created by single sign-on start with none. The default applies only at creation and never changes an existing user. The dashboard form suggests the same role.",
+      "severity": "must"
+    },
+    {
+      "id": "member-connections",
+      "rule": "Core members, admins and owners hold connections:manage. It covers only the caller's own connections, custom secrets and Connectors accounts, under /api/connections, /api/secrets and /api/connectors. Core viewers do not hold it. It never grants settings:write. Granting a shared connection, 1Password, remote sessions and Core vault items stay owner only, and the dashboard shows them only to owners.",
+      "severity": "must"
+    },
+    {
       "id": "tenant-isolation",
       "rule": "Each user has an isolated tenant by default. Cross-user access requires an explicit share or space membership checked by server-side RBAC. In both runtimes only service or installation API bearers may select X-Blasto-User-Id. Reject empty IDs, control characters, slashes, backslashes, double dots and IDs over 128 characters. Personal tokens and sessions always use their authenticated identity. Legacy records belong to owner. Connector accounts, custom connections, Apple snapshots, OAuth states, PKCE verifiers and tokens, provider keys and defaults, Workers AI, Core vaults, 1Password, remote desktop and browser sessions, workspaces, AI provider configurations, model and voice selections, language and email preferences are private per user. New users start from clean defaults. Explicit project shares and RBAC project grants can expose jobs but never credentials. A browser view token permits only its session stream. Worker tokens issued to non-owner tenants can claim only that tenant’s jobs. Worker leases resolve credentials for the job owner. Connection OAuth callbacks recover the initiating tenant from single-use state and the matching browser cookie. A conflicting authenticated identity cannot consume the flow. Shared resources are limited to platform OAuth application configuration (including oauth.blasto.dev), public health and capability metadata, approved company context and server-side use of designated organization AI API defaults. Never share another user's credentials.",
       "severity": "must"
@@ -1308,7 +1318,7 @@
               "description": "Project id, as query or body field; defaults to \"default\"."
             }
           },
-          "notes": "Implemented. Lists the selected user's connection metadata with masked previews, never credentials. Also lists the user's connected GitHub accounts from Connectors, after saved ones and once per token, with source set to connectors and projects set to *. Their created_at and updated_at are empty when Connectors did not record them. Change or remove those accounts through /api/connectors/accounts. Used by Blasto Vibe."
+          "notes": "Implemented. Lists the selected user's connection metadata with masked previews, never credentials. Also lists the user's connected GitHub accounts from Connectors, after saved ones and once per token, with source set to connectors and projects set to *. Their created_at and updated_at are empty when Connectors did not record them. Change or remove those accounts through /api/connectors/accounts. Requires connections:manage. Used by Blasto Vibe."
         },
         {
           "method": "GET",
@@ -1564,13 +1574,13 @@
           "method": "POST",
           "path": "/api/users",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Creates a user with core_role, vibe_role, projects, optional apps (role, allow, deny and scopes by app) and optional password. Optional node_access is all (default), none or an array of 1 to 256 node IDs. It limits the node list, eligible workers and model servers without granting fleet administration. Responses report has_password and never include a password or salt. Requires users:manage."
+          "notes": "Implemented. Creates a user with core_role (default member), vibe_role, projects, optional apps (role, allow, deny and scopes by app) and optional password. Optional node_access is all (default), none or an array of 1 to 256 node IDs. It limits the node list, eligible workers and model servers without granting fleet administration. Responses report has_password and never include a password or salt. Requires users:manage."
         },
         {
           "method": "GET",
           "path": "/api/rbac/roles",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Returns the roles of core, vibe, bots, pulse, command_center and admin, the same catalogs under apps, project roles and the permission list."
+          "notes": "Implemented. Returns the roles of core, vibe, bots, pulse, command_center and admin, the same catalogs under apps, project roles and the permission list. Owners, admins and members hold connections:manage."
         },
         {
           "method": "PUT",
@@ -1949,13 +1959,13 @@
           "method": "GET",
           "path": "/api/secrets",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Requires settings:write. Unfiltered listings retain connection metadata. Owners can also list workspace vault metadata."
+          "notes": "Implemented. Requires connections:manage. Unfiltered listings retain connection metadata. Owners can also list workspace vault metadata."
         },
         {
           "method": "POST",
           "path": "/api/secrets",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Requires settings:write. With kind, owners can create or update a workspace vault item. Without kind, creates a connection."
+          "notes": "Implemented. Requires connections:manage. With kind, owners can create or update a workspace vault item. Without kind, creates a connection."
         },
         {
           "method": "GET",
@@ -1967,7 +1977,7 @@
           "method": "DELETE",
           "path": "/api/secrets/{id}",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Requires settings:write. Only owners can delete Core vault items."
+          "notes": "Implemented. Requires connections:manage. Only owners can delete Core vault items."
         },
         {
           "method": "GET",
@@ -2251,13 +2261,13 @@
           "method": "GET",
           "path": "/api/connections/providers",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. Lists connection providers."
+          "notes": "Implemented in both runtimes. Lists connection providers. Requires connections:manage."
         },
         {
           "method": "GET",
           "path": "/api/connections/catalog",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. Returns the connection catalog. Each provider has one category from the shared list in spec/connectors.blasto.blastospec."
+          "notes": "Implemented in both runtimes. Returns the connection catalog. Each provider has one category from the shared list in spec/connectors.blasto.blastospec. Requires connections:manage."
         },
         {
           "method": "GET",
