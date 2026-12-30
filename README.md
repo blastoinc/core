@@ -272,7 +272,7 @@ Change credentials with the current password to invalidate existing sessions. Ge
 | Vibe | `admin`, `developer`, `viewer`, `none` |
 | Project | `owner`, `maintainer` (approve and merge), `contributor` (submit), `viewer` |
 
-Core owners and admins have full access to every project. Members and viewers see only the projects where they have a role. Users can also have a password and a role in each app (`apps`), which Core checks when they sign in to that app. See [single sign-on](docs/SSO_BROKER.md#core-as-the-identity-provider-for-your-apps). The sign-in owner and the last active owner cannot be demoted, deactivated or deleted.
+Core owners and admins have full access to every project. Members and viewers see only the projects where they have a role. New members and admins start as a `developer` in Vibe unless you choose another role. Viewers start with `none`. Users can also have a password and a role in each app (`apps`), which Core checks when they sign in to that app. See [single sign-on](docs/SSO_BROKER.md#core-as-the-identity-provider-for-your-apps). The sign-in owner and the last active owner cannot be demoted, deactivated or deleted.
 
 - `GET/POST /api/users` and `GET/PUT/PATCH/DELETE /api/users/<id>` manage users. `POST /api/users/<id>/token` creates or replaces a user's token, or revokes it with `{"revoke": true}`.
 - `GET /api/rbac/roles` lists roles and permissions. `POST /api/rbac/check` with `permission`, and optionally `project` and `user_id`, answers whether a user is allowed. Add `app` to check a role in one app.

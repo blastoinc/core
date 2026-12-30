@@ -326,6 +326,11 @@
       "severity": "must"
     },
     {
+      "id": "new-user-vibe-role",
+      "rule": "A new Core member or admin gets vibe_role developer when the request names no Vibe role in vibe_role or apps.vibe. Core viewers, users with Core role none and users created by single sign-on start with none. The default applies only at creation and never changes an existing user. The dashboard form suggests the same role.",
+      "severity": "must"
+    },
+    {
       "id": "member-connections",
       "rule": "Core members, admins and owners hold connections:manage. It covers only the caller's own connections, custom secrets and Connectors accounts, under /api/connections, /api/secrets and /api/connectors. Core viewers do not hold it. It never grants settings:write. Granting a shared connection, 1Password, remote sessions and Core vault items stay owner only, and the dashboard shows them only to owners.",
       "severity": "must"
@@ -1559,7 +1564,7 @@
           "method": "POST",
           "path": "/api/users",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Creates a user with core_role, vibe_role, projects, optional apps (role, allow, deny and scopes by app) and optional password. Optional node_access is all (default), none or an array of 1 to 256 node IDs. It limits the node list, eligible workers and model servers without granting fleet administration. Responses report has_password and never include a password or salt. Requires users:manage."
+          "notes": "Implemented. Creates a user with core_role (default member), vibe_role, projects, optional apps (role, allow, deny and scopes by app) and optional password. Optional node_access is all (default), none or an array of 1 to 256 node IDs. It limits the node list, eligible workers and model servers without granting fleet administration. Responses report has_password and never include a password or salt. Requires users:manage."
         },
         {
           "method": "GET",

@@ -203,7 +203,9 @@ export class Access {
       throw new Refused("Only an owner can change an owner")
     if (!parts.length) {
       if (target) throw new Refused("That user ID is taken", 409)
-      const user = saveUser(users, id, d, this.fleet.projects(), timestamp())
+      const vibe_role = decide("newVibeRole", { core_role: d.core_role ?? d.apps?.core?.role ?? "member",
+        given: d.vibe_role !== undefined || d.apps?.vibe !== undefined })
+      const user = saveUser(users, id, vibe_role ? { ...d, vibe_role } : d, this.fleet.projects(), timestamp())
       guard(caller.user, undefined, user)
       this.save({ ...users, [id]: { ...user, ...secret } })
       return json(publicUser({ ...user, ...secret }))

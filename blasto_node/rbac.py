@@ -179,6 +179,15 @@ def _app_grant(app, value):
     return {**grant, "derived": True} if value.get("derived") is True else grant
 
 
+def new_user_data(data):
+    """Give a new Core member or admin the developer role in Vibe, unless the request names a Vibe role."""
+    apps = data.get("apps") if isinstance(data.get("apps"), dict) else {}
+    core = apps.get("core") if isinstance(apps.get("core"), dict) else {}
+    if "vibe_role" in data or "vibe" in apps or data.get("core_role", core.get("role", "member")) not in ("member", "admin"):
+        return data
+    return {**data, "vibe_role": "developer"}
+
+
 def save_user(users, key, data, projects, now):
     """Create users[key], or change the given fields of an existing user, and return it."""
     old = users.get(key)

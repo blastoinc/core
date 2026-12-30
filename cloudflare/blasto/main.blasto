@@ -4,7 +4,7 @@ import { archiveJob, archiveAudit, archiveDue, cleanupRule, nodeRoute, nodeActio
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 import { assetCache, assetSeen, authorize, accessHandles, chatSetting, theme, themeCookie } from "./access.blasto";
-import { roleCatalog, appAccess, permissions, accessChange, credentialChange, keepsOwner, appId, userId, appGrant, userRecord, nodeAccess, projectRoles } from "./rbac.blasto";
+import { roleCatalog, appAccess, permissions, accessChange, credentialChange, keepsOwner, appId, userId, appGrant, userRecord, newVibeRole, nodeAccess, projectRoles } from "./rbac.blasto";
 import { mfaPolicy, mfaDecision, mfaFlags, mfaCounter, mfaAttempt } from "./mfa.blasto";
 import { licenseAnswer, licenseClear, licenseFailure, licenseTime, licenseRoute, licenseInput, licenseReady, licenseCache, licenseManifest } from "./licensing.blasto";
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
@@ -509,6 +509,12 @@ test(appGrant("{\"\":\"o3\",\"/app\":\"s5:admin\",\"/scopes\":\"t\",\"/grant\":\
 test(appGrant("{\"\":\"o3\",\"/app\":\"s4:bots\",\"/scopes\":\"f\",\"/grant\":\"o1\",\"/grant/scopes\":\"t\"}") === "Invalid app scopes");
 test(appGrant("{\"\":\"o3\",\"/app\":\"s4:core\",\"/scopes\":\"t\",\"/grant\":\"o1\",\"/grant/allow\":\"A300\"}") === "Invalid app permission");
 test(appGrant("{\"\":\"o3\",\"/app\":\"s14:command_center\",\"/scopes\":\"t\",\"/grant\":\"o3\",\"/grant/role\":\"s5:owner\",\"/grant/allow\":\"a3\",\"/grant/allow/0\":\"s12:users:manage\",\"/grant/allow/1\":\"s14:settings:write\",\"/grant/allow/2\":\"s10:tasks:read\",\"/grant/deny\":\"a3\",\"/grant/deny/0\":\"s10:vibe:admin\",\"/grant/deny/1\":\"s14:project:manage\",\"/grant/deny/2\":\"s9:vibe:read\"}") === "");
+test(newVibeRole("{\"\":\"o2\",\"/core_role\":\"s6:member\",\"/given\":\"f\"}") === "developer");
+test(newVibeRole("{\"\":\"o2\",\"/core_role\":\"s5:admin\",\"/given\":\"f\"}") === "developer");
+test(newVibeRole("{\"\":\"o2\",\"/core_role\":\"s6:member\",\"/given\":\"t\"}") === "");
+test(newVibeRole("{\"\":\"o2\",\"/core_role\":\"s6:viewer\",\"/given\":\"f\"}") === "");
+test(newVibeRole("{\"\":\"o2\",\"/core_role\":\"s4:none\",\"/given\":\"f\"}") === "");
+test(newVibeRole("{\"\":\"o2\",\"/core_role\":\"s5:owner\",\"/given\":\"f\"}") === "");
 test(nodeAccess("{\"/grant\":\"s4:none\",\"/node\":\"s1:a\"}") === false);
 test(nodeAccess("{\"/grant\":\"a1\",\"/grant/0\":\"s1:a\",\"/node\":\"s1:a\"}") === true);
 test(nodeAccess("{\"/grant\":\"a1\",\"/grant/0\":\"s1:a\",\"/node\":\"s1:b\"}") === false);
@@ -2540,6 +2546,7 @@ function main(op: string, value: string): void {
     if (op === "userId") { console.log(userId(value)); }
     if (op === "appGrant") { console.log(appGrant(value)); }
     if (op === "userRecord") { console.log(userRecord(value)); }
+    if (op === "newVibeRole") { console.log(newVibeRole(value)); }
     if (op === "nodeAccess") { console.log(nodeAccess(value)); }
     if (op === "projectRoles") { console.log(projectRoles(value)); }
     if (op === "mfaPolicy") { console.log(mfaPolicy(value)); }
