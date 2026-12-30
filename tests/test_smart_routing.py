@@ -84,7 +84,8 @@ class TaskRoutingTests(unittest.TestCase):
         self.assertEqual((claude["connected"], codex["connected"], claude["default_model"]), (False, True, "own"))
         self.assertEqual({m["model"]: m["tiers"] for m in claude["models"]},
                          {"own": [], "haiku": ["low"], "sonnet": ["medium"], "opus": ["high"],
-                          "claude-haiku-5-5": [], "claude-sonnet-5-6": [], "claude-opus-5-5": [], "claude-opus-5-6": []})
+                          "claude-haiku-5-5": [], "claude-sonnet-5-6": [], "claude-opus-5-5": [], "claude-fable-5-2": [],
+                          "claude-opus-5-6": []})
         self.assertEqual({m["model"]: m["tiers"] for m in codex["models"]},
                          {"gpt-6-luna": ["low"], "gpt-6.2-sol": ["medium", "high"], "gpt-6.3-astra": []})
         self.assertEqual(claude["models"][1], {
