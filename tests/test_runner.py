@@ -90,6 +90,20 @@ class RunnerTests(RepoTestCase):
         self.assertFalse(runner.state.root.exists())
         self.assertEqual([job.task_id for job in runner.run(tasks, execute=True)], ["first", "last"])
         self.assertEqual(runner.state.load("last").depends_on, ["first"])
+    def test_agents_are_told_the_time_limit(self):
+        code = "import sys; print(sys.argv, sys.stdin.read())"
+        for type, kind, told in (("claude", "code", True), ("codex", "code", True), ("gemini_cli", "code", True),
+                                 ("grok", "code", True), ("claude", "research", False), ("command", "code", False)):
+            with self.subTest(type=type, kind=kind):
+                extra = ["{prompt}"] if type in ("command", "grok") else []
+                runner = self.runner({"a": {"type": type, "command": [sys.executable, "-c", code, *extra]}}, timeout_s=90)
+                id = type + "-" + kind
+                [job] = runner.run([Task(id, "Fix it.", kind=kind)], execute=True)
+                log = (runner.state.job_dir(id) / "1-a.log").read_text()
+                self.assertEqual((job.status, job.prompt), ("review", "Fix it."))
+                self.assertIn("Fix it.", log)
+                self.assertEqual("This run is stopped after 1.5 minutes." in log, told)
+
     def test_titles_survive_execution_and_legacy_records_load_without_writes(self):
         runner = self.runner({"a": agent(EDIT)})
         task = Task("T", "Use the original prompt.", title="Add export filters")

@@ -326,6 +326,11 @@
       "severity": "must"
     },
     {
+      "id": "time-limit-notice",
+      "rule": "The prompt of a code task that an agent runs in a git checkout names the time limit of the run in minutes. It asks the agent to push or open a requested pull request before a slow check and to say which checks did not finish. Only the built-in agents Claude, Codex, Gemini and Grok get it. Command and HTTP providers get the task alone. The limit is timeout_s in the queue configuration, 1800 seconds by default.",
+      "severity": "should"
+    },
+    {
       "id": "tenant-isolation",
       "rule": "Each user has an isolated tenant by default. Cross-user access requires an explicit share or space membership checked by server-side RBAC. In both runtimes only service or installation API bearers may select X-Blasto-User-Id. Reject empty IDs, control characters, slashes, backslashes, double dots and IDs over 128 characters. Personal tokens and sessions always use their authenticated identity. Legacy records belong to owner. Connector accounts, custom connections, Apple snapshots, OAuth states, PKCE verifiers and tokens, provider keys and defaults, Workers AI, Core vaults, 1Password, remote desktop and browser sessions, workspaces, AI provider configurations, model and voice selections, language and email preferences are private per user. New users start from clean defaults. Explicit project shares and RBAC project grants can expose jobs but never credentials. A browser view token permits only its session stream. Worker tokens issued to non-owner tenants can claim only that tenant’s jobs. Worker leases resolve credentials for the job owner. Connection OAuth callbacks recover the initiating tenant from single-use state and the matching browser cookie. A conflicting authenticated identity cannot consume the flow. Shared resources are limited to platform OAuth application configuration (including oauth.blasto.dev), public health and capability metadata, approved company context and server-side use of designated organization AI API defaults. Never share another user's credentials.",
       "severity": "must"

@@ -9,6 +9,7 @@ from .base import CodingProvider
 class CodexProvider(CodingProvider):
     """Wraps `codex exec`."""
 
+    told_time_limit = True
     api_key_vars = ("OPENAI_API_KEY", "CODEX_API_KEY")
     option_names = frozenset({"stream_json", "reasoning_effort", "service_tier", "sandbox"})
     stdin_prompt = ("--", "-")

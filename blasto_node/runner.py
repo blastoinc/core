@@ -541,6 +541,10 @@ class QueueRunner:
             prompt += "\nWrite report.md with findings, evidence, risks and recommendations."
         if record.human_answer:
             prompt += f"\nQuestion: {record.human_question['question']}\nAnswer: {record.human_answer['answer']}"
+        if sha and asked == "code" and provider.told_time_limit:
+            prompt += (f"\nThis run is stopped after {round(self.config.timeout_s / 60, 1):g} minutes. Leave time to finish. If you were "
+                       "asked to push or to open a pull request, do that before a slow check, not after it. "
+                       "Run slow checks in parts, and say which ones did not finish.")
         if not sha:
             provider = copy.copy(provider)
             provider.git_workspace = False
