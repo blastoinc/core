@@ -221,7 +221,8 @@ sharing Core's loopback can use the local worker HTTP configuration.
 
 ## Scheduled tasks
 
-Open **Schedules** in Blasto Core to save a task for the current project.
+Schedule work from a bot in Blasto Bots or from a project in Blasto Vibe.
+Blasto Core keeps the schedules and starts the tasks.
 The Python server checks for due tasks every five seconds while running.
 Keep the server running and its state directory persistent. Daily schedules
 use the system IANA time zone database. The Core image includes `tzdata`.
