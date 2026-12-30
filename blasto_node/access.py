@@ -187,8 +187,10 @@ def _needs(method, path, pid):
             return pid, ("settings:read",)
         case ["ai", "keys", "user", _]:
             return pid, ("settings:read",)
-        case ["connections" | "secrets", *_]:
-            return pid, ("settings:write",)
+        case ["connectors", "shares"] | ["connectors", "1password", *_]:
+            return pid, None  # These reach the owner's own accounts and vault.
+        case ["connections" | "connectors" | "secrets", *_]:
+            return pid, ("connections:manage",)
         case ["config" | "voice-models" | "update", *_]:
             return pid, ("settings:read" if read else "settings:write",)
         case ["tenants", "me"] | ["projects", "shared"] | ["github", "app"] if read:

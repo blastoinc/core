@@ -39,7 +39,8 @@ export type Users = Record<string, User>
 
 export const OWNER_ID = "owner" // the account that signs in to the dashboard
 
-const core = ["tasks:read", "tasks:write", "settings:read", "settings:write", "fleet:manage", "users:manage", "mfa:policy"]
+const core = ["tasks:read", "tasks:write", "settings:read", "connections:manage", "settings:write", "fleet:manage", "users:manage",
+  "mfa:policy"]
 const vibe = ["vibe:read", "vibe:chat", "vibe:code", "vibe:admin"]
 const bots = ["bots:read", "bots:chat", "bots:manage", "bots:admin"]
 const pulse = ["pulse:read", "pulse:research", "pulse:manage", "pulse:admin"]
@@ -49,7 +50,7 @@ const project = ["project:read", "project:write", "project:approve", "project:ma
 export const PERMISSIONS = [...core, ...vibe, ...project]
 type Roles = Record<string, string[]>
 export const CORE_ROLES: Roles = {
-  owner: core, admin: core.slice(0, 6), member: core.slice(0, 3), viewer: core.slice(0, 1), none: [],
+  owner: core, admin: core.slice(0, 7), member: core.slice(0, 4), viewer: core.slice(0, 1), none: [],
 }
 export const VIBE_ROLES: Roles = { admin: vibe, developer: vibe.slice(0, 3), viewer: vibe.slice(0, 1), none: [] }
 export const PROJECT_ROLES: Roles = {

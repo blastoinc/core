@@ -298,6 +298,22 @@ test("Dashboard opens on system configuration without coding requests", () => {
   assert.ok(!posts.some(({ path }) => path === "/api/tasks/submit" || path === "/api/control"))
 })
 
+test("Only owners see and load sharing, vault, 1Password and remote sessions", async () => {
+  for (const [core_role, hidden] of [["owner", false], ["admin", true], ["member", true]]) {
+    const ui = dashboard(script), asked = []
+    ui.context.refreshRemote = async () => { asked.push("remote-sessions") }
+    ui.context.api = async path => {
+      asked.push(path)
+      return path === "auth/me" ? { user: { core_role } } : { sessions: [], secrets: [] }
+    }
+    await ui.context.ownerConnections()
+    const ownerOnly = asked.filter(path => /^(connectors|remote-sessions|secrets)/.test(path)).sort()
+    assert.deepEqual([ui.sharingPanel.hidden, ui.ownerConnections.hidden], [hidden, hidden], core_role)
+    assert.deepEqual(ownerOnly, hidden ? []
+      : ["connectors/1password/status", "remote-sessions", "secrets?provider=core_secrets"], core_role)
+  }
+})
+
 test("Schedule form saves the chosen project once", async () => {
   const ui = dashboard(script)
   ui.scheduleNew.onclick()
