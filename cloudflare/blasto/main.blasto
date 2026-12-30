@@ -15,7 +15,7 @@ import { turnstileMode, turnstilePath, turnstileAttempt, turnstileVerdict } from
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, githubBrowser, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
 import { signupReply, offlineInvite } from "./signup.blasto";
-import { scheduleRoute, scheduleDue, scheduleTrigger, scheduleContinues, scheduleBusy, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
+import { scheduleRoute, scheduleDue, scheduleTrigger, scheduleDays, scheduleContinues, scheduleBusy, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
 import { contextScrub, importLimits, importFile, importZip, importFormat, importAuthor, importCandidate, importCommit, importChoice, contextRoute, contextEntry, contextMerge, globalContextAdmin, contextPlan, contextEpoch, contextWrite, contextVisible, contextPeer, contextCard, contextMemory, contextBudget, peerUrl, learnsFromJob } from "./context.blasto";
 import {
     parsed, text, given, isList, isText, units, item, whole, filled, trimmedSize, choice, alnum, within
@@ -903,9 +903,17 @@ test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i60\",\"/runs\":\"i2\",\"/limit
 test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i60\",\"/runs\":\"i3\",\"/limit\":\"i3\",\"/ends\":\"z\"}") === false);
 test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i60\",\"/runs\":\"i0\",\"/limit\":\"i0\",\"/ends\":\"z\"}") === false);
 test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i60\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"s0:\"}") === false);
-test(scheduleBusy("{\"\":\"o2\",\"/kind\":\"s8:interval\",\"/status\":\"s7:waiting\"}") === true);
-test(scheduleBusy("{\"\":\"o2\",\"/kind\":\"s8:interval\",\"/status\":\"s9:completed\"}") === false);
-test(scheduleBusy("{\"\":\"o2\",\"/kind\":\"s5:daily\",\"/status\":\"s7:running\"}") === false);
+test(scheduleDays("{\"\":\"o2\",\"/kind\":\"s5:daily\",\"/dates\":\"a3\",\"/dates/0\":\"o3\",\"/dates/0/weekday\":\"i6\",\"/dates/0/day\":\"i27\",\"/dates/0/last\":\"i28\",\"/dates/1\":\"o3\",\"/dates/1/weekday\":\"i0\",\"/dates/1/day\":\"i28\",\"/dates/1/last\":\"i28\",\"/dates/2\":\"o3\",\"/dates/2/weekday\":\"i1\",\"/dates/2/day\":\"i1\",\"/dates/2/last\":\"i31\"}") === "[0,1,2]");
+test(scheduleDays("{\"\":\"o3\",\"/kind\":\"s7:monthly\",\"/day\":\"i31\",\"/dates\":\"a3\",\"/dates/0\":\"o3\",\"/dates/0/weekday\":\"i6\",\"/dates/0/day\":\"i27\",\"/dates/0/last\":\"i28\",\"/dates/1\":\"o3\",\"/dates/1/weekday\":\"i0\",\"/dates/1/day\":\"i28\",\"/dates/1/last\":\"i28\",\"/dates/2\":\"o3\",\"/dates/2/weekday\":\"i1\",\"/dates/2/day\":\"i1\",\"/dates/2/last\":\"i31\"}") === "[1]");
+test(scheduleDays("{\"\":\"o3\",\"/kind\":\"s7:monthly\",\"/day\":\"i1\",\"/dates\":\"a3\",\"/dates/0\":\"o3\",\"/dates/0/weekday\":\"i6\",\"/dates/0/day\":\"i27\",\"/dates/0/last\":\"i28\",\"/dates/1\":\"o3\",\"/dates/1/weekday\":\"i0\",\"/dates/1/day\":\"i28\",\"/dates/1/last\":\"i28\",\"/dates/2\":\"o3\",\"/dates/2/weekday\":\"i1\",\"/dates/2/day\":\"i1\",\"/dates/2/last\":\"i31\"}") === "[2]");
+test(scheduleDays("{\"\":\"o3\",\"/kind\":\"s6:weekly\",\"/weekday\":\"i6\",\"/dates\":\"a3\",\"/dates/0\":\"o3\",\"/dates/0/weekday\":\"i6\",\"/dates/0/day\":\"i27\",\"/dates/0/last\":\"i28\",\"/dates/1\":\"o3\",\"/dates/1/weekday\":\"i0\",\"/dates/1/day\":\"i28\",\"/dates/1/last\":\"i28\",\"/dates/2\":\"o3\",\"/dates/2/weekday\":\"i1\",\"/dates/2/day\":\"i1\",\"/dates/2/last\":\"i31\"}") === "[0]");
+test(scheduleDays("{\"\":\"o2\",\"/kind\":\"s6:weekly\",\"/dates\":\"a3\",\"/dates/0\":\"o3\",\"/dates/0/weekday\":\"i6\",\"/dates/0/day\":\"i27\",\"/dates/0/last\":\"i28\",\"/dates/1\":\"o3\",\"/dates/1/weekday\":\"i0\",\"/dates/1/day\":\"i28\",\"/dates/1/last\":\"i28\",\"/dates/2\":\"o3\",\"/dates/2/weekday\":\"i1\",\"/dates/2/day\":\"i1\",\"/dates/2/last\":\"i31\"}") === "[2]");
+test(scheduleDays("{\"\":\"o3\",\"/kind\":\"s6:weekly\",\"/weekdays\":\"a2\",\"/weekdays/0\":\"i0\",\"/weekdays/1\":\"i6\",\"/dates\":\"a3\",\"/dates/0\":\"o3\",\"/dates/0/weekday\":\"i6\",\"/dates/0/day\":\"i27\",\"/dates/0/last\":\"i28\",\"/dates/1\":\"o3\",\"/dates/1/weekday\":\"i0\",\"/dates/1/day\":\"i28\",\"/dates/1/last\":\"i28\",\"/dates/2\":\"o3\",\"/dates/2/weekday\":\"i1\",\"/dates/2/day\":\"i1\",\"/dates/2/last\":\"i31\"}") === "[0,1]");
+test(scheduleDays("{\"\":\"o2\",\"/kind\":\"s8:interval\",\"/dates\":\"a3\",\"/dates/0\":\"o3\",\"/dates/0/weekday\":\"i6\",\"/dates/0/day\":\"i27\",\"/dates/0/last\":\"i28\",\"/dates/1\":\"o3\",\"/dates/1/weekday\":\"i0\",\"/dates/1/day\":\"i28\",\"/dates/1/last\":\"i28\",\"/dates/2\":\"o3\",\"/dates/2/weekday\":\"i1\",\"/dates/2/day\":\"i1\",\"/dates/2/last\":\"i31\"}") === "[]");
+test(scheduleDays("{}") === "[]");
+test(scheduleBusy("{\"\":\"o2\",\"/kind\":\"s8:interval\",\"/statuses\":\"a2\",\"/statuses/0\":\"s9:completed\",\"/statuses/1\":\"s7:waiting\"}") === true);
+test(scheduleBusy("{\"\":\"o2\",\"/kind\":\"s8:interval\",\"/statuses\":\"a1\",\"/statuses/0\":\"s9:completed\"}") === false);
+test(scheduleBusy("{\"\":\"o2\",\"/kind\":\"s5:daily\",\"/statuses\":\"a1\",\"/statuses/0\":\"s7:running\"}") === false);
 test(scheduleSource("{\"\":\"o0\"}") === true);
 test(scheduleSource("{\"\":\"o1\",\"/kind\":\"z\"}") === false);
 test(scheduleSource("{\"\":\"o1\",\"/repo\":\"z\"}") === false);
@@ -2715,6 +2723,7 @@ function main(op: string, value: string): void {
     else if (op === "scheduleDue") { console.log(scheduleDue(value)); }
     if (op === "scheduleTrigger") { console.log(scheduleTrigger(value)); }
     if (op === "scheduleContinues") { console.log(scheduleContinues(value)); }
+    if (op === "scheduleDays") { console.log(scheduleDays(value)); }
     if (op === "scheduleBusy") { console.log(scheduleBusy(value)); }
     if (op === "scheduleSource") { console.log(scheduleSource(value)); }
     if (op === "scheduleTask") { console.log(scheduleTask(value)); }

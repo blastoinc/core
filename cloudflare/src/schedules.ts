@@ -1,5 +1,5 @@
 // Shared wire format and clock rules with blasto_node/schedules.py.
-import { allows, ask, textKinds } from "./blasto-policy"
+import { allows, ask, textKinds, verdict } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import { hasPermission, type User } from "./rbac"
 import { Reject } from "./trust"
@@ -23,12 +23,13 @@ function text(value: unknown) {
   return value.trim()
 }
 
-function onDay(trigger: Data, date: number) {
-  const day = new Date(date)
-  if (trigger.kind === "weekly") return (trigger.weekdays ?? [trigger.weekday ?? 1]).includes(day.getUTCDay())
-  // A shorter month runs on its last day.
-  return trigger.kind !== "monthly" ||
-    day.getUTCDate() === Math.min(trigger.day, new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth() + 1, 0)).getUTCDate())
+/** The candidate dates the policy runs this trigger on. */
+function runDays({ kind, weekday, weekdays, day }: Data, dates: number[]) {
+  return verdict<number[]>("scheduleDays", { kind, weekday, weekdays, day, dates: dates.map(ms => {
+    const date = new Date(ms)
+    return { weekday: date.getUTCDay(), day: date.getUTCDate(),
+      last: new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate() }
+  }) }).map(index => dates[index])
 }
 
 export function nextRun(trigger: Data, now: number, since = now) {
@@ -47,9 +48,8 @@ export function nextRun(trigger: Data, now: number, since = now) {
   }
   const day = 86400000, [hour, minute] = trigger.time.split(":").map(Number)
   const today = Math.floor(wall(now) / day) * day
-  const last = today + (trigger.kind === "monthly" ? 93 : trigger.kind === "weekly" ? 16 : 3) * day
-  for (let date = today; date <= last; date += day) {
-    if (!onDay(trigger, date)) continue
+  const span = trigger.kind === "monthly" ? 93 : trigger.kind === "weekly" ? 16 : 3
+  for (const date of runDays(trigger, Array.from({ length: span + 1 }, (_, i) => today + i * day))) {
     const target = date + (hour * 60 + minute) * 60000
     const matches = [target - day, target, target + day].map(ms => target + ms - wall(ms))
       .filter(ms => wall(ms) === target)
@@ -120,8 +120,8 @@ export function fire(state: Data, record: Data, now: number, manual: boolean, su
     if (!record || !allows("scheduleDue", { status: record.status, next: Date.parse(record.next_run_at), now })) return
     const following = nextRun(record.trigger, now, Date.parse(record.next_run_at))
     // A short interval must not pile up work behind a slow or missing worker.
-    const last = state.queues?.[record.project]?.[record.last_run?.job_id]
-    const busy = allows("scheduleBusy", { kind: record.trigger.kind, status: last?.status ?? "" })
+    const jobs = Object.values<Data>(state.queues?.[record.project] ?? {}).filter(job => job.schedule_id === record.id)
+    const busy = allows("scheduleBusy", { kind: record.trigger.kind, statuses: [...new Set(jobs.map(job => job.status))] })
     if (!busy) record.run_count = (record.run_count ?? 0) + 1
     record.next_run_at = following
     if (!continues(record, following)) Object.assign(record, { status: "paused", next_run_at: null, ended_at: stamp(now) })

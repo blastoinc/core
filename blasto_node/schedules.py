@@ -137,8 +137,9 @@ def fire(state, record, now, manual, submit):
         due = datetime.fromisoformat(record["next_run_at"].replace("Z", "+00:00")).timestamp()
         following = next_run(record["trigger"], now, due)
         # A short interval must not pile up work behind a slow or missing worker.
-        last = state["queues"][record["project"]].get((record["last_run"] or {}).get("job_id")) or {}
-        busy = record["trigger"]["kind"] == "interval" and last.get("status") in ("waiting", "running")
+        busy = record["trigger"]["kind"] == "interval" and any(
+            job.get("schedule_id") == record["id"] and job["status"] in ("waiting", "running")
+            for job in state["queues"][record["project"]].values())
         if not busy:
             record["run_count"] = record.get("run_count", 0) + 1
         record["next_run_at"] = following

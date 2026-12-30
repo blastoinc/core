@@ -1,7 +1,7 @@
 // Scheduled task rules. src/schedules.ts computes run times and stores the records.
 import {
     parsed, text, yes, given, unset, isText, isRecord, filled, trimmed, alnum, numeric, choice, onlyTexts,
-    optionalText, listOf, isNull, methodOf, pathOf, quoted, whole, isList, isWhole, item, units, within
+    optionalText, listOf, listHas, isNull, methodOf, pathOf, quoted, whole, isList, isWhole, item, units, within
 } from "./facts.blasto";
 
 /// An action under /api/v1/schedules. Unknown requests have no action.
@@ -80,6 +80,36 @@ export function scheduleTrigger(value: string): boolean {
     return kind === "daily" || !given(m, "/day") || within(m, "/day", 1, 31);
 }
 
+/// The dates a daily, weekly or monthly schedule runs on, as positions in the list of candidates.
+/// Each candidate has its weekday, its day of the month and the last day of that month.
+export function scheduleDays(value: string): string {
+    const m = parsed(value);
+    const kind = text(m, "/kind");
+    let found = "";
+    for (let i: i64 = 0; i < units(m, "/dates"); i++) {
+        const date = item("/dates", i);
+        const weekday = whole(m, date + "/weekday", 7);
+        const last = whole(m, date + "/last", 0);
+        let runs = kind === "daily";
+        if (kind === "weekly") {
+            runs = isList(m, "/weekdays") ? listsDay(m, weekday) : whole(m, "/weekday", 1) === weekday;
+        } else if (kind === "monthly") {
+            // A shorter month runs on its last day.
+            const wanted = whole(m, "/day", 1);
+            runs = whole(m, date + "/day", 0) === (wanted > last ? last : wanted);
+        }
+        if (runs) { found = found + (found === "" ? "" : ",") + `${i}`; }
+    }
+    return "[" + found + "]";
+}
+
+export function listsDay(m: Map<string,string>, day: i64): boolean {
+    for (let i: i64 = 0; i < units(m, "/weekdays"); i++) {
+        if (whole(m, item("/weekdays", i), 8) === day) { return true; }
+    }
+    return false;
+}
+
 /// Whether a schedule goes on. The next deadline must not pass the end date, and the limit counts due runs.
 /// A malformed end refuses the schedule.
 export function scheduleContinues(value: string): boolean {
@@ -89,10 +119,10 @@ export function scheduleContinues(value: string): boolean {
     return unset(m, "/limit") || (within(m, "/limit", 1, 100000) && whole(m, "/runs", 0) < whole(m, "/limit", 0));
 }
 
-/// An interval skips a deadline while its last job still waits or runs, so work never piles up.
+/// An interval skips a deadline while one of its jobs still waits or runs, so work never piles up.
 export function scheduleBusy(value: string): boolean {
     const m = parsed(value);
-    return text(m, "/kind") === "interval" && choice(m, "/status", "waiting running");
+    return text(m, "/kind") === "interval" && (listHas(m, "/statuses", "waiting") || listHas(m, "/statuses", "running"));
 }
 
 export function scheduleSource(value: string): boolean {

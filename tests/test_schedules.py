@@ -186,6 +186,11 @@ class ScheduleTests(unittest.TestCase):
         # The first job still waits, so this deadline is skipped and does not count.
         self.assertEqual(self.tick(item), [])
         self.assertEqual(self.api(path)["schedule"]["run_count"], 1)
+        # A failed manual run does not hide the job that still waits.
+        self.api(path, dict(task=dict(prompt="Check", provider="missing")), method="PATCH")
+        self.assertEqual(self.api(path + "/run", {})["run"]["status"], "failed")
+        self.api(path, dict(task=BODY["task"]), method="PATCH")
+        self.assertEqual(self.tick(item), [])
         self.finish()
         self.api(path + "/run", {})
         self.finish()
