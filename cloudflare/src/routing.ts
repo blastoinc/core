@@ -109,7 +109,7 @@ const families: [string, RegExp][] = [
   ["Claude", /claude|anthropic|haiku|sonnet|opus/i],
   ["Codex / OpenAI", /codex|openai|gpt|\bo[1-9]\b/i],
   ["Grok", /grok|\bxai\b/i],
-  ["Gemini", /gemini|gemma|google|fable/i],
+  ["Gemini", /gemini|gemma|google/i],
   ["DeepSeek", /deepseek/i],
   ["Mistral", /mistral|codestral|devstral/i],
   ["Qwen", /qwen/i],

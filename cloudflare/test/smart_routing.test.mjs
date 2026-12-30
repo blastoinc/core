@@ -74,7 +74,7 @@ test("The catalog lists models, tiers and cost rules", () => {
   assert.deepEqual([claude.connected, codex.connected, claude.default_model], [false, true, "own"])
   assert.deepEqual(claude.models.map(m => [m.model, m.tiers]),
     [["own", []], ["haiku", ["low"]], ["sonnet", ["medium"]], ["opus", ["high"]],
-      ["claude-haiku-5-5", []], ["claude-sonnet-5-6", []], ["claude-opus-5-5", []], ["claude-opus-5-6", []]])
+      ["claude-haiku-5-5", []], ["claude-sonnet-5-6", []], ["claude-opus-5-5", []], ["claude-fable-5-2", []], ["claude-opus-5-6", []]])
   assert.deepEqual(codex.models.map(m => [m.model, m.tiers]),
     [["gpt-6-luna", ["low"]], ["gpt-6.2-sol", ["medium", "high"]], ["gpt-6.3-astra", []]])
   assert.deepEqual(claude.models[1], { model: "haiku", tiers: ["low"], family: "Claude", speed: "fast", allowed: true,
