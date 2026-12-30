@@ -121,8 +121,8 @@ class SSOTests(unittest.TestCase):
         def request(method, path, data=None, cookie=""):
             return fleet.handle(method, path, data or {}, "", base, cookie, origin=base)
 
-        with patch.dict("os.environ", BLASTO_INVITE_CODES="TEST", CORE_API_TOKEN="", GITHUB_CLIENT_ID=""):
-            owner = request("POST", "/auth/setup", dict(invite_code="TEST", username="admin", password="test"))[2].split(";")[0]
+        with patch.dict("os.environ", BLASTO_SETUP_CODE="TEST", CORE_API_TOKEN="", GITHUB_CLIENT_ID=""):
+            owner = request("POST", "/auth/setup", dict(setup_code="TEST", username="admin", password="test"))[2].split(";")[0]
         self.assertFalse(request("GET", sso.PREFIX+"providers")["sso_broker_enabled"])
         with self.assertRaises(Denied):
             request("GET", sso.ADMIN)

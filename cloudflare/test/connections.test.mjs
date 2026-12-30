@@ -5,7 +5,7 @@ import test from "node:test"
 // Use Wrangler's local runtime and bundler. Watch SQLite for writes even when a GET
 // is the very first request or follows a buffered heartbeat.
 const wrangler = createRequire(import.meta.resolve("wrangler"))
-import { Miniflare } from "./licensed.mjs"
+import { Miniflare } from "./harness.mjs"
 import { alias } from "./fixtures/sql.mjs"
 import "./fixtures/program.mjs"
 import { faultBlastoOps, watchBlastoOps } from "./fixtures/blasto_fault.mjs"
@@ -37,7 +37,7 @@ const script = buildSync({
 function worker(t, bindings = {}, outboundService = () => Response.error()) {
   const mf = new Miniflare({
     script, modules: true, compatibilityDate: "2026-01-01", outboundService,
-    bindings: { BLASTO_INVITE_CODES: "TEST", CORE_API_TOKEN: "admin", ...bindings },
+    bindings: { CORE_API_TOKEN: "admin", ...bindings },
     durableObjects: { CORE_STATE: { className: "CheckedState", useSQLite: true } },
   })
   t.after(() => mf.dispose())
@@ -162,7 +162,7 @@ test("GitHub OAuth callback is read-only until POST and repository selection use
   assert.equal(calls.at(-1)[1], "Bearer personal-token")
 
   // Owner sign-in with GitHub is configured in the owner setup (legacy env sign-in is gone).
-  await request("/auth/setup", { username: "owner", password: "owner-password", invite_code: "TEST", setup_token: "admin",
+  await request("/auth/setup", { username: "owner", password: "owner-password", setup_code: "admin",
     github: { id: "client", secret: "client-secret", user: "tester" } })
   const login = await request("/auth/github/login", {}, { status: 302, token: "" })
   const loginState = new URL(login.headers.get("location")).searchParams.get("state")
@@ -204,7 +204,7 @@ test("Owner GitHub sign-in callbacks preserve the vault and use a POST to consum
     if (req.url.endsWith("/access_token")) return Response.json({ access_token: "sign-in-token" })
     return Response.json({ id: 1, login: "tester" })
   })
-  await request("/auth/setup", { username: "owner", password: "owner-password", invite_code: "TEST", setup_token: "admin",
+  await request("/auth/setup", { username: "owner", password: "owner-password", setup_code: "admin",
     github: { id: "app", secret: "app-secret", user: "tester" } })
   const login = await request("/auth/github/login", {}, { status: 302, token: "" })
   const state = new URL(login.headers.get("location")).searchParams.get("state")

@@ -1,4 +1,6 @@
 import trust from "../../blasto_node/trust.json"
+import { setupMode } from "./auth"
+import type { Env } from "./index"
 import type { Config } from "./storage"
 
 // Setup choices shared by every Blasto service. Other db_backends stay supported.
@@ -27,11 +29,15 @@ export const metadata = {
     shared_spaces: true, vibe_bot_activity: true,
     remote_desktop_control: true, onepassword_connector: true, core_secrets_vault: true,
     remote_credential_fill: true, remote_webauthn_bridge: true,
-    invite_only_signup: true, invite_codes: true,
+    invite_only_signup: false, invite_codes: false, waitlist: false, waitlist_enabled: false,
     sso_broker: true, guided_setup: true, cloudflare_email: true, multi_provider_email: true,
     password_reset: true, email_verification: true, job_wait: true,
   },
 } as const
+
+/** What Core reports about itself, with whether claiming this instance needs the operator's setup code. */
+export const discovery = (env: Env, host: string) => ({ ...metadata,
+  capabilities: { ...metadata.capabilities, setup_code_required: setupMode(env, host) !== "open" } })
 
 // The standard setup choice for a configuration, or its backend name.
 export function databaseChoice({ database, dialect }: Partial<Config>) {

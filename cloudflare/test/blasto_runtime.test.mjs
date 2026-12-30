@@ -4,7 +4,7 @@ import { buildSync, build } from "esbuild"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Miniflare } from "./licensed.mjs"
+import { Miniflare } from "./harness.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
 const hex = {

@@ -1,6 +1,6 @@
-import { failure as signupFailure, redeem, type SignupEnv } from "./signup"
+import { t } from "./i18n"
 import type { Language } from "./languages"
-import { allows, decide, verdict } from "./blasto-policy"
+import { allows, decide, holds, verdict } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import { address, issue, type MailState, type Notify } from "./email"
 import type { Fleet } from "./fleet"
@@ -225,17 +225,56 @@ function providers(data: Data, owner: Owner | null) {
 const fail = (status: number) => new Response(null, { status })
 const success = (cookie: string) => Response.json({}, { headers: { "Set-Cookie": cookie, "Cache-Control": "no-store" } })
 
+interface SetupEnv {
+  CORE_API_TOKEN?: string
+  FOREMAN_API_TOKEN?: string
+  BLASTO_SETUP_CODE?: string
+  BLASTO_LOCAL_MODE?: string
+  GITHUB_CLIENT_ID?: string
+  GITHUB_CLIENT_SECRET?: string
+  ALLOWED_GITHUB_USERS?: string
+}
+
+// An older deployment protected by GitHub sign-in through environment variables.
+export const legacyGithub = (env: SetupEnv) =>
+  !!(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET && env.ALLOWED_GITHUB_USERS)
+
+/** The operator's own codes. Either one lets a person claim an instance that has no owner. */
+const setupCodes = (env: SetupEnv) =>
+  [env.CORE_API_TOKEN || env.FOREMAN_API_TOKEN, env.BLASTO_SETUP_CODE].map(code => code?.trim()).filter(code => !!code) as string[]
+
+const setupFacts = (env: SetupEnv, host: string) => ({ setup_code: !!setupCodes(env).length, legacy: legacyGithub(env),
+  local: env.BLASTO_LOCAL_MODE === "true" && holds("host", host) })
+
+/** Whether claiming this instance is open, needs a code or waits for the operator to set one. */
+export const setupMode = (env: SetupEnv, host: string) =>
+  decide("setupMode", setupFacts(env, host)) as "open" | "code" | "missing"
+
+/** Apps from before setup codes send the code as setup_token or as an invite code. */
+function codeMatches(env: SetupEnv, data: Data) {
+  const given = [data.setup_code, data.setup_token, data.invite_code, data.inviteCode]
+    .flatMap(code => typeof code === "string" && code.trim() ? [code.trim()] : [])
+  let found = false
+  for (const code of setupCodes(env)) for (const entry of given) if (equal(entry, code)) found = true
+  return found
+}
+
 export async function account(fleet: Fleet, owner: Owner | null, path: string, method: string, data: Data,
-                              signed: boolean, admin: boolean, setupToken?: string, legacy = false, notify?: Notify,
-                              env: SignupEnv = {}, lang: Language = "en", current?: Session | null) {
-  const gate = decide("accountGate", { method, path, signed, owner: !!owner, setup_token: !!setupToken, legacy,
-    token_matches: path === "/auth/setup" && !!setupToken && typeof data.setup_token === "string" && equal(data.setup_token, setupToken) })
+                              signed: boolean, { env = {}, host = "" }: { env?: SetupEnv, host?: string } = {}, notify?: Notify,
+                              lang: Language = "en", current?: Session | null) {
+  const gate = decide("accountGate", { method, path, signed, owner: !!owner,
+    ...(path === "/auth/setup" && { ...setupFacts(env, host), code_matches: codeMatches(env, data) }) })
   if (gate === "settings" && owner) {
     const { username, github, access, token } = owner
     return Response.json({ username, github: github && { id: github.id, user: github.user }, access, token: !!token },
       { headers: { "Cache-Control": "no-store" } })
   }
   if (/^\d+$/.test(gate)) return fail(Number(gate))
+  if (/^\d+ /.test(gate)) {
+    const [status, error] = gate.split(" ")
+    return Response.json({ ok: false, api_version: "1", error, message: t(error.toLowerCase() as Parameters<typeof t>[0], lang), locale: lang },
+      { status: Number(status), headers: { "Cache-Control": "no-store" } })
+  }
   // Recheck after asynchronous crypto. No await between comparison and SQLite write.
   const save = (next: Owner) => {
     if (JSON.stringify(fleet.get("owner")) !== JSON.stringify(owner)) return false
@@ -244,16 +283,12 @@ export async function account(fleet: Fleet, owner: Owner | null, path: string, m
   }
   if (gate === "logout" && current) endSessions(fleet, (s) => s.sid === current.sid)
   if (gate === "logout") return clearSession(Response.json({}, { headers: { "Cache-Control": "no-store" } }))
-  let inviteCode = ""
-  if (gate === "setup") {
-    const raw = data.invite_code || data.inviteCode
-    inviteCode = typeof raw === "string" ? raw.trim().toUpperCase() : ""
-    if (!inviteCode) return signupFailure(400, "INVITE_REQUIRED", lang, "signup_required")
-  } else if (gate === "login") {
+  if (gate === "login") {
     const user = await authenticate(fleet, data.username || data.email, data.password)
     if (!user || !owner) return fail(401)
     if (user.id === OWNER_ID) notify?.(owner, "security_alert", "New password login to Blasto Core.")
     return success((await startSession(fleet, user.id, ["pwd"], current)).cookie)
+  } else if (gate === "setup") { // nothing else to check
   } else if (!owner) return fail(401)
   else if (gate === "providers") {
     if (!save({ ...owner, ...providers(data, owner) })) return fail(409)
@@ -271,8 +306,6 @@ export async function account(fleet: Fleet, owner: Owner | null, path: string, m
   let verification
   if (!owner) {
     next.email = address(data.email) || address(username) || address(next.access?.email)
-    const error = await redeem(env, inviteCode, username, next.email || "", lang)
-    if (error) return error
     if (next.email) verification = await issue(next, "email_verification")
   } else {
     delete next.password_reset
@@ -295,8 +328,3 @@ export async function account(fleet: Fleet, owner: Owner | null, path: string, m
   }
   return success(setCookie(SESSION_COOKIE, await session(next), SESSION_S))
 }
-
-
-// An older deployment protected by GitHub sign-in through environment variables.
-export const legacyGithub = (env: { GITHUB_CLIENT_ID?: string; GITHUB_CLIENT_SECRET?: string; ALLOWED_GITHUB_USERS?: string }) =>
-  !!(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET && env.ALLOWED_GITHUB_USERS)

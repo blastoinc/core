@@ -42,14 +42,13 @@
     "d1_scope": "Core only. New installs run the other services on MySQL.",
     "container_env": {
       "core": ["BLASTO_DATABASE", "MYSQL_URL", "CF_ACCOUNT_ID", "D1_DATABASE_ID", "CF_API_TOKEN"],
-      "admin": ["STORAGE_BACKEND=mysql", "DATABASE_URL"],
       "bots": ["STORAGE_BACKEND=mysql", "DATABASE_URL"],
       "pulse": ["STORAGE_BACKEND=mysql", "DATABASE_URL"],
       "command-center": ["STORAGE_BACKEND=mysql", "DATABASE_URL"],
       "vibe": ["VIBE_DATABASE=mysql", "VIBE_DATABASE_URL"]
     },
-    "service_prefixes": ["CORE", "ADMIN", "BOTS", "PULSE", "COMMAND_CENTER", "VIBE"],
-    "databases": ["core", "admin", "bots", "pulse", "command_center", "vibe"]
+    "service_prefixes": ["CORE", "BOTS", "PULSE", "COMMAND_CENTER", "VIBE"],
+    "databases": ["core", "bots", "pulse", "command_center", "vibe"]
   },
   "core_data": {
     "cloudflare": "The selected database keeps checkpoint records in foreman_checkpoints and nothing else. The ForemanState Durable Object keeps queues, leases, settings and accounts. The Worker never copies its fleet or health data to the database.",

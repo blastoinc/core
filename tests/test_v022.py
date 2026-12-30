@@ -17,6 +17,8 @@ from test_runner import RepoTestCase
 from test_ui import serve
 
 from blasto_node import JobRecord, Task, auth
+from blasto_node.i18n import t
+from blasto_node.fleet import Fleet
 from blasto_node.sources import digest
 from blasto_node.ui import HTML, format_quota_reset
 
@@ -27,7 +29,7 @@ class ProjectTests(RepoTestCase):
 
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.dict(os.environ, BLASTO_INVITE_CODES="TEST", FOREMAN_API_TOKEN="offline-test"))
+        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="offline-test"))
         self.local = self.runner({"fake": test_fleet.agent("pass")})
         self.url = serve(self, test_fleet.server(self.local, port=0))
 
@@ -319,50 +321,95 @@ class ProjectTests(RepoTestCase):
         self.assertEqual(response.status, status, path)
         return response.headers, body
 
-    def test_form_invite(self):
+    def test_form_setup(self):
         from urllib.parse import urlencode
 
         with contextlib.closing(HTTPConnection(urlsplit(self.url).netloc, timeout=3)) as conn:
-            data = dict(username="sam", password=secrets.token_hex(), setup_token="offline-test", inviteCode="test")
+            data = dict(username="sam", password=secrets.token_hex(), setup_code="offline-test")
             conn.request("POST", "/auth/setup", urlencode(data),
                          {"Origin": self.url, "Content-Type": "application/x-www-form-urlencoded"})
             self.assertEqual(conn.getresponse().status, 200)
 
-    def test_invite_gate(self):
-        from io import BytesIO
-        from urllib.error import HTTPError
-
+    def test_setup_code(self):
         login = dict(username="sam", password=secrets.token_hex())
-        setup = dict(login, setup_token="offline-test")
-        with patch.dict(os.environ, BLASTO_INVITE_CODES="", BLASTO_INVITE_SERVICE_SECRET="",
-                        ADMIN_API_URL="https://admin.test/"), \
-                patch("blasto_node.signup.exchange") as exchange:
+
+        def refused(data, status, error, path="/auth/setup", lang="en"):
+            body = json.loads(self.request(path, data=login | data, status=status)[1])
+            self.assertEqual((body["ok"], body["api_version"], body["error"], body["locale"]), (False, "1", error, lang))
+            self.assertEqual(body["message"], t(error.lower(), lang))
+
+        def required():
+            return json.loads(self.request("/api/capabilities")[1])["capabilities"]["setup_code_required"]
+
+        # Nobody set a code, so nobody can claim this address, not even with an old invite code.
+        with patch.dict(os.environ, FOREMAN_API_TOKEN="", BLASTO_SETUP_CODE="  ", BLASTO_INVITE_CODES="OLD"):
+            self.assertIn('data-mode="unconfigured"', self.request("/")[1])
+            self.assertTrue(required())
             for path in ("/auth/setup", "/api/auth/password"):
-                _, body = self.request(path, data=setup, status=400)
-                self.assertEqual(json.loads(body)["error"], "INVITE_REQUIRED")
-            _, body = self.request("/auth/setup", data=dict(setup, invite_code="TEST"), status=503)
-            self.assertEqual(json.loads(body)["error"], "INVITE_SERVICE_UNAVAILABLE")
-            exchange.assert_not_called()
-            os.environ["BLASTO_INVITE_SERVICE_SECRET"] = "fixture"
-            for status in (401, 503, 429):
-                exchange.side_effect = HTTPError("https://admin.test", status, "", {}, BytesIO())
-                _, body = self.request("/auth/setup", data=dict(setup, invite_code="TEST"),
-                                       status=429 if status == 429 else 503)
-                expected = "RATE_LIMITED" if status == 429 else "INVITE_SERVICE_UNAVAILABLE"
-                self.assertEqual(json.loads(body)["error"], expected)
-            for reason in ("INVALID", "EXPIRED", "REVOKED", "EXHAUSTED"):
-                status = 404 if reason == "INVALID" else 410
-                error = dict(ok=False, api_version="1", error="INVITE_" + reason, message="Rejected", locale="en")
-                exchange.side_effect = HTTPError("https://admin.test", status, "", {}, BytesIO(json.dumps(error).encode()))
-                _, body = self.request("/auth/setup", data=dict(setup, invite_code=reason), status=status)
-                self.assertEqual(json.loads(body), error)
-            exchange.reset_mock(side_effect=True)
-            exchange.return_value = dict(ok=True, api_version="1", data=dict(redeemed=True))
-            self.request("/api/auth/password", data=dict(setup, inviteCode=" test "))
-            self.request("/auth/login", data=login)
-            exchange.assert_called_once_with("https://admin.test/api/v1/invites/redeem",
-                                             dict(code="TEST", email="", username="sam", product="core"),
-                                             headers={"X-Blasto-Service-Secret": "fixture"})
+                refused(dict(setup_code="", invite_code="OLD"), 503, "SETUP_CODE_NOT_CONFIGURED", path)
+            # Local mode opens this computer only, and never a deployment behind GitHub sign-in.
+            with patch.dict(os.environ, BLASTO_LOCAL_MODE="true"):
+                self.assertIn('data-mode="setup"', self.request("/")[1])
+                self.assertFalse(required())
+                fleet = Fleet(self.tmp / "open")
+                status, _, cookie = fleet.handle("POST", "/auth/setup", dict(login), "", self.url, origin=self.url, loopback=True)
+                self.assertEqual((status, bool(cookie)), (200, True))
+                with patch.dict(os.environ, GITHUB_CLIENT_ID="id", GITHUB_CLIENT_SECRET="secret", ALLOWED_GITHUB_USERS="sam"):
+                    self.assertTrue(required())
+        with patch.dict(os.environ, BLASTO_SETUP_CODE=" long-code ", BLASTO_LOCAL_MODE="true"):
+            self.assertIn('data-mode="protected"', self.request("/")[1])  # a set code still counts
+            for data in ({}, dict(setup_code=""), dict(setup_code="wrong"), dict(setup_code=["long-code"]),
+                         dict(setup_code="LONG-CODE")):
+                refused(data, 403, "SETUP_CODE_INVALID")
+            self.request("/auth/setup", data=login | dict(setup_code="long-code"))
+
+    def test_apps_from_before_setup_codes(self):
+        login = dict(username="sam", password=secrets.token_hex())
+        with patch.dict(os.environ, BLASTO_SETUP_CODE="long-code"):
+            for name in ("setup_token", "invite_code", "inviteCode"):
+                self.assertTrue(auth.setup_code_matches({name: " offline-test "}))
+            self.request("/auth/setup", data=login | dict(inviteCode="offline-test"))
+
+    def test_guessing_the_setup_code_is_limited(self):
+        login = dict(username="sam", password=secrets.token_hex())
+        for guess in range(10):
+            self.request("/auth/setup", data=login | dict(setup_code=str(guess)), status=403)
+        self.request("/auth/setup", data=login | dict(setup_code="offline-test"), status=429)
+
+    def test_license_routes_answer_free_without_reading_a_key(self):
+        free = dict(ok=True, api_version="1", mode="free", valid=True, status="active", plan="community", is_comped=False,
+                    is_trial=False, trial_days_remaining=None, expires_at=None, entitlements=dict(products=["*"]),
+                    grace_until=None)
+        secret, machine = secrets.token_hex(), "a" * 64
+        # Settings from before Blasto was free. A deployment that still has them keeps working.
+        old = dict(BLASTO_LICENSE_KEY="old", LICENSE_ED25519_PUBLIC_KEY="broken", LICENSE_TENANT_ID="t1",
+                   LICENSE_OFFLINE_GRACE_HOURS="x", BLASTO_ADMIN_URL="https://admin.test", ADMIN_PUBLIC_URL="https://admin.test",
+                   BLASTO_INVITE_SERVICE_SECRET="old", BLASTO_INVITE_CODES="OLD")
+        with patch.dict(os.environ, old), patch("blasto_node.auth.exchange", side_effect=AssertionError("contacted a server")):
+            self.request("/api/license/status", status=401)
+            self.assertEqual(self.api("license/status"), free)
+            for path in ("activate", "redeem"):
+                self.assertEqual(self.api("license/" + path, dict(license_key=secret, code=secret)), free)
+            self.request("/api/license/other", admin=True, status=404)
+            for number in range(30):  # more than the old free plan allowed at once
+                self.api("tasks/submit", dict(id=f"job-{number}", prompt="work"))
+            node = self.api("nodes/tokens", {})["token"]
+            fleet, = self.tmp.rglob("fleet.json")
+            Fleet(fleet.parent).handle("POST", "/api/nodes/register", dict(
+                node_id="node", providers=["codex"], machine_hash=machine), "Bearer " + node, self.url)
+            Fleet(fleet.parent).handle("POST", "/api/nodes/register", dict(
+                node_id="node", providers=["codex"], machine_hash=["not", "checked"]), "Bearer " + node, self.url)
+        saved = "".join(path.read_text(errors="replace") for path in fleet.parent.rglob("*") if path.is_file())
+        self.assertNotIn(secret, saved)
+        self.assertNotIn("machine_hash", saved)
+
+    def test_the_owner_id_of_an_older_install_changes_nothing(self):
+        """LICENSE_TENANT_ID named the customer for the license. Stored work never belonged to it."""
+        self.api("tasks/submit", dict(id="before", prompt="work"))
+        with patch.dict(os.environ, LICENSE_TENANT_ID="customer-1"):
+            self.assertEqual(self.api("jobs/before")["owner_user_id"], "owner")
+            self.api("tasks/submit", dict(id="during", prompt="work"))
+        self.assertEqual(self.api("jobs/during")["owner_user_id"], "owner")
 
     def test_core_has_no_waitlist_and_leaves_an_earlier_copy_alone(self):
         self.project()
@@ -370,10 +417,10 @@ class ProjectTests(RepoTestCase):
         saved = [dict(id="a", status="pending", email="ana@example.org")]
         fleet.write_text(json.dumps(dict(json.loads(fleet.read_text()), waitlist=saved)))
         capabilities = json.loads(self.request("/api/capabilities")[1])["capabilities"]
-        self.assertTrue(capabilities["invite_codes"])
-        self.assertFalse({"waitlist", "waitlist_enabled"} & set(capabilities))
+        for name in ("invite_only_signup", "invite_codes", "waitlist", "waitlist_enabled"):
+            self.assertIs(capabilities[name], False)
         join = dict(name="Ana", email="ana@example.org")
-        with patch("blasto_node.signup.exchange") as exchange:
+        with patch("blasto_node.auth.exchange") as exchange:
             for path in ("/api/waitlist", "/api/v1/waitlist"):
                 self.request(path, method="OPTIONS", status=404)
                 self.request(path, data=join, status=401)
@@ -386,7 +433,7 @@ class ProjectTests(RepoTestCase):
         self.assertEqual(json.loads(fleet.read_text())["waitlist"], saved)
 
     def test_https_proxy_origin(self):
-        data = dict(username="owner", password=secrets.token_hex(), invite_code="TEST", setup_token="offline-test")
+        data = dict(username="owner", password=secrets.token_hex(), setup_code="offline-test")
         with patch.dict(os.environ, FOREMAN_PUBLIC_URL="https://Dashboard.test:443/"):
             self.request("/auth/setup", data=data, origin="http://dashboard.test", status=403)
             self.request("/auth/setup", data=data, origin="https://dashboard.test:8443", status=403)
@@ -397,8 +444,8 @@ class ProjectTests(RepoTestCase):
         self.assertIn('data-mode="protected"', self.request("/")[1])
         for path in ("state", "auth/me", "events", "openrouter/oauth/callback"):
             self.request("/api/" + path, status=401)
-        self.request("/auth/setup", data=data, status=401)
-        setup = data | dict(invite_code="TEST", setup_token="offline-test")
+        self.request("/auth/setup", data=data, status=403)
+        setup = data | dict(setup_code="offline-test")
         headers, _ = self.request("/auth/setup", data=setup)
         for flag in ("Secure", "HttpOnly", "SameSite=Lax"):
             self.assertIn(flag, headers["Set-Cookie"])
@@ -430,12 +477,12 @@ class ProjectTests(RepoTestCase):
 
     def test_setup_race(self):
         from concurrent.futures import ThreadPoolExecutor
-        with patch.dict(os.environ, FOREMAN_API_TOKEN=""):
-            self.assertIn('data-mode="setup"', self.request("/")[1])
+        with patch.dict(os.environ, FOREMAN_API_TOKEN="", BLASTO_SETUP_CODE="TEST"):
+            self.assertIn('data-mode="protected"', self.request("/")[1])
             def claim(name):
                 conn = HTTPConnection(urlsplit(self.url).netloc, timeout=5)
                 with contextlib.closing(conn):
-                    conn.request("POST", "/auth/setup", json.dumps(dict(username=name, password=secrets.token_hex(), invite_code="TEST")),
+                    conn.request("POST", "/auth/setup", json.dumps(dict(username=name, password=secrets.token_hex(), setup_code="TEST")),
                                  {"Origin": self.url, "Content-Type": "application/json"})
                     return conn.getresponse().status
             with ThreadPoolExecutor(2) as pool:
@@ -443,7 +490,7 @@ class ProjectTests(RepoTestCase):
 
     def test_github_login(self):
         github = dict(id="client", secret=secrets.token_hex(), user="Sam")
-        data = dict(username="owner", password=secrets.token_hex(), invite_code="TEST", setup_token="offline-test", github=github)
+        data = dict(username="owner", password=secrets.token_hex(), setup_code="offline-test", github=github)
         cookie = self.request("/auth/setup", data=data)[0]["Set-Cookie"].split(";")[0]
         self.assertNotIn(github["secret"], self.request("/api/auth/settings", cookie)[1])
         for login, status in [("Jo", 302), ("sam", 302)]:
@@ -464,7 +511,7 @@ class ProjectTests(RepoTestCase):
     def test_access(self):
         from cryptography.hazmat.primitives import hashes
         from cryptography.hazmat.primitives.asymmetric import padding, rsa
-        data = dict(username="owner", password=secrets.token_hex(), invite_code="TEST", setup_token="offline-test")
+        data = dict(username="owner", password=secrets.token_hex(), setup_code="offline-test")
         cookie = self.request("/auth/setup", data=data)[0]["Set-Cookie"].split(";")[0]
         access = dict(domain="team.cloudflareaccess.com", aud="app", email="Sam@example.org")
         self.request("/api/auth/providers", cookie, data={"access": access | dict(domain="localhost")}, status=400)

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
-import { Miniflare } from "./licensed.mjs"
+import { Miniflare } from "./harness.mjs"
 
 const url = process.env.MYSQL_TEST_URL
 

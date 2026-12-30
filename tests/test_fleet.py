@@ -273,9 +273,9 @@ class FleetTests(RepoTestCase):
         forever = "public, max-age=31536000, immutable"
         brief = "public, max-age=300, stale-while-revalidate=86400"
         setup = Request(self.url + "/auth/setup", json.dumps({
-            "username": "chris", "password": "owner-password", "invite_code": "TEST", "setup_token": "offline-test",
+            "username": "chris", "password": "owner-password", "setup_code": "offline-test",
         }).encode(), {"Content-Type": "application/json", "Origin": self.url})
-        with patch.dict(os.environ, BLASTO_INVITE_CODES="TEST"), urlopen(setup, timeout=5) as response:
+        with patch.dict(os.environ), urlopen(setup, timeout=5) as response:
             auth = {"Cookie": response.headers["Set-Cookie"].split(";")[0]}
 
         def get(path, **headers):

@@ -112,7 +112,7 @@ class PlainLanguageTests(unittest.TestCase):
     def test_node_setup_and_mail_transport_defaults(self):
         self.assertIn('href="https://blasto.dev/node/#add-machine"', HTML)
         for name in ("mac-arm64.dmg", "mac-x64.dmg", "windows-x64.exe", "linux-x64.AppImage", "linux-x64.deb"):
-            self.assertIn("https://downloads.blasto.dev/node-desktop/latest/Blasto-Node-" + name, HTML)
+            self.assertIn("https://github.com/blastoinc/node-desktop/releases/latest/download/Blasto-Node-" + name, HTML)
         self.assertIn("defaultMailTransport", HTML)
         self.assertIn("config.transport||defaultMailTransport", HTML)
 

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import test from "node:test"
 import { buildSync } from "esbuild"
-import { Miniflare } from "./licensed.mjs"
+import { Miniflare } from "./harness.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
 const script = buildSync({
@@ -66,9 +66,9 @@ test("the stylesheet names every brand font by its content, next to itself", () 
 })
 
 test("pages name their files by content and stay out of every cache with the API", async t => {
-  const get = server(t, { bindings: { BLASTO_INVITE_CODES: "TEST" } })
+  const get = server(t, { bindings: { BLASTO_SETUP_CODE: "TEST" } })
   const setup = await get("/auth/setup", { "Content-Type": "application/json", Origin: "https://core.test" }, "POST",
-    JSON.stringify({ username: "owner", password: "owner-password", invite_code: "TEST", setup_token: "delivery-token" }))
+    JSON.stringify({ username: "owner", password: "owner-password", setup_code: "delivery-token" }))
   const owner = { Cookie: setup.headers.get("Set-Cookie").split(";")[0] }
   for (const [headers, signedIn] of [[{}, false], [owner, true]]) {
     const response = await get("/", headers), page = await response.text()

@@ -3,7 +3,6 @@ import { base as scheduleBase } from "./schedules"
 import { Hub } from "./connectors"
 import { Remote } from "./remote_desktop"
 import { type MailState, type Notify } from "./email"
-import { Licensing } from "./licensing"
 import { databaseConfig, failure } from "./contract"
 import { Storage } from "./storage"
 import { Access } from "./access"
@@ -21,7 +20,6 @@ import { reportedSyncJobs, reviewSyncJob, syncAudit, syncEventHistory, syncJobId
   syncStatuses, syncStops, syncWorkerName } from "./sync_heartbeat"
 
 export class ForemanState extends DurableObject<Env> {
-  claimingOwner = false
   telemetry = new TelemetryWindow()
   hub: Hub
   fleet: Fleet
@@ -29,7 +27,6 @@ export class ForemanState extends DurableObject<Env> {
   browser: BrowserSessions
   updater: Updater
   stack: StackUpdates
-  licensing: Licensing
   // Telemetry changes on every sync, so it stays in memory to save SQLite writes.
   synced = new Map<string, Record<string, unknown>>()
   access: Access
@@ -48,7 +45,6 @@ export class ForemanState extends DurableObject<Env> {
     this.fleet.onGrowth = () => ctx.waitUntil(this.scheduleAlarm(Date.now() + 1000))
     ctx.blockConcurrencyWhile?.(() => this.fleet.loadConnections())
     this.hub = new Hub(this.fleet, env)
-    this.licensing = new Licensing(env, ctx.storage)
     this.browser = new BrowserSessions(this.fleet)
     this.updater = new Updater(env, this.fleet)
     this.stack = new StackUpdates(this.fleet)
@@ -275,10 +271,8 @@ export class ForemanState extends DurableObject<Env> {
       await this.componentUpdates().expire()
       for (const record of this.fleet.schedules()) {
         if (record.status !== "active" || !record.next_run_at || Date.parse(record.next_run_at) > Date.now()) continue
-        const blocked = await this.licensing.gate()
-        this.fleet.license = await this.licensing.periodicStatus()
         const url = new URL(scheduleBase + "/" + record.id + "/run", "https://core.blasto.dev")
-        await this.fleet.schedule(url, "POST", {}, record.owner_user_id, undefined, !!blocked)
+        await this.fleet.schedule(url, "POST", {}, record.owner_user_id)
         this.broadcast(record.project)
       }
     } finally {

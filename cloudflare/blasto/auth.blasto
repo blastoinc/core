@@ -7,7 +7,16 @@ import {
 import { appSurface } from "./identity.blasto";
 import { segment, hasSegment } from "./access.blasto";
 
-/// What an account request does, or the status that refuses it.
+/// Who may claim a new instance. A setup code always counts when the operator set one. Without one, only the
+/// person at the computer may claim it, so an instance on the network never opens to strangers.
+export function setupMode(value: string): string {
+    const m = parsed(value);
+    if (yes(m, "/setup_code")) { return "code"; }
+    // An older deployment protected by GitHub sign-in needs a code before anyone may claim it.
+    return yes(m, "/local") && !yes(m, "/legacy") ? "open" : "missing";
+}
+
+/// What an account request does, or the status and error code that refuse it.
 export function accountGate(value: string): string {
     const m = parsed(value);
     const path = text(m, "/path");
@@ -17,9 +26,9 @@ export function accountGate(value: string): string {
     if (path === "/auth/logout") { return "logout"; }
     if (path === "/auth/setup") {
         if (yes(m, "/owner")) { return "409"; }
-        // An older deployment protected by GitHub sign-in needs a setup token before anyone may claim it.
-        if (!yes(m, "/setup_token")) { return yes(m, "/legacy") ? "401" : "setup"; }
-        return yes(m, "/token_matches") ? "setup" : "401";
+        const mode = setupMode(value);
+        if (mode === "missing") { return "503 SETUP_CODE_NOT_CONFIGURED"; }
+        return mode === "open" || yes(m, "/code_matches") ? "setup" : "403 SETUP_CODE_INVALID";
     }
     if (path === "/auth/login") { return "login"; }
     if (!known) { return "401"; }

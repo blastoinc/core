@@ -20,7 +20,6 @@ from typing import Any
 
 from . import ai_keys, events, host, human, planner
 from .connections import SecretStore
-from .licensing import LicenseManager
 from .models import HELD, JobRecord, ProviderConfig, ProviderResult, QueueConfig, Task, _check_name, transition, with_additions
 from .providers import CodingProvider, ProviderRegistry
 from .providers.base import TaskSecrets, credential_values, execution_env
@@ -253,8 +252,7 @@ class QueueRunner:
             root = legacy
         self.state_root = root  # stays put when a lease gets its own state directory
         self.state = StateStore(root)
-        self.license = LicenseManager(self.state.root)
-        self.licensed = lambda: self.license.status(periodic=True)["valid"]
+        self.allowed = lambda: True  # a worker replaces this with its lease from Core
         self._registry = registry or ProviderRegistry()
         self.providers = {n: self._create(c) for n, c in config.providers.items()}
         self.router = TaskRouter(config, quota_gate)
@@ -353,7 +351,7 @@ class QueueRunner:
 
         self.check(tasks)
         stop = self.state.root / "STOP"
-        if stop.exists() or not self.licensed():
+        if stop.exists() or not self.allowed():
             return []
         schedule = TaskSchedule(tasks, self.state, limit)
         sha = sha or self.resolve_ref()
@@ -411,7 +409,7 @@ class QueueRunner:
             record.generation = previous.generation
             record.human_question = previous.human_question
             record.human_answer = previous.human_answer
-        cancel = _TaskCancel(cancel, lambda: self.state.held(record) or not self.licensed())
+        cancel = _TaskCancel(cancel, lambda: self.state.held(record) or not self.allowed())
         tried: list[str] = []
         try:
             while name := self.router.acquire(task, tried, cancel, reserved):
@@ -460,10 +458,10 @@ class QueueRunner:
 
     def run_provider(self, provider, kind, prompt, worktree, emit, secrets, cancel=None):
         """Apply the same execution and output controls to workers and reviewers."""
-        if not self.licensed():
-            return ProviderResult(ok=False, error="LICENSE_SUSPENDED")
+        if not self.allowed():
+            return ProviderResult(ok=False, error="LEASE_EXPIRED")
         if cancel is None:
-            cancel = _TaskCancel(threading.Event(), lambda: not self.licensed())
+            cancel = _TaskCancel(threading.Event(), lambda: not self.allowed())
         provider = provider.with_secrets(secrets)
         available = secrets.env.keys() & provider.build_env().keys()
         if available:

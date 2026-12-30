@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import test from "node:test"
 import { buildSync } from "esbuild"
-import { Miniflare, Response } from "./licensed.mjs"
+import { Miniflare, Response } from "./harness.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
 const script = buildSync({ entryPoints: ["src/index.ts"], bundle: true, format: "esm", write: false,
@@ -20,7 +20,7 @@ const turn = { api_version: "1", task: "command_center.turn", locale: "en", mode
 async function start(t, reply, keys = { OPENAI_API_KEY: "openai-private", ANTHROPIC_API_KEY: "anthropic-private" }) {
   const calls = []
   const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01",
-    bindings: { BLASTO_INVITE_CODES: "TEST", CORE_API_TOKEN: "admin", ...keys },
+    bindings: { CORE_API_TOKEN: "admin", ...keys },
     outboundService: async request => {
       const body = await request.json()
       calls.push({ url: request.url, key: request.headers.get("Authorization"), body })
@@ -90,7 +90,7 @@ test("Command Center acts as the signed-in person with its client secret", async
   let reply = { text: "I can pause it.", tool: { kind: "bot", action: "pause", id: "b1", input: {}, extra: 1 } }
   const { request, calls } = await start(t, () => reply)
   const sam = { username: "sam", password: randomUUID() }
-  await request("/auth/setup", { username: "boss", password: randomUUID(), invite_code: "TEST", setup_token: "admin" })
+  await request("/auth/setup", { username: "boss", password: randomUUID(), setup_code: "admin" })
   await request("/api/users", { id: "sam", email: "sam@example.org", apps: { command_center: { role: "operator" } }, ...sam })
   const client = async (client_id, app) => {
     const { client_secret } = (await request("/api/admin/sso/clients",

@@ -6,7 +6,7 @@ To install Blasto, use the [Blasto stack installer](https://github.com/blastoinc
 
 **Overall system configuration for Blasto, plus the job engine and worker fleet that run coding agents across your repositories.**
 
-Use the Core dashboard to configure sign-in, users and access, connections and secrets, storage, email, licensing, updates, schedules and guardrails. **Machines** lists the computers that run jobs for Blasto Vibe and Blasto Bots. Coding work is in the **Coding** area of Blasto Vibe and projects are in its **Settings**. Core still runs the jobs and keeps every API, the worker protocol and the CLI.
+Use the Core dashboard to configure sign-in, users and access, connections and secrets, storage, email, updates, schedules and guardrails. **Machines** lists the computers that run jobs for Blasto Vibe and Blasto Bots. Coding work is in the **Coding** area of Blasto Vibe and projects are in its **Settings**. Core still runs the jobs and keeps every API, the worker protocol and the CLI.
 
 **[Start here · Setup walkthrough, architecture, email and mobile pairing](docs/SETUP.md)**
 
@@ -48,7 +48,7 @@ Try the live demo at [core.blasto.dev](https://core.blasto.dev).
 
 ## 60-Second Setup
 
-1. Install Blasto with the [Blasto stack installer](https://github.com/blastoinc/stack-installer). If you deploy by hand, protect first setup with a strong `CORE_API_TOKEN` Worker secret or restrict access until you create the owner at the deployment URL.
+1. Install Blasto with the [Blasto stack installer](https://github.com/blastoinc/stack-installer). If you deploy by hand, choose a long random setup code and save it as the `BLASTO_SETUP_CODE` Worker secret. Core asks for it when you create the owner. For Docker, see [Self-hosting](docs/self-hosting.md#install-with-docker).
 2. In Blasto Vibe, open **Settings → Machines → Add machine** and download Blasto Node for your Mac or Linux computer. In the app, sign in to the Core address that Vibe shows and select **Run jobs on this computer**. The app brings its own worker. The computer also needs Git and a signed-in agent CLI (`codex login` or `claude auth login`).
 
    On a computer without a desktop, install Python 3.11+, Git, the Blasto Core CLI from the compiled Blasto packages and a signed-in agent CLI. Create a token with `POST /api/nodes/tokens`. Run the returned `join_command` **inside the repository you want to change**. It looks like this:
@@ -248,15 +248,9 @@ when moving from `FOREMAN_SECRET_KEY` to `CORE_SECRET_KEY`. For worker registrat
 and watch sync, `BLASTO_NODE_TOKEN` replaces `FOREMAN_NODE_TOKEN` and `AGENT_FOREMAN_TOKEN`.
 Use `CORE_PROVIDERS` to select the providers a worker advertises.
 
-Open `/` on either dashboard and create the single owner with a username, password and invite code. **Without CORE_API_TOKEN the first visitor with a valid invite can claim the deployment.** If set, enter the existing token during setup. Setup locks permanently. Use HTTPS (or localhost for development) for the Secure session cookie. It lasts one day, or seven days after you open another Blasto app. On Python behind a proxy, set `BLASTO_PUBLIC_URL` to the external HTTPS origin.
+Open `/` on either dashboard and create the single owner with a username, a password and your setup code. The code is the value you saved as `BLASTO_SETUP_CODE` or `CORE_API_TOKEN`. Without one, Core refuses setup, except on `localhost` with `BLASTO_LOCAL_MODE=true`. See [the setup code](docs/self-hosting.md#the-setup-code). Setup locks permanently. Use HTTPS (or localhost for development) for the Secure session cookie. It lasts one day, or seven days after you open another Blasto app. On Python behind a proxy, set `BLASTO_PUBLIC_URL` to the external HTTPS origin.
 
-Need an invite? [Join the waitlist](https://blasto.dev/#waitlist). Existing users can sign in and change passwords without a code.
-
-Set `BLASTO_INVITE_SERVICE_SECRET` to the same private value on Admin and Core. Use the Python environment or a Worker secret. Missing or rejected credentials block new signup with HTTP 503. Never expose this value to clients.
-
-Both runtimes accept `invite_code` or `inviteCode` on first setup. Core sends the trimmed uppercase code, username, email and product `core` to `POST /api/v1/invites/redeem` before saving the owner. Each successful redemption consumes one use. Set `ADMIN_API_URL` or `BLASTO_ADMIN_URL` to a trusted Admin origin (default `https://admin.blasto.dev`). For offline tests only, set `BLASTO_INVITE_CODES` to a comma-separated list of reusable codes. This replaces Admin validation and bypasses usage limits, expiration and revocation.
-
-The waitlist belongs to Blasto Admin. Core has no waitlist routes, page or emails. The setup page links to [blasto.dev](https://blasto.dev/#waitlist), which sends requests to Admin.
+Existing users sign in and change passwords without a code. Both runtimes take the code as `setup_code`. Older apps can still send it as `setup_token`, `invite_code` or `inviteCode`. A wrong code returns `403 SETUP_CODE_INVALID`, a missing setting `503 SETUP_CODE_NOT_CONFIGURED`. Core has no invite codes and no waitlist.
 
 During setup or in **Settings → Auth & Security**, optionally enter a GitHub OAuth client ID, secret and one allowed username. Paste the displayed `<origin>/auth/github/callback` into GitHub. Repository credentials are separate. Legacy GitHub sign-in settings are ignored. For Cloudflare Access, enter the team hostname (e.g. `team.cloudflareaccess.com`), application AUD and one allowed email. A valid Access assertion signs you in automatically, even after clearing the dashboard cookie.
 
@@ -397,7 +391,7 @@ your own) and collect reviewable patches, reports and follow-up tasks.
 
 ## Use Standalone or With the Cloudflare Control Plane
 
-Use the `blasto-node` command from the compiled Blasto packages. The licensed Blasto Docker image includes it.
+Use the `blasto-node` command from the compiled Blasto packages. The Docker image `ghcr.io/blastoinc/core` includes it.
 The `blasto` and `agent-foreman` commands remain aliases. Prefer `blasto-node`, because the
 Blasto compiler is also named `blasto` and does not know these commands. Existing Python scripts
 can still import `agent_foreman` or run `python -m agent_foreman`.
@@ -446,7 +440,7 @@ for worker in cloudflare cloudflare/sso-broker cloudflare/oauth-broker cloudflar
 done
 ```
 
-Core also has a second program, `cloudflare/blasto/services`. It sends mail through Cloudflare, Gmail, Microsoft 365, iCloud or your own SMTP server, asks Turnstile about a completed challenge and asks Blasto Admin whether the license still holds. The commands above build and test it too. The compiled host beside it opens each connection and adds the password, key or token, so the program never sees one. It does see the text of a message, which can hold a one-time code. It never prints or logs that text.
+Core also has a second program, `cloudflare/blasto/services`. It sends mail through Cloudflare, Gmail, Microsoft 365, iCloud or your own SMTP server, and asks Turnstile about a completed challenge. The commands above build and test it too. The compiled host beside it opens each connection and adds the password, key or token, so the program never sees one. It does see the text of a message, which can hold a one-time code. It never prints or logs that text.
 
 The SSO broker has a second program too, `cloudflare/sso-broker/blasto/services`. It reads provider settings, public keys and profiles, checks that an app owns its domain, fetches SAML metadata, sends sign-out notices and asks Turnstile. TypeScript still exchanges a sign-in code for tokens and passes SAML responses to the SAML Worker, because a Blasto program never receives a credential.
 
@@ -831,11 +825,16 @@ that does not apply to the task's current status returns 400.
 Execution workers POST to `/api/sync/heartbeat` and acknowledge applied commands
 on their next sync.
 
-## Blasto Core licenses and trials
+## Free and private
 
-All deployments require a signed license and online verification. See the
-[self-hosting guide](docs/self-hosting.md) for activation, grace periods,
-renewal, and migration from shared-secret licenses.
+Blasto Core is free, with no account, license key or usage tracking. Model
+providers, Cloudflare or a MySQL host may still charge you for their services.
+Core sends nothing to Blasto. New versions are on
+[GitHub Releases](https://github.com/blastoinc/core/releases). Report problems and
+ask for features at https://github.com/blastoinc/bugs.
+
+`GET /api/license/status` still answers older apps, always with the same free and
+active status. Settings from the time of licenses are ignored.
 
 ## Updates
 
@@ -871,16 +870,17 @@ that deployments keep them:
 
 | Name | Value |
 | --- | --- |
-| `CORE_RELEASES_TOKEN` | Read-only GitHub token with Contents access to `blastoinc/core`, used to check releases |
+| `CORE_RELEASES_TOKEN` | Optional read-only GitHub token with Contents access to `blastoinc/core`, used to check releases |
 | `CORE_UPDATE_REPO` | `owner/repo` containing your deploy workflow |
 | `CORE_UPDATE_WORKFLOW` | Workflow file (default `deploy-cloudflare.yml`) |
 | `CORE_UPDATE_REF` | Branch to deploy (default `main`) |
 | `CORE_DEPLOY_HOOK_URL` | Cloudflare Deploy Hook URL, used if `CORE_UPDATE_REPO` is not set |
 
-Release checks prefer `CORE_RELEASES_TOKEN`. If that secret is unset, Core uses the GitHub token
-connected in Connections & Secrets for project `default`. Core does not retry the GitHub releases
-API anonymously. Without a usable token, or when the token cannot read `blastoinc/core`,
-`GET /api/update/check` returns an error that names the missing access.
+Release checks contact only GitHub and send nothing that identifies your installation. They need no
+token while the releases of `blastoinc/core` are public. If `CORE_RELEASES_TOKEN` is set, Core uses
+it. Otherwise it asks without a token, and only when GitHub refuses does it ask again with the
+GitHub token connected in Connections & Secrets for project `default`. If GitHub still refuses,
+`GET /api/update/check` returns an error that says what to do.
 
 The workflow method uses the GitHub token connected in Settings, which needs write access to
 Actions in that repository. A deploy hook reports success once the new version is running, and

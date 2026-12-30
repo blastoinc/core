@@ -75,11 +75,11 @@ class TurnstileHelperTests(unittest.TestCase):
 
 class TurnstileFleetTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.dict(os.environ, {"BLASTO_INVITE_CODES": "TEST", "CORE_API_TOKEN": "offline-test"}, clear=True))
+        self.enterContext(patch.dict(os.environ, {"CORE_API_TOKEN": "offline-test"}, clear=True))
         turnstile._hits.clear()
         self.fleet = Fleet(self.enterContext(tempfile.TemporaryDirectory()))
         self.owner = {"username": "boss", "password": secrets.token_hex()}
-        self.call("/auth/setup", {**self.owner, "invite_code": "TEST", "setup_token": "offline-test"})
+        self.call("/auth/setup", {**self.owner, "setup_code": "offline-test"})
 
     def call(self, path, data=None, cookie="", method=None, bearer=""):
         return self.fleet.handle(method or ("GET" if data is None else "POST"), path, data or {},
@@ -191,7 +191,7 @@ class TurnstileFleetTests(unittest.TestCase):
 
 class TurnstilePageTests(RepoTestCase):
     def test_login_page_stays_clean_when_disabled(self):
-        self.enterContext(patch.dict(os.environ, {"BLASTO_INVITE_CODES": "TEST", "CORE_API_TOKEN": "offline-test"}))
+        self.enterContext(patch.dict(os.environ, {"CORE_API_TOKEN": "offline-test"}))
         url = serve(self, server(self.runner({"fake": agent("pass")}), port=0))
         from urllib.request import urlopen
         with urlopen(url + "/", timeout=5) as response:

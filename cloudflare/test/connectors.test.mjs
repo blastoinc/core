@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { Miniflare } from "./licensed.mjs"
+import { Miniflare } from "./harness.mjs"
 import { buildSync } from "esbuild"
 import { alias } from "./fixtures/sql.mjs"
 import { connectorHub, messages } from "./fixtures/connector_hub.mjs"

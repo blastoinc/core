@@ -13,8 +13,7 @@ import { contextFailure, contextError, contextPath, contextPeerName, systemConte
 import { mailRoute, notifier, publicMail, recipient, type MailState, type Notify } from "./email"
 import { versioned } from "./assets"
 import { switcher } from "./switcher"
-import { Licensing } from "./licensing"
-import { metadata, failure } from "./contract"
+import { discovery, metadata, failure } from "./contract"
 import { WORKER_STORAGE_RULES } from "./storage_policy"
 import { Storage, checkKey, fileScope } from "./storage"
 import { checkpointKey, latestCheckpoint, saveCheckpoint } from "./state_sync"
@@ -22,8 +21,8 @@ import * as sso from "./sso"
 import * as idp from "./idp"
 import { AI_ROUTE, aiPlan, aiRefusal } from "./ai_route"
 import { Access, CHAT_PATH, chatSetting, isTheme, MFA_COOKIE, savePreference, THEME_PATH, themeCookie, userChatSendMode, userPreferences, userTheme, type Caller } from "./access"
-import { account, cookie, cookieSession, endSessions, equal, hash, legacyGithub, liveSession, sessionCookie, signedIn, type Owner } from "./auth"
-import { decide } from "./blasto-policy"
+import { account, cookie, cookieSession, endSessions, equal, hash, legacyGithub, liveSession, sessionCookie, setupMode, signedIn, type Owner } from "./auth"
+import { ask as rule, decide } from "./blasto-policy"
 import { Refused, hasPermission } from "./rbac"
 import { html, loginPage } from "./ui"
 import { association } from "./well_known"
@@ -131,6 +130,8 @@ export interface Heartbeat {
   telemetry?: Record<string, unknown>
 }
 
+const setupPage = { open: "setup", code: "protected", missing: "unconfigured" }
+
 /** What the request handler needs from the Durable Object it runs in. */
 export interface Host {
   env: Env
@@ -143,12 +144,10 @@ export interface Host {
   browser: BrowserSessions
   updater: Updater
   stack: StackUpdates
-  licensing: Licensing
   telemetry: TelemetryWindow
   synced: Map<string, Record<string, unknown>>
   ready: boolean
   databaseChecked: boolean
-  claimingOwner: boolean
   initialize(): void
   scheduleAlarm(deadline: number): Promise<void>
   wakeSchedules(state?: any): Promise<void>
@@ -209,7 +208,7 @@ export class CoreService {
       const caller = this.host.access.identify(token && digest, bearer, signed) ?? local ?? app?.caller ?? null
       let current = validateUserId(caller?.kind === "service" && request.headers.has("X-Blasto-User-Id")
         ? request.headers.get("X-Blasto-User-Id") : caller?.user.id ?? "owner")
-      if (get && path === "/api/capabilities") return reply(metadata)
+      if (get && path === "/api/capabilities") return reply(discovery(this.host.env, url.hostname))
       const help = path === "/api/help/docs" || path === "/api/help/ask"
       const preferenceUser = help && caller ? caller.user.id : current
       const saved = userPreferences(this.host.fleet, preferenceUser).preferred_language ??
@@ -222,15 +221,11 @@ export class CoreService {
         service: bearer, session, caller, verified, notify }
       if (idp.handles(path)) {
         this.host.initialize()
-        if (post && ["/token", "/introspect"].includes(path)) {
-          const blocked = await (this.host.licensing ??= new Licensing(this.host.env, this.host.ctx.storage)).gate(lang)
-          if (blocked) return blocked
-        }
         return await idp.route(provider, request)
       }
       if (path === "/" || path === "/security") {
         const mode = signed ? "settings" : owner ? (owner.github ? "github" : "login")
-          : apiToken || legacyGithub(this.host.env) ? "protected" : "setup"
+          : setupPage[setupMode(this.host.env, url.hostname)]
         const login = !((signed || local) && path === "/")
         const page = (await versioned(render(login ? loginPage.replace("__MODE__", mode) : html, signed || local ? lang : browser ?? lang)))
           .replace("__TURNSTILE__", siteKey(this.host.env))
@@ -264,7 +259,7 @@ export class CoreService {
       // OAuth providers redirect the browser back here; the callback is bound to its state cookie.
       const oauthCallback = /^\/api\/connections\/oauth\/\w+\/callback$/.test(path)
       const recovery = post && publicMail.includes(path)
-      if (!caller && get && path === "/api/tenants/me" && !owner && !apiToken && !legacyGithub(this.host.env))
+      if (!caller && get && path === "/api/tenants/me" && !owner && setupMode(this.host.env, "") !== "code" && !legacyGithub(this.host.env))
         return tenantRoute({}, request.method, path, {}, current)!
       const viewer = get && path.startsWith("/api/browser/sessions/") && url.searchParams.has("view_token")
       const latest = get && path.match(/^\/api\/state\/checkpoints\/([\w.:-]+)\/latest$/)
@@ -272,21 +267,14 @@ export class CoreService {
       const contextPeer = context && !caller && token && contextPeerName(this.host.fleet, request.method, url, digest)
       if (!admin && !contextPeer && !scoped && !recovery && !checkpoint && !oauthCallback && !viewer && !qrPublic(request.method, path) && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config" || qrHandles(request.method, path))))
         return context ? contextError(401, "unauthorized", t("context_unauthorized", lang)) : refuse(401)
-      // Check for room before the license check-in, the body and the state, which all cost time under load.
+      // Check for room before the body and the state, which cost time under load.
       if (post && caller && path === "/api/intake/telemetry") {
         const wait = this.host.telemetry.admit(current)
         if (wait) return telemetryBusy(wait, lang)
       }
-      if ((intake || !get || /^\/api\/nodes\/.*(claim|heartbeat|complete|register)$/.test(path)) &&
-          !["/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
-            "/api/auth/sso/backchannel-logout", "/api/auth/qr/create", "/api/auth/qr/redeem",
-            "/api/auth/qr/approve"].includes(path)) {
-        const blocked = await (this.host.licensing ??= new Licensing(this.host.env, this.host.ctx.storage)).gate(lang)
-        if (blocked) return blocked
-        this.host.fleet.license = await this.host.licensing.periodicStatus(lang)
-      }
       const form = path === "/auth/setup" && request.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")
-      const body = get || path === "/api/files" || path.startsWith("/api/files/") ? {} :
+      const oldLicense = path.startsWith("/api/license/") // may carry a key that nobody needs any more
+      const body = get || oldLicense || path === "/api/files" || path.startsWith("/api/files/") ? {} :
         context && invoke("contextRoute", request.method + " " + path.slice(contextPath.length + 1)) === "preview" ? await importBody(request) :
         intake ? await intakeBody(request) :
         form ? Object.fromEntries(new URLSearchParams(await request.text())) : JSON.parse((await request.text()) || "{}")
@@ -391,11 +379,8 @@ export class CoreService {
             current, at => this.host.ctx.waitUntil(this.host.scheduleAlarm(at)))
         }
         if (get && path === "/api/app-switcher") {
-          const state = await this.host.licensing.periodicStatus()
-          const headers = { "Cache-Control": "no-store" }
-          if (!state.valid) return Response.json({ code: state.code, renewUrl: state.renewUrl },
-            { status: state.status === "unavailable" ? 503 : 402, headers })
-          return Response.json(switcher(state, this.host.access.users()[current], this.host.env, url.hostname), { headers })
+          return Response.json(switcher(this.host.access.users()[current], this.host.env, url.hostname),
+            { headers: { "Cache-Control": "no-store" } })
         }
         if (path === AI_ROUTE) {
           if (!post) return refuse(405)
@@ -403,7 +388,11 @@ export class CoreService {
           if (plan.status !== 200) return aiRefusal(plan.status, lang)
           return await this.host.fleet.routeAI(body, plan, current, source, lang)
         }
-        if (path.startsWith("/api/license/")) return await this.host.licensing.handle(request.method, path, body, lang)
+        if (oldLicense) {
+          const status = rule("licenseStatus", request.method + " " + path)
+          return new Response(status || null, { status: status ? 200 : 404,
+            headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } })
+        }
         if (Access.handles(path))
           return await this.host.access.handle(caller, request.method, path, body, url.origin, verified)
         if (idp.manages(path)) return await idp.manage(provider, request.method, path, body)
@@ -446,16 +435,8 @@ export class CoreService {
         return await qrRoute(provider, request, body, app?.user ?? caller?.user ?? null, app?.session ?? session, verified)
       }
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/"))) {
-        // Do not consume two invites while concurrent requests await Admin.
-        const claiming = post && path === "/auth/setup"
-        if (claiming && (this.host.claimingOwner || this.host.fleet.get("owner"))) return new Response(null, { status: 409 })
-        if (claiming) this.host.claimingOwner = true
-        try {
-          return await account(this.host.fleet, owner, path, request.method, body, signed, admin, apiToken,
-            legacyGithub(this.host.env), notify, this.host.env, lang, session)
-        } finally {
-          if (claiming) this.host.claimingOwner = false
-        }
+        return await account(this.host.fleet, owner, path, request.method, body, signed,
+          { env: this.host.env, host: url.hostname }, notify, lang, session)
       }
       if (caller && (/^\/api\/(remote-sessions|connectors\/1password)(\/|$)/.test(path) ||
         path === "/api/secrets" && (get || post && "kind" in body) ||
@@ -600,8 +581,6 @@ export class CoreService {
         )
       // Worker status reads advance timers and may schedule the next batch.
       const res = readOnly ? execute() : this.host.ctx.storage.transactionSync(execute)
-      if (res?.ok && post && path === "/api/nodes/register" && typeof body.machine_hash === "string")
-        await this.host.ctx.storage.put("machine-hash", body.machine_hash)
       if (res?.ok && post && /^\/api\/workspaces\/[\w.-]+\/exec$/.test(path) && this.host.env.FOREMAN_WORKSPACE_EXECUTOR) {
         const record = await res.json<Record<string, any>>()
         const result = await executeWorkspaceCommand(record, this.host.env.FOREMAN_WORKSPACE_EXECUTOR)
@@ -650,8 +629,6 @@ export class CoreService {
       return this.legacy(prefix, path, get, post, body, current)
     } catch (e) {
       if (isBlastoRuntimeError(e)) throw e
-      if (e && typeof e === "object" && "response" in e && (e as { response: Response }).response instanceof Response)
-        return (e as { response: Response }).response
       if (e instanceof Reject) return e.response(lang)
       if (trust || schedules || intake) {
         if (e instanceof Refused) return Response.json({ ...e.body, ok: false, api_version: "v1", code: "forbidden",

@@ -10,13 +10,13 @@ from blasto_node.fleet import Denied, Fleet
 
 class SetupEmail(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.dict(os.environ, {"BLASTO_INVITE_CODES": "TEST"}, clear=True))
+        self.enterContext(patch.dict(os.environ, {"BLASTO_SETUP_CODE": "TEST"}, clear=True))
         self.fleet = Fleet(self.enterContext(tempfile.TemporaryDirectory()))
         outbox.clear()
         self.addCleanup(outbox.clear)
         self.email = {"email": "owner@example.org"}
         self.credentials = dict(username="admin", password="initial", **self.email)
-        self.cookie = self.call("/auth/setup", dict(self.credentials, invite_code="TEST"))[2].split(";")[0]
+        self.cookie = self.call("/auth/setup", dict(self.credentials, setup_code="TEST"))[2].split(";")[0]
 
     def call(self, path, data=None, cookie="", method=None):
         base = "https://core.example.org"
@@ -49,7 +49,7 @@ class SetupEmail(unittest.TestCase):
         self.assertTrue(self.call(reset, data)["ok"])
         self.assertEqual(outbox[-1]["kind"], "security_alert")
         bare = Fleet(self.enterContext(tempfile.TemporaryDirectory()))
-        bare.handle("POST", "/auth/setup", dict(username="admin", password="initial", invite_code="TEST"),
+        bare.handle("POST", "/auth/setup", dict(username="admin", password="initial", setup_code="TEST"),
                     "", "https://core.example.org", origin="https://core.example.org")
         missing = bare.handle("POST", forgot, {"email": "owner@example.org"}, "", "https://core.example.org",
                               origin="https://core.example.org")

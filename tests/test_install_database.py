@@ -9,7 +9,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPANIONS = {
-    "admin": ("STORAGE_BACKEND", "DATABASE_URL", "admin?allowPublicKeyRetrieval=true"),
     "bots": ("STORAGE_BACKEND", "DATABASE_URL", "bots?ssl=false"),
     "pulse": ("STORAGE_BACKEND", "DATABASE_URL", "pulse?sslmode=disable"),
     "command-center": ("STORAGE_BACKEND", "DATABASE_URL", "command_center?sslmode=disable"),
@@ -94,6 +93,25 @@ class InstallDatabaseTests(unittest.TestCase):
         self.assertTrue(settings["MINIO_ROOT_PASSWORD"])
         _, services = self.install(env="MINIO_ROOT_USER=cafe\nMINIO_ROOT_PASSWORD=placeholder\n")
         self.assertEqual(services["minio"], {"MINIO_ROOT_USER": "cafe", "MINIO_ROOT_PASSWORD": "placeholder"})
+
+    def test_a_public_install_gets_a_setup_code_and_a_local_one_needs_none(self):
+        settings, services = self.install("--login", env="BLASTO_LICENSE_KEY=old\nADMIN_PUBLIC_URL=https://admin.test\n")
+        self.assertNotIn("BLASTO_SETUP_CODE", settings)
+        self.assertNotIn("admin", services)
+        for name, environment in services.items():
+            with self.subTest(service=name):
+                self.assertFalse([key for key in environment if "LICENSE" in key or "INVITE" in key or key.startswith("ADMIN_")])
+        self.assertEqual(services["bots"]["BLASTO_SETUP_CODE"], "")
+        settings, services = self.install("--domain", "example.org")
+        code = settings["BLASTO_SETUP_CODE"]
+        self.assertGreaterEqual(len(code), 32)
+        self.assertNotEqual(code, settings["CORE_API_TOKEN"])
+        self.assertEqual(settings["BLASTO_LOCAL_MODE"], "false")
+        for name in ("core", "bots", "pulse"):
+            self.assertEqual(services[name]["BLASTO_SETUP_CODE"], code)
+        self.assertEqual(services["vibe"]["VIBE_OWNER_KEY"], code)
+        settings, _ = self.install("--domain", "example.org", env="BLASTO_SETUP_CODE=mine\n")
+        self.assertEqual(settings["BLASTO_SETUP_CODE"], "mine")
 
     def test_d1_is_only_for_core(self):
         settings, services = self.install("--database", "d1", env=D1)

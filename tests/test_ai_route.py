@@ -21,7 +21,7 @@ TURN = {"api_version": "1", "task": "command_center.turn", "locale": "en", "mode
 
 class AIRouteTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.dict(os.environ, {"BLASTO_INVITE_CODES": "TEST", "CORE_API_TOKEN": "offline-test",
+        self.enterContext(patch.dict(os.environ, {"CORE_API_TOKEN": "offline-test",
                                                   "OPENAI_API_KEY": "openai-private", "ANTHROPIC_API_KEY": "anthropic-private"},
                                      clear=True))
         self.fleet = Fleet(self.enterContext(tempfile.TemporaryDirectory()))
@@ -78,8 +78,7 @@ class AIRouteTests(unittest.TestCase):
 
     def test_command_center_acts_as_the_signed_in_person(self):
         sam = {"username": "sam", "password": secrets.token_hex()}
-        self.call("/auth/setup", {"username": "boss", "password": secrets.token_hex(), "invite_code": "TEST",
-                                  "setup_token": "offline-test"})
+        self.call("/auth/setup", {"username": "boss", "password": secrets.token_hex(), "setup_code": "offline-test"})
         self.call("/api/users", {"id": "sam", "email": "sam@example.org", "apps": {"command_center": {"role": "operator"}}, **sam})
 
         def basic(name, secret):

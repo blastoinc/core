@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import test from "node:test"
 import { buildSync } from "esbuild"
-import { Miniflare, Response } from "./licensed.mjs"
+import { Miniflare, Response } from "./harness.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
 globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
@@ -19,7 +19,7 @@ const cookie = res => res.headers.get("Set-Cookie").split(";")[0]
 
 function server(t, settings = {}) {
   const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01",
-    bindings: { BLASTO_INVITE_CODES: "TEST", CORE_API_TOKEN: "setup-token", ...settings },
+    bindings: { CORE_API_TOKEN: "setup-token", ...settings },
     durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } })
   t.after(() => mf.dispose())
   return async (path, data, headers = {}, status = 200, method = data ? "POST" : "GET") => {
@@ -48,7 +48,7 @@ test("login form, association files and QR login", async t => {
   const android = await (await request("/.well-known/assetlinks.json")).json()
   assert.equal(android[0].target.package_name, "dev.blasto.botsApp")
 
-  await request("/auth/setup", { invite_code: "TEST", ...credentials, setup_token: "setup-token" })
+  await request("/auth/setup", { ...credentials, setup_code: "setup-token" })
   const login = await request("/auth/login", credentials)
   const session = { Cookie: cookie(login) }
   const linked = await (await request("/api/auth/qr/create", { mode: "link" }, session)).json()
@@ -79,7 +79,7 @@ test("login form, association files and QR login", async t => {
 
 test("an app's own token creates and approves QR sign-ins", async t => {
   const request = server(t), bearer = token => ({ Authorization: "Bearer " + token })
-  await request("/auth/setup", { invite_code: "TEST", ...credentials, setup_token: "setup-token" })
+  await request("/auth/setup", { ...credentials, setup_code: "setup-token" })
   const link = async headers => {
     const { qrUri } = await (await request("/api/auth/qr/create", { mode: "link" }, headers)).json()
     const code = new URL(qrUri.replace("blasto://", "https://")).searchParams.get("code")
@@ -119,13 +119,13 @@ test("an app's own token creates and approves QR sign-ins", async t => {
 
 test("Core without a GitHub app has no public ID to give", async t => {
   const request = server(t)
-  await request("/auth/setup", { invite_code: "TEST", ...credentials, setup_token: "setup-token" })
+  await request("/auth/setup", { ...credentials, setup_code: "setup-token" })
   await request("/api/github/app", undefined, { Authorization: "Bearer setup-token" }, 400)
 })
 
 test("Core gives its GitHub app's public ID without an HTTPS address of its own", async t => {
   const request = server(t, { BLASTO_PUBLIC_URL: "http://192.0.2.1", GITHUB_CLIENT_ID: "local-app", GITHUB_CLIENT_SECRET: "test-confidential" })
-  await request("/auth/setup", { invite_code: "TEST", ...credentials, setup_token: "setup-token" })
+  await request("/auth/setup", { ...credentials, setup_code: "setup-token" })
   const body = await (await request("/api/github/app", undefined, { Authorization: "Bearer setup-token" })).text()
   assert.deepEqual(JSON.parse(body), { client_id: "local-app" })
 })
@@ -133,7 +133,7 @@ test("Core gives its GitHub app's public ID without an HTTPS address of its own"
 test("Forge's own token sends work to Core as its user and nothing else", async t => {
   const request = server(t, { BLASTO_CONNECTOR_KEY: "test-encryption", BLASTO_OAUTH_GITHUB_CLIENT_ID: "github-app",
     BLASTO_OAUTH_GITHUB_CLIENT_SECRET: "test-confidential" })
-  await request("/auth/setup", { invite_code: "TEST", ...credentials, setup_token: "setup-token" })
+  await request("/auth/setup", { ...credentials, setup_code: "setup-token" })
   const bearer = token => ({ Authorization: "Bearer " + token })
   const link = async (who, clientId = "quick-desktop") => {
     const { qrUri } = await (await request("/api/auth/qr/create", { mode: "link" }, { Cookie: cookie(await request("/auth/login", who)) })).json()

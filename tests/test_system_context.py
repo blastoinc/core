@@ -24,8 +24,7 @@ class SystemContextApi(unittest.TestCase):
         self.store = SystemContextStore(self.root)
         self.token = token_hex()
         self.enterContext(patch.dict(os.environ, CORE_API_TOKEN=self.token))
-        self.runner = SimpleNamespace(state=StateStore(self.root), license=Mock())
-        self.runner.license.status.return_value = {"valid": True}
+        self.runner = SimpleNamespace(state=StateStore(self.root))
         with patch("blasto_node.ui.ThreadingHTTPServer") as http:
             server(self.runner)
             self.handler = http.call_args.args[1]

@@ -23,7 +23,7 @@ async function page(t, { bar = dashboardBar, reply = async () => answer(apps), l
   // jsdom reports each page load instead of doing it.
   const loads = [], virtualConsole = new VirtualConsole()
   virtualConsole.on("jsdomError", error => { assert.match(error.message, /navigation/); loads.push(error) })
-  const { window } = new JSDOM(`<html lang="${lang}"><body>${render(bar(source))}<article id="license"><p id="licenseStatus"></p></article><a hidden id="vibeLink"></a></body></html>`,
+  const { window } = new JSDOM(`<html lang="${lang}"><body>${render(bar(source))}<a hidden id="vibeLink"></a></body></html>`,
     { url: "https://" + host, runScripts: "outside-only", virtualConsole })
   t.after(() => window.close())
   const { document } = window
@@ -40,20 +40,19 @@ async function page(t, { bar = dashboardBar, reply = async () => answer(apps), l
   window.fetch = reply
   window.t = key => messages[key]
   window.$ = id => document.getElementById(id)
-  window.openPage = name => assert.equal(name, "general")
   window.eval(kit)
   window.eval("BlastoUI.initNavSheet($('navSheet'))")
   if (bar === dashboardBar) window.eval(render(fragment(source)) + "\nwindow.ui=switcherUI")
-  else window.eval(source.match(/^const described=.*\nconst switcher=.*$/m)[0])
+  else window.eval(source.match(/^const known=.*\nconst described=.*\nconst switcher=.*$/m)[0])
   await tick()
   return { window, document, get, key, listed, opened, loads, messages }
 }
 
-test("signed out, refused, failed and empty answers list all 6 apps for the environment", async t => {
+test("signed out, refused, failed and empty answers list every app for the environment", async t => {
   const replies = [async () => ({ ok: false, status: 401 }), async () => ({ ok: false, status: 503 }),
     async () => { throw new TypeError("Failed to fetch") }, async () => answer([])]
   for (const [host, domain] of [["core.blasto.dev", "blasto.dev"], ["core.dev.blasto.dev", "dev.blasto.dev"]]) {
-    const urls = ["command", "core", "vibe", "pulse", "bots", "admin"].map(name => "https://" + name + "." + domain)
+    const urls = ["command", "core", "vibe", "pulse", "bots"].map(name => "https://" + name + "." + domain)
     for (const options of [{ bar: signInBar }, ...replies.map(reply => ({ reply }))]) {
       const { document, get, listed } = await page(t, { ...options, host })
       assert.equal(get("#appSwitch").hidden, false)
@@ -68,7 +67,7 @@ test("signed out, refused, failed and empty answers list all 6 apps for the envi
 test("both lists describe every app and check the current one in English and Spanish", async t => {
   for (const [lang, current, core] of [["en", "Current app", "Settings and connections"], ["es", "Aplicación actual", "Configuración y conexiones"]])
     for (const options of [{}, { bar: signInBar }, { reply: async () => ({ ok: false, status: 401 }) }]) {
-      const { document, listed } = await page(t, { ...options, lang })
+      const { document, listed } = await page(t, { ...options, lang, host: "core.blasto.dev" })
       const texts = list => [...document.querySelectorAll(list + " .blasto-app-item-desc")].map(item => item.textContent)
       assert.deepEqual(listed("[data-blasto-app-list]"), ids)
       assert.ok(texts(".blasto-app-menu").every(Boolean))
@@ -78,6 +77,12 @@ test("both lists describe every app and check the current one in English and Spa
       assert.deepEqual(checks.map(check => check.closest("a").dataset.blastoApp), ["core", "core"])
       assert.ok(checks.every(check => check.textContent === current && check.closest("[aria-current=page]")))
     }
+})
+
+test("on your own address, a sign-in page without the list names only Core", async t => {
+  const { document, listed } = await page(t, { bar: signInBar, host: "core.customer.test" })
+  assert.deepEqual(listed("[data-blasto-app-list]"), ["core"])
+  assert.doesNotMatch(document.body.innerHTML, /blasto\.dev/)
 })
 
 test("the menu keeps the order, wraps, closes and stays on the page for Core", async t => {
@@ -91,7 +96,7 @@ test("the menu keeps the order, wraps, closes and stays on the page for Core", a
   const rows = [...menu.querySelectorAll("[role=menuitem]")]
   assert.ok(rows.every(row => row.querySelector("img").alt === ""))
   key("ArrowUp")
-  assert.equal(document.activeElement, rows[5])
+  assert.equal(document.activeElement, rows[4])
   key("Home")
   key("ArrowDown")
   assert.equal(document.activeElement, rows[1])
@@ -115,7 +120,7 @@ test("the menu keeps the order, wraps, closes and stays on the page for Core", a
 
 test("on phones the menu button opens a sheet whose app links navigate", async t => {
   for (const bar of [dashboardBar, signInBar]) {
-    const { document, get, listed, loads } = await page(t, { bar })
+    const { document, get, listed, loads } = await page(t, { bar, host: "core.blasto.dev" })
     const sheet = get("#navSheet")
     assert.equal(sheet.hidden, true)
     get("#menu").click()
@@ -150,11 +155,11 @@ test("quick jump traps focus, filters locally, wraps and restores focus", async 
   input.value = " bLaStO "
   input.dispatchEvent(new window.Event("input"))
   key("ArrowUp")
-  assert.equal(input.getAttribute("aria-activedescendant"), "jump-admin")
-  assert.equal(get("#jump-admin").getAttribute("aria-selected"), "true")
+  assert.equal(input.getAttribute("aria-activedescendant"), "jump-bots")
+  assert.equal(get("#jump-bots").getAttribute("aria-selected"), "true")
   assert.equal(get("#jump-core .blasto-app-item-desc").textContent, "Configuración y conexiones")
   key("Enter", { ctrlKey: true })
-  assert.deepEqual(opened, [[apps[5].web_url, "_blank", "noopener,noreferrer"]])
+  assert.deepEqual(opened, [[apps[4].web_url, "_blank", "noopener,noreferrer"]])
   assert.equal(window.document.activeElement, get("#menu"))
   key("k", { ctrlKey: true })
   key("Escape")
@@ -167,15 +172,8 @@ test("quick jump traps focus, filters locally, wraps and restores focus", async 
   assert.equal(jump.open, true) // iPhone Safari drops a link that is hidden during the tap
 })
 
-test("a suspended license lists no other app, and signing out ignores a pending refresh", async t => {
-  const { window, get, key, listed, messages } = await page(t)
-  window.fetch = async () => ({ status: 402, ok: false })
-  window.dispatchEvent(new window.Event("blasto:entitlements"))
-  await tick()
-  assert.equal(get("#licenseStatus").textContent, messages.license_suspended)
-  assert.equal(get("#appSwitch").hidden, true)
-  assert.equal(get("[data-blasto-app-list]").hidden, true)
-  assert.equal(key("k", { ctrlKey: true }), true)
+test("signing out ignores a pending refresh", async t => {
+  const { window, get, listed } = await page(t, { host: "core.blasto.dev" })
   window.fetch = async () => answer(apps.slice(0, 3))
   const pending = window.ui.refresh(true)
   window.ui.logout()

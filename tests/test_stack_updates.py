@@ -112,7 +112,7 @@ class StackUpdateTests(unittest.TestCase):
 class StackRouteTests(ServerTestCase):
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.dict(os.environ, BLASTO_INVITE_CODES="TEST", CORE_API_TOKEN="offline-test"))
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="offline-test"))
         self.dashboard = serve(self, server(self.runner({"fake": agent("pass")}), port=0))
 
     def api(self, method, path="", data=None, token="offline-test", base=PATH):

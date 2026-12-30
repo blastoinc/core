@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import test from "node:test"
 import { buildSync } from "esbuild"
-import { Miniflare, Response } from "./licensed.mjs"
+import { Miniflare, Response } from "./harness.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
 const script = buildSync({ entryPoints: [import.meta.dirname + "/../src/index.ts"], bundle: true, alias,
@@ -29,7 +29,7 @@ function siteverify(result = {}) {
 
 function server(t, bindings = {}, outboundService) {
   const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01",
-    bindings: { BLASTO_INVITE_CODES: "TEST", ...bindings }, outboundService,
+    bindings: { BLASTO_SETUP_CODE: "TEST", ...bindings }, outboundService,
     durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } })
   t.after(() => mf.dispose())
   const request = async (path, data, headers = {}, status = 200) => {
@@ -64,7 +64,7 @@ test("disabled forms work without a token and login pages stay unchanged", async
   const page = await request("/")
   assert.match(await page.text(), /data-turnstile=""/)
   assert.doesNotMatch(page.headers.get("Content-Security-Policy") || "", /challenges\.cloudflare\.com/)
-  await request("/auth/setup", { invite_code: "TEST", ...credentials })
+  await request("/auth/setup", { setup_code: "TEST", ...credentials })
   await request("/auth/login", credentials)
   await request("/api/auth/forgot-password", { email: "nobody@example.org" })
 })
@@ -72,7 +72,7 @@ test("disabled forms work without a token and login pages stay unchanged", async
 test("enabled Turnstile checks token, hostname and action", async t => {
   const actions = ["setup", "login"]
   const request = server(t, keys, siteverify(() => ({ action: actions.shift() })))
-  await request("/auth/setup", { invite_code: "TEST", ...credentials, "cf-turnstile-response": "ok" })
+  await request("/auth/setup", { setup_code: "TEST", ...credentials, "cf-turnstile-response": "ok" })
   await request("/auth/login", credentials, {}, 400)
   await request("/auth/login", { ...credentials, "cf-turnstile-response": "ok" })
   const reset = await request("/api/auth/reset-password", { token: "x", password: "changed-password" }, {}, 400)
@@ -88,22 +88,22 @@ test("enabled Turnstile rejects invalid siteverify results", async t => {
   for (const result of [{ success: false, action: "setup" }, { hostname: "evil.test", action: "setup" },
     { action: "recovery" }]) {
     const request = server(t, keys, siteverify(result))
-    await request("/auth/setup", { invite_code: "TEST", ...credentials, "cf-turnstile-response": "ok" }, {}, 403)
+    await request("/auth/setup", { setup_code: "TEST", ...credentials, "cf-turnstile-response": "ok" }, {}, 403)
   }
 })
 
 test("partial Turnstile config fails closed", async t => {
   const request = server(t, { TURNSTILE_SITE_KEY: "site-key" })
-  const setup = await request("/auth/setup", { invite_code: "TEST", ...credentials }, {}, 503)
+  const setup = await request("/auth/setup", { setup_code: "TEST", ...credentials }, {}, 503)
   assert.equal((await setup.json()).code, "TURNSTILE_MISCONFIGURED")
   const required = server(t, { TURNSTILE_REQUIRED: "true" })
-  await required("/auth/setup", { invite_code: "TEST", ...credentials }, {}, 503)
+  await required("/auth/setup", { setup_code: "TEST", ...credentials }, {}, 503)
 })
 
 test("PKCE stays available and password grants need Turnstile when it is enabled", async t => {
   const actions = ["setup", "authorize", "authorize", "login"]
   const request = server(t, { ...keys, CORE_API_TOKEN: "admin" }, siteverify(() => ({ action: actions.shift() })))
-  await request("/auth/setup", { invite_code: "TEST", ...credentials, setup_token: "admin", "cf-turnstile-response": "ok" })
+  await request("/auth/setup", { ...credentials, setup_code: "admin", "cf-turnstile-response": "ok" })
   const secret = (await (await request("/api/admin/sso/clients", {
     client_id: "vibe", app: "vibe", redirect_uris: ["https://vibe.test/auth/callback"],
     post_logout_redirect_uris: ["https://vibe.test/"],
@@ -135,21 +135,21 @@ test("PKCE stays available and password grants need Turnstile when it is enabled
 
 test("login, recovery and authorize password posts are rate limited", async t => {
   const request = server(t)
-  await request("/auth/setup", { invite_code: "TEST", ...credentials })
+  await request("/auth/setup", { setup_code: "TEST", ...credentials })
   for (let i = 0; i < 20; i++) await request("/auth/login", { ...credentials, password: "wrong" }, {}, 401)
   assert.equal((await (await request("/auth/login", { ...credentials, password: "wrong" }, {}, 429)).json()).code, "RATE_LIMITED")
   for (let i = 0; i < 8; i++) await request("/api/auth/forgot-password", { email: "nobody@example.org" })
   await request("/api/auth/forgot-password", { email: "nobody@example.org" }, {}, 429)
   for (const path of ["/api/auth/reset-password", "/api/auth/verify-email/request", "/api/auth/verify-email/confirm"]) {
     const isolated = server(t)
-    await isolated("/auth/setup", { invite_code: "TEST", username: "owner", password: randomUUID() })
+    await isolated("/auth/setup", { setup_code: "TEST", username: "owner", password: randomUUID() })
     for (let i = 0; i < 10; i++)
       await isolated(path, { email: "nobody@example.org", token: "x", password: "changed-password" }, {}, null)
     await isolated(path, { email: "nobody@example.org", token: "x", password: "changed-password" }, {}, 429)
   }
   const authorize = server(t, { CORE_API_TOKEN: "admin" })
   const owner = { username: "boss", password: randomUUID() }
-  await authorize("/auth/setup", { invite_code: "TEST", ...owner, setup_token: "admin" })
+  await authorize("/auth/setup", { ...owner, setup_code: "admin" })
   await authorize("/api/admin/sso/clients", { client_id: "vibe", app: "vibe",
     redirect_uris: ["https://vibe.test/auth/callback"], post_logout_redirect_uris: ["https://vibe.test/"] },
     { Authorization: "Bearer admin" })

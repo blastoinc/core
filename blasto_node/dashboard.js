@@ -100,7 +100,7 @@ dialog form>.row:last-child{justify-content:flex-end}
   .row>button.btn{flex:1 1 auto}
   .provider .identity,.provider .action-group{flex:1 1 100%}
 }
-#license,article{scroll-margin-top:calc(var(--blasto-topbar-h) + 16px)}
+article{scroll-margin-top:calc(var(--blasto-topbar-h) + 16px)}
 #appJump{width:480px;max-width:calc(100vw - 32px);margin:max(48px,12vh) auto 0;padding:0;border-radius:16px;max-height:80dvh}
 #appJump label{display:flex;flex-wrap:nowrap;align-items:center;height:48px;gap:10px;padding:0 16px;border-bottom:1px solid var(--line)}
 #appJump input{border:none;min-width:0;flex:1;padding:5px}
@@ -325,12 +325,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <small id="vBound"></small>
 <pre id="vDetail" role="status"></pre></article>
 </details>
-<article id="license">
-<h2>[[license_trial]]</h2>
-<p id="licenseStatus" aria-live="polite"></p>
-<small id="licenseNote" role="status"></small>
-<p><small>[[license_admin_help]]</small></p>
-</article></section>
+</section>
 <section data-page="access" hidden>
 <article class="row"><a href="/security">[[auth_security]]</a><button class="btn btn-secondary" id="logout">[[sign_out]]</button></article>
 <article><div class="row head"><h2>[[team_permissions]]</h2><button class="btn btn-primary" id="newUser">[[add_user]]</button></div>
@@ -427,11 +422,11 @@ dialog form>.row:last-child{justify-content:flex-end}
 <article id="addMachine"><h2>[[machine_add]]</h2>
 <p>[[machine_download]]</p>
 <div class="row">
-<a class="btn btn-secondary" download href="https://downloads.blasto.dev/node-desktop/latest/Blasto-Node-mac-arm64.dmg">[[machine_mac_arm]]</a>
-<a class="btn btn-secondary" download href="https://downloads.blasto.dev/node-desktop/latest/Blasto-Node-mac-x64.dmg">[[machine_mac_intel]]</a>
-<a class="btn btn-secondary" download href="https://downloads.blasto.dev/node-desktop/latest/Blasto-Node-windows-x64.exe">[[machine_windows]]</a>
-<a class="btn btn-secondary" download href="https://downloads.blasto.dev/node-desktop/latest/Blasto-Node-linux-x64.AppImage">[[machine_linux_appimage]]</a>
-<a class="btn btn-secondary" download href="https://downloads.blasto.dev/node-desktop/latest/Blasto-Node-linux-x64.deb">[[machine_linux_deb]]</a>
+<a class="btn btn-secondary" download href="https://github.com/blastoinc/node-desktop/releases/latest/download/Blasto-Node-mac-arm64.dmg">[[machine_mac_arm]]</a>
+<a class="btn btn-secondary" download href="https://github.com/blastoinc/node-desktop/releases/latest/download/Blasto-Node-mac-x64.dmg">[[machine_mac_intel]]</a>
+<a class="btn btn-secondary" download href="https://github.com/blastoinc/node-desktop/releases/latest/download/Blasto-Node-windows-x64.exe">[[machine_windows]]</a>
+<a class="btn btn-secondary" download href="https://github.com/blastoinc/node-desktop/releases/latest/download/Blasto-Node-linux-x64.AppImage">[[machine_linux_appimage]]</a>
+<a class="btn btn-secondary" download href="https://github.com/blastoinc/node-desktop/releases/latest/download/Blasto-Node-linux-x64.deb">[[machine_linux_deb]]</a>
 </div>
 <p>[[machine_connect]]</p>
 <div class="row"><code id="coreAddress"></code><button class="btn btn-secondary" id="copyAddress">[[machine_copy_address]]</button></div>
@@ -670,7 +665,6 @@ async function api(path,data,method=data?'POST':'GET',download=false){
   const upload=typeof FormData!=='undefined'&&data instanceof FormData
   const headers=upload?{}:{'Content-Type':'application/json'}
   const r=await fetch(url,{headers,method,body:upload?data:JSON.stringify(data)})
-  if(r.status===402){const denied=r.clone?await r.clone().json().catch(()=>({})):{};if(!denied.code||denied.code==='LICENSE_SUSPENDED')switcherUI.suspend()}
   if(r.status===401){
     switcherUI.clear()
     location.replace(project==='default'?'/':'/?project='+encodeURIComponent(project))
@@ -815,9 +809,10 @@ const openPage=name=>$('nav').querySelector('[data-open='+name+']').click()
 function appSwitcher(){
   const dialog=$('appJump'), search=$('appSearch'), results=$('appResults')
   const current={id:'core',web_url:location.origin}
-  // With no list from the server, the kit shows every app for this environment.
+  // With no list from the server, Blasto's own hosts show every app there. Your own host shows only Core.
   // The kit describes the other apps. Core names what its own pages do.
-  const described=apps=>(apps.length?apps:BlastoUI.getDefaultApps()).map(app=>app.id==='core'?{...app,descriptions:null,description:t('switcher_desc_core')}:app)
+  const known=()=>/(^|\.)blasto\.dev$/.test(location.hostname)?BlastoUI.getDefaultApps({includeAdmin:false}):[current]
+  const described=apps=>(apps.length?apps:known()).map(app=>app.id==='core'?{...app,descriptions:null,description:t('switcher_desc_core')}:app)
   const switcher=BlastoUI.initAppSwitcher({currentApp:'core',apps:described([])})
   let rows=[], selected=0, previous, revision, sequence=0, last=0, stopped=false
   $('appSwitch').title=t('switcher_shortcut_hint')+' ('+(/Mac/.test(navigator.platform)?'⌘ K':'Ctrl K')+')'
@@ -891,12 +886,6 @@ function appSwitcher(){
     if(vibe)link.href=new URL('/vibe/',vibe.web_url).href
   }
   const clear=()=>show([])
-  function suspend(){
-    show([current])
-    $('licenseStatus').textContent=t('license_suspended')
-    if($('license').closest('[hidden]'))openPage('general')
-    $('license').scrollIntoView({block:'center'})
-  }
   function display({entitled_apps:apps,revision:next}){
     if(next!==undefined&&revision===next)return
     show(!apps.length||apps.some(app=>app.id==='core')?apps:[current,...apps],next)
@@ -908,9 +897,8 @@ function appSwitcher(){
     try{
       const response=await fetch('/api/app-switcher',{cache:'no-store'})
       if(ticket!==sequence)return
-      if(response.status===402){const denied=response.clone?await response.clone().json().catch(()=>({})):{};if(!denied.code||denied.code==='LICENSE_SUSPENDED')return suspend()}
       if(response.status===401)clear()
-      // Another failure keeps the last list, or every app before the first answer.
+      // Another failure keeps the last list, or the first list before any answer.
       if(!response.ok){last=0;return}
       const {switcher:answer}=await response.json()
       if(ticket===sequence)display(answer)
@@ -920,9 +908,8 @@ function appSwitcher(){
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})
   window.addEventListener('pagehide',clear)
   window.addEventListener('pageshow',e=>{if(e.persisted)refresh(true)})
-  window.addEventListener('blasto:entitlements',()=>refresh(true))
   refresh()
-  return {refresh,clear,suspend,logout(){stopped=true;clear()}}
+  return {refresh,clear,logout(){stopped=true;clear()}}
 }
 const switcherUI=appSwitcher()
 
@@ -2390,34 +2377,6 @@ for(const [id,result] of [['mailTest','mailResult'],['guideTest','guideResult']]
   },{pendingLabel:t('sending')})
 }
 showGuide().catch(notify)
-async function licensePanel(action='status',data){
-  const note=$('licenseNote')
-  const buttons=$('license').querySelectorAll('button')
-  if(action==='status')buttons.forEach(b=>b.disabled=true)
-  note.textContent=t('checking_license')
-  try{
-    const s=await api('license/'+action,data)
-    if(s.code==='LICENSE_SUSPENDED'){
-      switcherUI.suspend()
-      note.textContent=''
-      if(action==='status')return
-      throw Error(t('license_suspended'))
-    }
-    if(s.code==='MACHINE_ALREADY_CLAIMED'||s.code==='MACHINE_TRANSFER_COOLDOWN'){
-      note.textContent=s.error||t(s.code==='MACHINE_ALREADY_CLAIMED'?'machine_already_claimed':'machine_transfer_cooldown')
-      if(action==='status')return
-      throw Error(note.textContent)
-    }
-    if(action!=='status'&&!s.valid)throw Error('Blasto Admin · '+s.status.replaceAll('_',' '))
-    $('licenseStatus').textContent=t('blasto_core_mode')+s.mode+t('plan_label')+(s.plan||'-')+t('status')+s.status+
-      t('trial_days_remaining')+(s.trial_days_remaining??'-')
-    if(action!=='status')switcherUI.refresh(true)
-    note.textContent=action==='status'?'':t('license_activated')
-  }catch(e){
-    note.textContent=action==='status'?e.message:''
-    if(action!=='status')throw e
-  }finally{if(action==='status')buttons.forEach(b=>b.disabled=false)}
-}
 let voice, voiceId=null
 function mSpeed(id){
   return voice?.models.find(m=>m.id===id)?.speed||null
@@ -2789,7 +2748,6 @@ async function settings(){
   api(profileTheme).then(({theme_preference})=>BlastoUI.initTheme({profilePreference:theme_preference})).catch(()=>{})
   firstLoad(['hubProviders'],loadHub).catch(e=>$('hubStatus').textContent=e.message)
   ownerConnections().catch(remoteError)
-  licensePanel()
   mailSettings().catch(e=>{$('mailResult').textContent=e.message})
   contextAction(null,true)
   updatePanel()
