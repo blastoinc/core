@@ -327,7 +327,7 @@
     },
     {
       "id": "unfinished-work",
-      "rule": "When a code task in a git checkout reaches the time limit, the worker saves its changes as the job patch and in its last checkpoint. The job stays blocked and no pull request is opened. A patch that contains a known secret is not saved. Resuming the job, or submitting a task with continue_from, gives the next run that checkpoint. A continuing task can read the earlier checkpoint while it runs but never write it. A later run that finishes replaces the unfinished patch, also when it changed nothing.",
+      "rule": "When a code task in a git checkout reaches the time limit, the worker saves its changes as the job patch and in its last checkpoint. The job stays blocked and no pull request is opened. A patch that contains a known secret is not saved. Submitting a task with continue_from gives it that checkpoint. A continuing task can read the earlier checkpoint while it runs but never write it. A later provider that also fails keeps the patch unless it saves its own changes. A later run that finishes replaces it, also when it changed nothing.",
       "severity": "must"
     },
     {

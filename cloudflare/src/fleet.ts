@@ -2017,7 +2017,7 @@ export class Fleet {
     if (path === "/api/tasks/submit") {
       valid(strings(d.labels ?? []) && known(d.provider))
       const { serial = false, depends_on: common = [], continue_from = null } = d
-      valid(continue_from === null || safe(continue_from))
+      valid(allows("continueId", { id: continue_from }))
       valid(typeof serial === "boolean" && Array.isArray(common) && common.every(safe))
       for (const item of [d, ...(d.tasks ?? [])]) boundAttachments(item)
       const adding = (d.tasks ?? [d]).length

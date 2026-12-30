@@ -1,6 +1,6 @@
 import { aiCaller, aiRoute, aiFailure, aiChatSpeed, aiChatReply, aiOpportunity, aiTurn } from "./ai_route.blasto";
 import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryEdge } from "./intake.blasto";
-import { archiveJob, archiveAudit, archiveDue, cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, partialText, jobTombstone, tombstoneLive, jobDependencyStatuses, lateCompletion, lostLease, recoveryMode, submissionIdAvailable, continuesTask, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
+import { archiveJob, archiveAudit, archiveDue, cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, partialText, jobTombstone, tombstoneLive, jobDependencyStatuses, lateCompletion, lostLease, recoveryMode, submissionIdAvailable, continuesTask, continueId, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 import { assetCache, assetSeen, authorize, accessHandles, chatSetting, theme, themeCookie } from "./access.blasto";
@@ -2431,6 +2431,12 @@ test(continuesTask("{\"\":\"o3\",\"/owner\":\"s3:ann\",\"/bot\":\"s2:b1\",\"/ear
 test(continuesTask("{\"\":\"o3\",\"/owner\":\"s3:ann\",\"/bot\":\"s0:\",\"/earlier\":\"o3\",\"/earlier/status\":\"s7:blocked\",\"/earlier/owner\":\"s3:ann\",\"/earlier/bot\":\"s2:b1\"}") === false);
 test(continuesTask("{\"\":\"o3\",\"/owner\":\"s0:\",\"/bot\":\"s0:\",\"/earlier\":\"o3\",\"/earlier/status\":\"s7:blocked\",\"/earlier/owner\":\"s0:\",\"/earlier/bot\":\"s0:\"}") === false);
 test(continuesTask("{\"\":\"o0\"}") === false);
+test(continueId("{\"\":\"o1\",\"/id\":\"z\"}") === true);
+test(continueId("{\"\":\"o1\",\"/id\":\"s3:abc\"}") === true);
+test(continueId("{\"\":\"o1\",\"/id\":\"s0:\"}") === false);
+test(continueId("{\"\":\"o1\",\"/id\":\"s4:a/..\"}") === false);
+test(continueId("{\"\":\"o1\",\"/id\":\"s11:constructor\"}") === false);
+test(continueId("{\"\":\"o1\",\"/id\":\"i5\"}") === false);
 test(submissionIdAvailable("{\"\":\"o1\",\"/queued\":\"f\"}") === true);
 test(submissionIdAvailable("{\"\":\"o1\",\"/queued\":\"t\"}") === false);
 test(submissionIdAvailable("{\"\":\"o0\"}") === false);
@@ -2523,6 +2529,7 @@ function main(op: string, value: string): void {
     if (op === "ramHealth") { console.log(ramHealth(value)); }
     if (op === "submissionIdAvailable") { console.log(submissionIdAvailable(value).toString()); }
     if (op === "continuesTask") { console.log(continuesTask(value).toString()); }
+    if (op === "continueId") { console.log(continueId(value).toString()); }
     if (op === "recoveryMode") { console.log(recoveryMode(value)); }
     if (op === "recoverLease") { console.log(recoverLease(value)); }
     if (op === "authorize") { console.log(authorize(value)); }

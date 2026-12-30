@@ -108,6 +108,15 @@ class RunnerTests(RepoTestCase):
         self.assertEqual((done.status, done.patch_path), ("review", None))
         self.assertFalse((runner.state.job_dir("T") / "change.patch").exists())
 
+    def test_a_failed_fallback_keeps_the_unfinished_changes(self):
+        for name, fallback, status in (("empty", "import time; time.sleep(60)", "blocked"), ("done", "", "review")):
+            with self.subTest(name):
+                runner = self.runner({"a": agent(EDIT.strip() + "; import time; time.sleep(60)"), "b": agent(fallback)}, timeout_s=2)
+                [job] = runner.run([Task(name, "slow")], execute=True)
+                self.assertEqual((job.status, [a["provider"] for a in job.attempts]), (status, ["a", "b"]))
+                self.assertEqual(bool(job.patch_path), status == "blocked")
+                self.assertEqual((runner.state.job_dir(name) / "change.patch").exists(), status == "blocked")
+
     def test_a_timeout_never_saves_a_known_secret(self):
         runner = self.runner({"a": agent("import os, time; open('k', 'w').write(os.environ['SAMPLE_KEY']); time.sleep(60)")}, timeout_s=2)
         secrets = runner.task_secrets({"SAMPLE_KEY": "sample-value-123"}, None, [])
