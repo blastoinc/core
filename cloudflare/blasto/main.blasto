@@ -15,7 +15,7 @@ import { turnstileMode, turnstilePath, turnstileAttempt, turnstileVerdict } from
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, githubBrowser, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, clientCaller, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
 import { signupReply, offlineInvite } from "./signup.blasto";
-import { scheduleRoute, scheduleDue, scheduleTrigger, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
+import { scheduleRoute, scheduleDue, scheduleTrigger, scheduleDays, scheduleNext, scheduleState, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
 import { contextScrub, importLimits, importFile, importZip, importFormat, importAuthor, importCandidate, importCommit, importChoice, contextRoute, contextEntry, contextMerge, globalContextAdmin, contextPlan, contextEpoch, contextWrite, contextVisible, contextPeer, contextCard, contextMemory, contextBudget, peerUrl, learnsFromJob } from "./context.blasto";
 import {
     parsed, text, given, isList, isText, units, item, whole, filled, trimmedSize, choice, alnum, within
@@ -858,7 +858,7 @@ test(voiceChoice("{\"\":\"o3\",\"/models\":\"i2\",\"/ids\":\"i2\",\"/found\":\"t
 test(voiceChoice("{\"\":\"o3\",\"/models\":\"i2\",\"/ids\":\"i1\",\"/found\":\"t\"}") === false);
 test(voiceChoice("{\"\":\"o3\",\"/models\":\"i1\",\"/ids\":\"i1\",\"/found\":\"f\"}") === false);
 test(voiceChoice("{\"\":\"o3\",\"/models\":\"i0\",\"/ids\":\"i0\",\"/found\":\"t\"}") === false);
-test(cleanupRule("schedules") === "{\"remove\":[\"interval\",\"event\"]}");
+test(cleanupRule("schedules") === "{\"remove\":[\"event\"]}");
 test(cleanupRule("config") === "{\"drop\":[\"policy\",\"default_providers\"],\"reload\":true}");
 test(cleanupRule("coordinator") === "{\"set\":{\"auto_pr\":true}}");
 test(cleanupRule("intake") === "{\"drop\":[\"scoring_mode\",\"pr_builder\"],\"set\":{\"mode\":\"pr_only\"}}");
@@ -938,6 +938,106 @@ test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s5:daily\",\"/time\":\"s5:00:00\"
 test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s5:daily\",\"/time\":\"s7: 09:00 \",\"/timezone\":\"s16:America/New_York\"}") === true);
 test(scheduleTrigger("{\"\":\"o4\",\"/kind\":\"s6:weekly\",\"/time\":\"s5:09:00\",\"/timezone\":\"s16:America/New_York\",\"/weekday\":\"i1\"}") === true);
 test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s6:weekly\",\"/time\":\"s5:09:00\",\"/weekday\":\"i9\"}") === false);
+test(scheduleTrigger("{\"\":\"o2\",\"/kind\":\"s8:interval\",\"/every_minutes\":\"i5\"}") === true);
+test(scheduleTrigger("{\"\":\"o2\",\"/kind\":\"s8:interval\",\"/every_minutes\":\"i4\"}") === false);
+test(scheduleTrigger("{\"\":\"o2\",\"/kind\":\"s8:interval\",\"/every_minutes\":\"t\"}") === false);
+test(scheduleTrigger("{\"\":\"o2\",\"/kind\":\"s8:interval\",\"/every_seconds\":\"i300\"}") === true);
+test(scheduleTrigger("{\"\":\"o2\",\"/kind\":\"s8:interval\",\"/every_seconds\":\"i301\"}") === false);
+test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s8:interval\",\"/every_minutes\":\"i5\",\"/every_seconds\":\"i300\"}") === false);
+test(scheduleTrigger("{\"\":\"o1\",\"/kind\":\"s8:interval\"}") === false);
+test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s6:weekly\",\"/time\":\"s5:09:00\",\"/weekdays\":\"a2\",\"/weekdays/0\":\"i1\",\"/weekdays/1\":\"i5\"}") === true);
+test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s6:weekly\",\"/time\":\"s5:09:00\",\"/weekdays\":\"a2\",\"/weekdays/0\":\"i1\",\"/weekdays/1\":\"i1\"}") === false);
+test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s6:weekly\",\"/time\":\"s5:09:00\",\"/weekdays\":\"a1\",\"/weekdays/0\":\"i7\"}") === false);
+test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s6:weekly\",\"/time\":\"s5:09:00\",\"/weekdays\":\"a0\"}") === false);
+test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s7:monthly\",\"/time\":\"s5:09:00\",\"/day\":\"i31\"}") === true);
+test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s7:monthly\",\"/time\":\"s5:09:00\",\"/day\":\"i32\"}") === false);
+test(scheduleTrigger("{\"\":\"o2\",\"/kind\":\"s5:event\",\"/event_type\":\"s1:x\"}") === false);
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\",\"/fresh\":\"i60\",\"/statuses\":\"a0\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":1,\"ended\":false,\"submit\":true}");
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\",\"/fresh\":\"i60\",\"/statuses\":\"a2\",\"/statuses/0\":\"s9:completed\",\"/statuses/1\":\"s7:waiting\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":0,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\",\"/fresh\":\"i60\",\"/statuses\":\"a1\",\"/statuses/0\":\"s7:running\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":0,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\",\"/fresh\":\"i60\",\"/statuses\":\"a1\",\"/statuses/0\":\"s9:completed\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":1,\"ended\":false,\"submit\":true}");
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s3:due\",\"/kind\":\"s5:daily\",\"/fresh\":\"i60\",\"/statuses\":\"a1\",\"/statuses/0\":\"s7:running\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":1,\"ended\":false,\"submit\":true}");
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"s24:1970-01-01T00:00:00.060Z\",\"/ends_ms\":\"i60\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\",\"/fresh\":\"i60\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":1,\"ended\":false,\"submit\":true}");
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"s24:1970-01-01T00:00:00.059Z\",\"/ends_ms\":\"i59\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\",\"/fresh\":\"i60\"}") === "{\"status\":\"paused\",\"next\":null,\"runs\":1,\"ended\":true,\"submit\":true}");
+test(scheduleState("{\"\":\"o10\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"s24:1970-01-01T00:00:00.059Z\",\"/ends_ms\":\"i59\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\",\"/fresh\":\"i60\",\"/statuses\":\"a1\",\"/statuses/0\":\"s7:waiting\"}") === "{\"status\":\"paused\",\"next\":null,\"runs\":0,\"ended\":true,\"submit\":false}");
+test(scheduleState("{\"\":\"o8\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i1\",\"/limit\":\"i3\",\"/ends\":\"z\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\",\"/fresh\":\"i60\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":2,\"ended\":false,\"submit\":true}");
+test(scheduleState("{\"\":\"o8\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i2\",\"/limit\":\"i3\",\"/ends\":\"z\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\",\"/fresh\":\"i60\"}") === "{\"status\":\"paused\",\"next\":null,\"runs\":3,\"ended\":true,\"submit\":true}");
+test(scheduleState("{\"\":\"o8\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"s0:\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\",\"/fresh\":\"i60\"}") === "{\"status\":\"paused\",\"next\":null,\"runs\":1,\"ended\":true,\"submit\":true}");
+test(scheduleState("{\"\":\"o7\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\"}") === "null");
+test(scheduleState("{\"\":\"o7\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s6:create\",\"/fresh\":\"i60\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":0,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o8\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"s24:1970-01-01T00:00:00.059Z\",\"/ends_ms\":\"i59\",\"/event\":\"s6:create\",\"/fresh\":\"i60\"}") === "null");
+test(scheduleState("{\"\":\"o7\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"i0\",\"/ends\":\"z\",\"/event\":\"s6:create\",\"/fresh\":\"i60\"}") === "null");
+test(scheduleState("{\"\":\"o7\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"s0:\",\"/event\":\"s6:create\",\"/fresh\":\"i60\"}") === "null");
+test(scheduleState("{\"\":\"o8\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i2\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s6:update\",\"/current\":\"i40\",\"/fresh\":\"i60\"}") === "{\"status\":\"active\",\"next\":40,\"runs\":2,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o10\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i2\",\"/limit\":\"z\",\"/ends\":\"s24:1970-01-01T00:00:00.050Z\",\"/ends_ms\":\"i50\",\"/event\":\"s6:update\",\"/current\":\"i40\",\"/fresh\":\"i60\",\"/limited\":\"t\"}") === "{\"status\":\"active\",\"next\":40,\"runs\":2,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i2\",\"/limit\":\"i2\",\"/ends\":\"z\",\"/event\":\"s6:update\",\"/current\":\"i40\",\"/fresh\":\"i60\",\"/limited\":\"t\"}") === "null");
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i2\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s6:update\",\"/current\":\"i40\",\"/fresh\":\"i60\",\"/retimed\":\"t\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":2,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o11\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i2\",\"/limit\":\"z\",\"/ends\":\"s24:1970-01-01T00:00:00.050Z\",\"/ends_ms\":\"i50\",\"/event\":\"s6:update\",\"/current\":\"i40\",\"/fresh\":\"i60\",\"/retimed\":\"t\",\"/limited\":\"t\"}") === "null");
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:paused\",\"/ended\":\"f\",\"/runs\":\"i2\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s6:update\",\"/current\":\"z\",\"/fresh\":\"i60\",\"/retimed\":\"t\"}") === "{\"status\":\"paused\",\"next\":null,\"runs\":2,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o8\",\"/status\":\"s6:paused\",\"/ended\":\"t\",\"/runs\":\"i2\",\"/limit\":\"i2\",\"/ends\":\"z\",\"/event\":\"s6:update\",\"/current\":\"z\",\"/fresh\":\"i60\"}") === "{\"status\":\"paused\",\"next\":null,\"runs\":2,\"ended\":true,\"submit\":false}");
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:paused\",\"/ended\":\"t\",\"/runs\":\"i2\",\"/limit\":\"i3\",\"/ends\":\"z\",\"/event\":\"s6:update\",\"/current\":\"z\",\"/fresh\":\"i60\",\"/limited\":\"t\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":2,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o7\",\"/status\":\"s6:paused\",\"/ended\":\"t\",\"/runs\":\"i2\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s6:resume\",\"/fresh\":\"i60\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":2,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o7\",\"/status\":\"s6:paused\",\"/ended\":\"f\",\"/runs\":\"i2\",\"/limit\":\"i2\",\"/ends\":\"z\",\"/event\":\"s6:resume\",\"/fresh\":\"i60\"}") === "null");
+test(scheduleState("{\"\":\"o8\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i2\",\"/limit\":\"i2\",\"/ends\":\"z\",\"/event\":\"s6:resume\",\"/current\":\"i40\",\"/fresh\":\"i60\"}") === "{\"status\":\"active\",\"next\":40,\"runs\":2,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o7\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i2\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s5:pause\",\"/current\":\"i40\"}") === "{\"status\":\"paused\",\"next\":null,\"runs\":2,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o6\",\"/status\":\"s6:paused\",\"/ended\":\"t\",\"/runs\":\"i2\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s5:pause\"}") === "{\"status\":\"paused\",\"next\":null,\"runs\":2,\"ended\":true,\"submit\":false}");
+test(scheduleState("{\"\":\"o7\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s5:other\",\"/fresh\":\"i60\"}") === "null");
+test(scheduleState("{\"\":\"o7\",\"/status\":\"s0:\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s3:due\",\"/fresh\":\"i60\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s17:2099-01-31T09:00Z\",\"/ends_ms\":\"i99\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":0,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s20:2099-01-31T09:00:59Z\",\"/ends_ms\":\"i99\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":0,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s22:2099-01-31T09:00:00.1Z\",\"/ends_ms\":\"i99\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":0,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s29:2099-01-31T23:59:00.123+02:00\",\"/ends_ms\":\"i99\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":0,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s22:2099-04-30T09:00-11:30\",\"/ends_ms\":\"i99\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":0,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s17:2096-02-29T09:00Z\",\"/ends_ms\":\"i99\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":0,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s17:2000-02-29T09:00Z\",\"/ends_ms\":\"i99\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":0,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s17:2099-12-08T09:00Z\",\"/ends_ms\":\"i99\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":0,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s10:2099-01-31\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s4:soon\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s0:\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s17:2099-02-29T09:00Z\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s17:2100-02-29T09:00Z\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s17:2099-04-31T09:00Z\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s17:2099-13-01T09:00Z\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s17:2099-00-01T09:00Z\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s17:2099-01-00T09:00Z\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s17:2099-01-32T09:00Z\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s17:2099-01-31T24:00Z\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s17:2099-01-31T09:60Z\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s20:2099-01-31T09:00:60Z\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s19:2099-01-31T09:00:5Z\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s21:2099-01-31T09:00:00.Z\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s25:2099-01-31T09:00:00.1234Z\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s16:2099-01-31T09:00\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s17:2099-01-31 09:00Z\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s21:2099-01-31T09:00+0200\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s22:2099-01-31T09:00+24:00\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s17:2099-01-31T09:00z\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s18:2099-01-31T09:00ZZ\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s17:+099-01-31T09:00Z\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s30:2099-01-31T09:00:00.123+02:00Z\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"s17:2099-01-31T09:00Z\",\"/ends_ms\":\"z\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"i99\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"t\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{\"\":\"o6\",\"/event\":\"s6:create\",\"/status\":\"s6:active\",\"/runs\":\"i0\",\"/fresh\":\"i60\",\"/ends\":\"o0\",\"/ends_ms\":\"i99\"}") === "null");
+test(scheduleState("{}") === "null");
+test(scheduleNext("{\"\":\"o3\",\"/every_minutes\":\"i5\",\"/now\":\"i1000\",\"/since\":\"i1000\"}") === "301000");
+test(scheduleNext("{\"\":\"o3\",\"/every_minutes\":\"i5\",\"/now\":\"i300999\",\"/since\":\"i1000\"}") === "301000");
+test(scheduleNext("{\"\":\"o3\",\"/every_minutes\":\"i5\",\"/now\":\"i301000\",\"/since\":\"i1000\"}") === "601000");
+test(scheduleNext("{\"\":\"o3\",\"/every_minutes\":\"i5\",\"/now\":\"i1000000\",\"/since\":\"i1000\"}") === "1201000");
+test(scheduleNext("{\"\":\"o3\",\"/every_minutes\":\"i5\",\"/now\":\"i0\",\"/since\":\"i1000\"}") === "301000");
+test(scheduleNext("{\"\":\"o3\",\"/every_seconds\":\"i90\",\"/now\":\"i0\",\"/since\":\"i0\"}") === "300000");
+test(scheduleNext("{\"\":\"o3\",\"/every_seconds\":\"i600\",\"/now\":\"i0\",\"/since\":\"i0\"}") === "600000");
+test(scheduleNext("{\"\":\"o3\",\"/every_minutes\":\"i525600\",\"/now\":\"i1800000000000\",\"/since\":\"i1800000000000\"}") === "1831536000000");
+test(scheduleNext("{\"\":\"o2\",\"/every_minutes\":\"i5\",\"/now\":\"i0\"}") === "null");
+test(scheduleNext("{\"\":\"o2\",\"/now\":\"i0\",\"/since\":\"i0\"}") === "null");
+test(scheduleDays("{\"\":\"o2\",\"/kind\":\"s5:daily\",\"/dates\":\"a3\",\"/dates/0\":\"o3\",\"/dates/0/weekday\":\"i6\",\"/dates/0/day\":\"i27\",\"/dates/0/last\":\"i28\",\"/dates/1\":\"o3\",\"/dates/1/weekday\":\"i0\",\"/dates/1/day\":\"i28\",\"/dates/1/last\":\"i28\",\"/dates/2\":\"o3\",\"/dates/2/weekday\":\"i1\",\"/dates/2/day\":\"i1\",\"/dates/2/last\":\"i31\"}") === "[0,1,2]");
+test(scheduleDays("{\"\":\"o3\",\"/kind\":\"s7:monthly\",\"/day\":\"i31\",\"/dates\":\"a3\",\"/dates/0\":\"o3\",\"/dates/0/weekday\":\"i6\",\"/dates/0/day\":\"i27\",\"/dates/0/last\":\"i28\",\"/dates/1\":\"o3\",\"/dates/1/weekday\":\"i0\",\"/dates/1/day\":\"i28\",\"/dates/1/last\":\"i28\",\"/dates/2\":\"o3\",\"/dates/2/weekday\":\"i1\",\"/dates/2/day\":\"i1\",\"/dates/2/last\":\"i31\"}") === "[1]");
+test(scheduleDays("{\"\":\"o3\",\"/kind\":\"s7:monthly\",\"/day\":\"i1\",\"/dates\":\"a3\",\"/dates/0\":\"o3\",\"/dates/0/weekday\":\"i6\",\"/dates/0/day\":\"i27\",\"/dates/0/last\":\"i28\",\"/dates/1\":\"o3\",\"/dates/1/weekday\":\"i0\",\"/dates/1/day\":\"i28\",\"/dates/1/last\":\"i28\",\"/dates/2\":\"o3\",\"/dates/2/weekday\":\"i1\",\"/dates/2/day\":\"i1\",\"/dates/2/last\":\"i31\"}") === "[2]");
+test(scheduleDays("{\"\":\"o3\",\"/kind\":\"s6:weekly\",\"/weekday\":\"i6\",\"/dates\":\"a3\",\"/dates/0\":\"o3\",\"/dates/0/weekday\":\"i6\",\"/dates/0/day\":\"i27\",\"/dates/0/last\":\"i28\",\"/dates/1\":\"o3\",\"/dates/1/weekday\":\"i0\",\"/dates/1/day\":\"i28\",\"/dates/1/last\":\"i28\",\"/dates/2\":\"o3\",\"/dates/2/weekday\":\"i1\",\"/dates/2/day\":\"i1\",\"/dates/2/last\":\"i31\"}") === "[0]");
+test(scheduleDays("{\"\":\"o2\",\"/kind\":\"s6:weekly\",\"/dates\":\"a3\",\"/dates/0\":\"o3\",\"/dates/0/weekday\":\"i6\",\"/dates/0/day\":\"i27\",\"/dates/0/last\":\"i28\",\"/dates/1\":\"o3\",\"/dates/1/weekday\":\"i0\",\"/dates/1/day\":\"i28\",\"/dates/1/last\":\"i28\",\"/dates/2\":\"o3\",\"/dates/2/weekday\":\"i1\",\"/dates/2/day\":\"i1\",\"/dates/2/last\":\"i31\"}") === "[2]");
+test(scheduleDays("{\"\":\"o3\",\"/kind\":\"s6:weekly\",\"/weekdays\":\"a2\",\"/weekdays/0\":\"i0\",\"/weekdays/1\":\"i6\",\"/dates\":\"a3\",\"/dates/0\":\"o3\",\"/dates/0/weekday\":\"i6\",\"/dates/0/day\":\"i27\",\"/dates/0/last\":\"i28\",\"/dates/1\":\"o3\",\"/dates/1/weekday\":\"i0\",\"/dates/1/day\":\"i28\",\"/dates/1/last\":\"i28\",\"/dates/2\":\"o3\",\"/dates/2/weekday\":\"i1\",\"/dates/2/day\":\"i1\",\"/dates/2/last\":\"i31\"}") === "[0,1]");
+test(scheduleDays("{\"\":\"o2\",\"/kind\":\"s8:interval\",\"/dates\":\"a3\",\"/dates/0\":\"o3\",\"/dates/0/weekday\":\"i6\",\"/dates/0/day\":\"i27\",\"/dates/0/last\":\"i28\",\"/dates/1\":\"o3\",\"/dates/1/weekday\":\"i0\",\"/dates/1/day\":\"i28\",\"/dates/1/last\":\"i28\",\"/dates/2\":\"o3\",\"/dates/2/weekday\":\"i1\",\"/dates/2/day\":\"i1\",\"/dates/2/last\":\"i31\"}") === "[]");
+test(scheduleDays("{}") === "[]");
 test(scheduleSource("{\"\":\"o0\"}") === true);
 test(scheduleSource("{\"\":\"o1\",\"/kind\":\"z\"}") === false);
 test(scheduleSource("{\"\":\"o1\",\"/repo\":\"z\"}") === false);
@@ -2749,6 +2849,9 @@ function main(op: string, value: string): void {
     if (op === "scheduleRoute") { console.log(scheduleRoute(value)); }
     else if (op === "scheduleDue") { console.log(scheduleDue(value)); }
     if (op === "scheduleTrigger") { console.log(scheduleTrigger(value)); }
+    if (op === "scheduleState") { console.log(scheduleState(value)); }
+    if (op === "scheduleNext") { console.log(scheduleNext(value)); }
+    if (op === "scheduleDays") { console.log(scheduleDays(value)); }
     if (op === "scheduleSource") { console.log(scheduleSource(value)); }
     if (op === "scheduleTask") { console.log(scheduleTask(value)); }
     if (op === "scheduleVisible") { console.log(scheduleVisible(value)); }

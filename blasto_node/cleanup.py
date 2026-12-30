@@ -13,7 +13,7 @@ WORKER_DROP = (
 INTAKE_DROP = ("scoring_mode", "pr_builder")
 VOICE_DROP = ("realtime", "barge_in", "default_voice")
 ROUTING_DROP = ("policy", "default_providers")
-LEGACY_SCHEDULES = {"interval", "event"}
+LEGACY_SCHEDULES = {"event"}
 
 
 def _drop(record, keys):

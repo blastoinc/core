@@ -322,7 +322,7 @@
     },
     {
       "id": "retired-settings-cleanup",
-      "rule": "Both runtimes remove settings that Core no longer has from stored records, and running the cleanup again changes nothing. In the Worker, the cleanupRule operation in Blasto decides which fields, values and schedules change, and the TypeScript bridge only applies its answer. Delete saved interval and event schedules with their run history. When the owner configuration changes, increment config_version so connected workers read it again. Other records leave config_version unchanged.",
+      "rule": "Both runtimes remove settings that Core no longer has from stored records, and running the cleanup again changes nothing. In the Worker, the cleanupRule operation in Blasto decides which fields, values and schedules change, and the TypeScript bridge only applies its answer. Delete saved event schedules with their run history. When the owner configuration changes, increment config_version so connected workers read it again. Other records leave config_version unchanged.",
       "severity": "must"
     },
     {
@@ -616,7 +616,7 @@
           "method": "GET",
           "path": "/api/capabilities",
           "auth": "none",
-          "notes": "Implemented. Public discovery returns ok, service, api_version and capabilities, including storage, worker, browser and tenant features, schedules, schedules_api_version, the trust_guardrails v1 block, and ai_model_catalog, model_migration, speed_modes, ai_key_overrides, invite_only_signup, invite_codes and job_wait set to true."
+          "notes": "Implemented. Public discovery returns ok, service, api_version and capabilities, including storage, worker, browser and tenant features, schedules, schedules_api_version, flexible_schedules, the trust_guardrails v1 block, and ai_model_catalog, model_migration, speed_modes, ai_key_overrides, invite_only_signup, invite_codes and job_wait set to true."
         },
         {
           "method": "GET",
@@ -3554,7 +3554,8 @@
       "discovery_endpoint": "/api/capabilities",
       "capabilities": [
         "schedules",
-        "schedules_api_version"
+        "schedules_api_version",
+        "flexible_schedules"
       ],
       "envelope": {
         "success_fields": [
@@ -3584,7 +3585,7 @@
           "method": "POST",
           "path": "/api/v1/schedules",
           "auth": "bearer_or_session",
-          "notes": "Input -> 201 schedule. Core derives ownership."
+          "notes": "Input -> 201 schedule. Core derives ownership. Triggers are interval from every 5 minutes, daily, weekly and monthly, with an optional ends_at and max_runs. See spec/schedules.blasto.blastospec."
         },
         {
           "method": "GET",
@@ -3596,7 +3597,7 @@
           "method": "PATCH",
           "path": "/api/v1/schedules/{id}",
           "auth": "bearer_or_session",
-          "notes": "Replace supplied name, task, source or trigger. Project and owner are fixed. Returns schedule."
+          "notes": "Replace supplied name, task, source, trigger, ends_at or max_runs. Project and owner are fixed. A new trigger or end starts an ended schedule again. Returns schedule."
         },
         {
           "method": "DELETE",
@@ -3614,7 +3615,7 @@
           "method": "POST",
           "path": "/api/v1/schedules/{id}/resume",
           "auth": "bearer_or_session",
-          "notes": "Compute the next deadline from resume time. Returns schedule."
+          "notes": "Compute the next deadline from resume time. Reject an ended schedule until its end changes. Returns schedule."
         },
         {
           "method": "POST",

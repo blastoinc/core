@@ -336,7 +336,7 @@ export function cleanupRule(section: string): string {
     if (section === "voiceModel") { return `{"drop":["realtime"]}`; }
     if (section === "config") { return `{"drop":["policy","default_providers"],"reload":true}`; }
     if (section === "coordinator") { return `{"set":{"auto_pr":true}}`; }
-    if (section === "schedules") { return `{"remove":["interval","event"]}`; }
+    if (section === "schedules") { return `{"remove":["event"]}`; }
     if (section === "job") { return `{"drop":["intake_provider"]}`; }
     if (section === "context") { return `{"drop":["peers"]}`; }
     return "{}";

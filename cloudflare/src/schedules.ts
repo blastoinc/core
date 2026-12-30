@@ -1,5 +1,5 @@
 // Shared wire format and clock rules with blasto_node/schedules.py.
-import { allows, ask, textKinds } from "./blasto-policy"
+import { allows, ask, textKinds, verdict } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import { hasPermission, type User } from "./rbac"
 import { Reject } from "./trust"
@@ -20,7 +20,22 @@ function text(value: unknown) {
   return value.trim()
 }
 
-export function nextRun(trigger: Data, now: number) {
+/** The candidate dates the policy runs this trigger on. */
+function runDays({ kind, weekday, weekdays, day }: Data, dates: number[]) {
+  return verdict<number[]>("scheduleDays", { kind, weekday, weekdays, day, dates: dates.map(ms => {
+    const date = new Date(ms)
+    return { weekday: date.getUTCDay(), day: date.getUTCDate(),
+      last: new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate() }
+  }) }).map(index => dates[index])
+}
+
+export function nextRun(trigger: Data, now: number, since = now) {
+  if (trigger.kind === "interval") {
+    const { every_minutes, every_seconds } = trigger
+    const next = verdict<number | null>("scheduleNext", { every_minutes, every_seconds, now, since })
+    check(next)
+    return stamp(next)
+  }
   const format = new Intl.DateTimeFormat(undefined, { timeZone: trigger.timezone, hourCycle: "h23",
     calendar: "gregory", numberingSystem: "latn",
     year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" })
@@ -31,20 +46,13 @@ export function nextRun(trigger: Data, now: number) {
   }
   const day = 86400000, [hour, minute] = trigger.time.split(":").map(Number)
   const today = Math.floor(wall(now) / day) * day
-  const last = today + (trigger.kind === "weekly" ? 16 : 3) * day
-  for (let date = today; date <= last; date += day) {
+  const span = trigger.kind === "monthly" ? 93 : trigger.kind === "weekly" ? 16 : 3
+  for (const date of runDays(trigger, Array.from({ length: span + 1 }, (_, i) => today + i * day))) {
     const target = date + (hour * 60 + minute) * 60000
     const matches = [target - day, target, target + day].map(ms => target + ms - wall(ms))
       .filter(ms => wall(ms) === target)
     // Skip gaps. Only the first instant of a repeated local time counts.
-    if (matches.length && Math.min(...matches) > now) {
-      if (trigger.kind === "weekly") {
-        const local = Object.fromEntries(format.formatToParts(Math.min(...matches)).map(p => [p.type, Number(p.value)]))
-        const weekday = new Date(Date.UTC(local.year, local.month - 1, local.day)).getUTCDay()
-        if (weekday !== (trigger.weekday ?? 1)) continue
-      }
-      return stamp(Math.min(...matches))
-    }
+    if (matches.length && Math.min(...matches) > now) return stamp(Math.min(...matches))
   }
   throw new Reject()
 }
@@ -55,10 +63,30 @@ const shape = (value: unknown) => object(value) ? {} : value
 function normalize(value: Data) {
   check(object(value) && allows("scheduleTrigger", { ...value, ...("filter" in value && { filter: shape(value.filter) }) }))
   const { kind } = value
-  if (kind === "daily") return { kind, time: text(value.time), timezone: text(value.timezone === undefined ? "UTC" : value.timezone) }
-  check(kind === "weekly")
-  return { kind, time: text(value.time), timezone: text(value.timezone === undefined ? "UTC" : value.timezone),
-    weekday: value.weekday === undefined ? 1 : value.weekday }
+  if (kind === "interval") return { kind, every_minutes: value.every_minutes ?? value.every_seconds / 60 }
+  const result: Data = { kind, time: text(value.time), timezone: text(value.timezone === undefined ? "UTC" : value.timezone) }
+  if (kind === "monthly") result.day = value.day ?? 1
+  if (kind === "weekly") {
+    const days = value.weekdays?.toSorted((a: number, b: number) => a - b)
+    // Clients that know a single weekday show the first one.
+    Object.assign(result, days ? { weekday: days[0], weekdays: days } : { weekday: value.weekday ?? 1 })
+  }
+  return result
+}
+
+/** Applies what the policy decides for an event. */
+function step(record: Data, event: string, now: number, evidence: Data = {}) {
+  const { status, trigger, next_run_at, ended_at, run_count = 0, max_runs, ends_at } = record
+  const due = next_run_at ? Date.parse(next_run_at) : null
+  const next = verdict<Data | null>("scheduleState", {
+    event, status, kind: trigger.kind, ended: Boolean(ended_at), runs: run_count, limit: max_runs, current: due,
+    ends: shape(ends_at), ends_ms: Date.parse(ends_at) || null,
+    ...(event !== "pause" && { fresh: Date.parse(nextRun(trigger, now, event === "due" ? due! : now)) }), ...evidence,
+  })
+  check(next)
+  Object.assign(record, { status: next.status, next_run_at: next.next === null ? null : stamp(next.next),
+    run_count: next.runs, ended_at: next.ended ? ended_at ?? stamp(now) : null })
+  return next.submit
 }
 
 function source(value: Data = {}) {
@@ -97,7 +125,9 @@ type Submit = (record: Data) => string | null
 export function fire(state: Data, record: Data, now: number, manual: boolean, submit: Submit) {
   if (!manual) {
     if (!record || !allows("scheduleDue", { status: record.status, next: Date.parse(record.next_run_at), now })) return
-    record.next_run_at = nextRun(record.trigger, now)
+    // A short interval must not pile up work behind a slow or missing worker.
+    const jobs = Object.values<Data>(state.queues?.[record.project] ?? {}).filter(job => job.schedule_id === record.id)
+    if (!step(record, "due", now, { statuses: [...new Set(jobs.map(job => job.status))] })) return
   }
   const run: Data = { run_id: crypto.randomUUID(),
     schedule_id: record.id, started_at: stamp(now),
@@ -170,14 +200,16 @@ export function route(state: Data, user: User, current: string, created: string 
     check(Object.hasOwn(state.projects, project))
     check(permitted(project) && (creating || project === record.project), "forbidden")
     const saved = task("task" in data ? data.task : data.prompt ?? data.spec ?? fields.task)
-    const trigger = normalize(fields.trigger), following = nextRun(trigger, now)
+    const trigger = normalize(fields.trigger)
     if (creating) record = { id: crypto.randomUUID(), owner_user_id: current, project, created_at: at,
-      owner_created_at: created, status: "active", last_run: null }
+      owner_created_at: created, status: "active", last_run: null, run_count: 0, ended_at: null }
     const name = text("name" in fields ? fields.name : Array.from(saved.prompt).slice(0, 80).join(""))
-    Object.assign(record, { name, task: saved, trigger, source: source(fields.source) })
-    if (creating || "trigger" in data) record.next_run_at = record.status === "active" ? following : null
-  } else if (action === "pause") Object.assign(record, { status: "paused", next_run_at: null })
-  else if (record.status === "paused") Object.assign(record, { status: "active", next_run_at: nextRun(record.trigger, now) })
+    const changed: Data = { ...record, name, task: saved, trigger, source: source(fields.source),
+      ends_at: fields.ends_at ?? null, max_runs: fields.max_runs ?? null }
+    step(changed, action, now, { retimed: "trigger" in data, limited: "ends_at" in data || "max_runs" in data })
+    if (changed.ends_at) changed.ends_at = stamp(Date.parse(changed.ends_at))
+    record = changed
+  } else step(record, action, now)
   record.updated_at = at
   record = migrated(record)
   records[record.id] = record

@@ -12,7 +12,7 @@ export const metadata = {
   capabilities: {
     context_global: true, memory_clear: true, memory_export: true, memory_import: true, clear_epoch: true,
     unified_intake: true, dual_scored_queues: true,
-    schedules: true, schedules_api_version: "v1",
+    schedules: true, schedules_api_version: "v1", flexible_schedules: true,
     trust_guardrails: trust.capabilities,
     db_backends: ["durable_object", "d1", "hyperdrive"],
     database_options: ["hyperdrive_mysql", "d1"], recommended_database: "hyperdrive_mysql",

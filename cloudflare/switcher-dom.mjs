@@ -432,6 +432,7 @@ const answers = {
   nodes: { nodes: [] },
   "voice-models": { default_model: "v", conversation_mode: { enabled: false }, models: [{ id: "v", label: "Clear voice" }] },
   "rbac/roles": { core: { member: [] }, vibe: { none: [] }, project: { viewer: [] }, apps: {} },
+  "rbac/defaults": { projects: {}, sso_role: "viewer" },
   "mfa/policy": { policy: { mode: "optional", required_roles: [], allowed_methods: [], required_methods: [] }, status: { user_id: "owner" } },
   users: { users: [user] },
   "admin/sso/sessions": { sessions: [] },
@@ -486,7 +487,7 @@ async function dashboard(t, lang = "en") {
 test("Dashboard asks for its independent parts at once and says that they are on their way", async t => {
   for (const lang of ["en", "es"]) {
     const { get, messages, paths, finish, window } = await dashboard(t, lang)
-    const parts = ["projects", "config", "nodes", "voice-models", "rbac/roles", "mfa/policy", "users", "admin/sso/sessions",
+    const parts = ["projects", "config", "nodes", "voice-models", "rbac/roles", "rbac/defaults", "mfa/policy", "users", "admin/sso/sessions",
       "connections/catalog", "connections", "email/status", "notifications/email/preferences", "update/check", "update/status"]
     for (const path of parts) assert.equal(paths().filter(found => found === path).length, 1, path)
     assert.equal(paths().filter(path => path === "app-switcher").length, 1)

@@ -1,7 +1,7 @@
 // Scheduled task rules. src/schedules.ts computes run times and stores the records.
 import {
-    parsed, text, yes, given, unset, isText, isRecord, isNumber, amount, filled, trimmed, alnum, numeric, choice, onlyTexts,
-    optionalText, listOf, isNull, methodOf, pathOf, quoted, whole
+    parsed, text, yes, given, unset, isText, isRecord, filled, trimmed, alnum, numeric, choice, onlyTexts,
+    optionalText, listOf, listHas, isNull, methodOf, pathOf, quoted, whole, isList, isWhole, item, units, within
 } from "./facts.blasto";
 
 /// An action under /api/v1/schedules. Unknown requests have no action.
@@ -47,17 +47,167 @@ export function clock(value: string): boolean {
     return hour.chars() === 2 && numeric(hour) && hour < "24" && numeric(minute) && minute < "60";
 }
 
-/// A daily or weekly time in a time zone.
+/// A real calendar day as YYYY-MM-DD.
+export function calendarDay(value: string): boolean {
+    const parts: string[] = value.split("-");
+    if (value.chars() !== 10 || parts.length !== 3) { return false; }
+    const year = parts[0] ?? "";
+    const month = parts[1] ?? "";
+    const day = parts[2] ?? "";
+    if (year.chars() !== 4 || month.chars() !== 2 || !numeric(year) || !numeric(month) || !numeric(day)) { return false; }
+    if (month < "01" || month > "12" || day < "01") { return false; }
+    const y = i64(year);
+    const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+    const last = month === "02" ? (leap ? "29" : "28") : "04 06 09 11".split(" ").includes(month) ? "30" : "31";
+    return day <= last;
+}
+
+/// A day, a time with optional seconds and up to 3 decimals, and Z or an offset such as +02:00.
+export function instant(value: string): boolean {
+    if (value.chars() < 17 || value.chars() > 29 || value.slice(10, 11) !== "T") { return false; }
+    if (!calendarDay(value.slice(0, 10)) || !clock(value.slice(11, 16))) { return false; }
+    const rest = value.slice(16, value.chars());
+    const size = rest.chars();
+    const utc = rest.slice(size - 1, size) === "Z";
+    if (!utc && size < 6) { return false; }
+    const zone = utc ? "Z" : rest.slice(size - 6, size);
+    if (!utc && ((zone.slice(0, 1) !== "+" && zone.slice(0, 1) !== "-") || !clock(zone.slice(1, 6)))) { return false; }
+    const seconds = rest.slice(0, size - zone.chars());
+    if (seconds === "") { return true; }
+    if (seconds.slice(0, 1) !== ":" || !clock("00:" + seconds.slice(1, 3))) { return false; }
+    const decimals = seconds.slice(3, seconds.chars());
+    return decimals === "" || (decimals.slice(0, 1) === "." && decimals.chars() > 1 && decimals.chars() < 5 && numeric(decimals.slice(1, decimals.chars())));
+}
+
+/// Every 5 minutes to 365 days, in whole minutes. Name minutes or seconds, not both.
+export function interval(m: Map<string,string>): boolean {
+    if (!unset(m, "/every_minutes")) { return unset(m, "/every_seconds") && within(m, "/every_minutes", 5, 525600); }
+    return within(m, "/every_seconds", 300, 31536000) && whole(m, "/every_seconds", 1) % 60 === 0;
+}
+
+/// One day of the week, or a list of different days. Sunday is 0.
+export function weekdays(m: Map<string,string>): boolean {
+    if (!given(m, "/weekdays")) { return !given(m, "/weekday") || within(m, "/weekday", 0, 6); }
+    const count = units(m, "/weekdays");
+    if (!isList(m, "/weekdays") || count < 1 || count > 7) { return false; }
+    let seen: i64[] = [];
+    for (let i: i64 = 0; i < count; i++) {
+        const day = whole(m, item("/weekdays", i), 7);
+        if (day < 0 || day > 6 || seen.includes(day)) { return false; }
+        seen.push(day);
+    }
+    return true;
+}
+
+/// An interval, or a daily, weekly or monthly time in a time zone.
 export function scheduleTrigger(value: string): boolean {
     const m = parsed(value);
     const kind = text(m, "/kind");
-    if (kind === "daily" || kind === "weekly") {
-        const zone = given(m, "/timezone") ? trimmed(text(m, "/timezone")) : "UTC";
-        const first = zone.slice(0, 1).toLowerCase();
-        const day = !given(m, "/weekday") || (isNumber(m, "/weekday") && amount(m, "/weekday", 0.0) >= 0.0 && amount(m, "/weekday", 0.0) <= 6.0);
-        return clock(trimmed(text(m, "/time"))) && alnum(zone, "_+./-") && first >= "a" && first <= "z" && (kind === "daily" || day);
+    if (kind === "interval") { return interval(m); }
+    if (kind !== "daily" && kind !== "weekly" && kind !== "monthly") { return false; }
+    const zone = given(m, "/timezone") ? trimmed(text(m, "/timezone")) : "UTC";
+    const first = zone.slice(0, 1).toLowerCase();
+    if (!clock(trimmed(text(m, "/time"))) || !alnum(zone, "_+./-") || first < "a" || first > "z") { return false; }
+    if (kind === "weekly") { return weekdays(m); }
+    return kind === "daily" || !given(m, "/day") || within(m, "/day", 1, 31);
+}
+
+/// The next deadline of an interval in milliseconds, or null without the facts to decide it.
+/// It counts from the last deadline, so a late check does not shift the ones after it. Missed deadlines run once.
+export function scheduleNext(value: string): string {
+    const m = parsed(value);
+    if (!isWhole(m, "/now") || !isWhole(m, "/since")) { return "null"; }
+    const seconds = isWhole(m, "/every_minutes") ? whole(m, "/every_minutes", 0) * 60 : whole(m, "/every_seconds", 0);
+    if (seconds <= 0) { return "null"; }
+    // Schedules saved before the limit may ask for less than 5 minutes.
+    const step = (seconds < 300 ? 300 : seconds) * 1000;
+    const since = whole(m, "/since", 0);
+    const late = whole(m, "/now", 0) - since;
+    return `${since + ((late > 0 ? late / step : 0) + 1) * step}`;
+}
+
+/// The dates a daily, weekly or monthly schedule runs on, as positions in the list of candidates.
+/// Each candidate has its weekday, its day of the month and the last day of that month.
+export function scheduleDays(value: string): string {
+    const m = parsed(value);
+    const kind = text(m, "/kind");
+    let found = "";
+    for (let i: i64 = 0; i < units(m, "/dates"); i++) {
+        const date = item("/dates", i);
+        const weekday = whole(m, date + "/weekday", 7);
+        const last = whole(m, date + "/last", 0);
+        let runs = kind === "daily";
+        if (kind === "weekly") {
+            runs = isList(m, "/weekdays") ? listsDay(m, weekday) : whole(m, "/weekday", 1) === weekday;
+        } else if (kind === "monthly") {
+            // A shorter month runs on its last day.
+            const wanted = whole(m, "/day", 1);
+            runs = whole(m, date + "/day", 0) === (wanted > last ? last : wanted);
+        }
+        if (runs) { found = found + (found === "" ? "" : ",") + `${i}`; }
+    }
+    return "[" + found + "]";
+}
+
+export function listsDay(m: Map<string,string>, day: i64): boolean {
+    for (let i: i64 = 0; i < units(m, "/weekdays"); i++) {
+        if (whole(m, item("/weekdays", i), 8) === day) { return true; }
     }
     return false;
+}
+
+/// Whether a schedule goes on. The next deadline must not pass the end date, and the limit counts due runs.
+/// A malformed end refuses the schedule.
+export function continues(m: Map<string,string>, next: i64, runs: i64): boolean {
+    if (!unset(m, "/ends")) {
+        // "ends_ms" is the same instant in milliseconds.
+        if (!isText(m, "/ends") || !instant(text(m, "/ends")) || !isWhole(m, "/ends_ms")) { return false; }
+        if (next > whole(m, "/ends_ms", 0)) { return false; }
+    }
+    return unset(m, "/limit") || (within(m, "/limit", 1, 100000) && runs < whole(m, "/limit", 0));
+}
+
+/// An interval skips a deadline while one of its jobs still waits or runs, so work never piles up.
+export function busy(m: Map<string,string>): boolean {
+    return text(m, "/kind") === "interval" && (listHas(m, "/statuses", "waiting") || listHas(m, "/statuses", "running"));
+}
+
+/// The state of a schedule after it is due, created, updated, paused or resumed, or null when that is refused.
+/// "current" is its deadline and "fresh" the one its trigger gives from now on. "submit" starts a job.
+export function scheduleState(value: string): string {
+    const m = parsed(value);
+    const event = text(m, "/event");
+    let status = text(m, "/status");
+    let next = whole(m, "/current", 0 - 1);
+    let ended = yes(m, "/ended");
+    if (!isWhole(m, "/runs") || (status !== "active" && status !== "paused")) { return "null"; }
+    if (event === "pause") { return stateOf("paused", 0 - 1, whole(m, "/runs", 0), ended, false); }
+    if (event !== "due" && event !== "create" && event !== "update" && event !== "resume") { return "null"; }
+    const fresh = whole(m, "/fresh", 0 - 1);
+    if (fresh < 0) { return "null"; }
+    if (event === "due") {
+        const skip = busy(m);
+        const runs = whole(m, "/runs", 0) + (skip ? 0 : 1);
+        const more = continues(m, fresh, runs);
+        return stateOf(more ? "active" : "paused", fresh, runs, !more, !skip);
+    }
+    const resumes = event === "resume" && status === "paused";
+    const retimed = event === "create" || yes(m, "/retimed");
+    if (resumes || (event !== "resume" && (retimed || yes(m, "/limited")))) {
+        // A new end keeps the current deadline.
+        if (resumes || retimed || next < 0) { next = fresh; }
+        if (!continues(m, next, whole(m, "/runs", 0))) { return "null"; }
+        // A schedule that ended starts again. One that was paused by hand stays paused until it is resumed.
+        if (resumes || ended) { status = "active"; }
+        ended = false;
+    }
+    return stateOf(status, next, whole(m, "/runs", 0), ended, false);
+}
+
+/// Only an active schedule has a deadline.
+export function stateOf(status: string, next: i64, runs: i64, ended: boolean, submit: boolean): string {
+    const at = status === "active" && next >= 0 ? `${next}` : "null";
+    return "{\"status\":" + quoted(status) + ",\"next\":" + at + `,\"runs\":${runs},\"ended\":${ended},\"submit\":${submit}}`;
 }
 
 export function scheduleSource(value: string): boolean {

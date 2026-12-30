@@ -231,7 +231,11 @@ a separate cron service.
 
 Missed runs coalesce into one attempt on the next check. Core skips missing
 local times during spring clock changes and runs once at the first occurrence
-of a repeated time. See the [schedules API](../spec/schedules.blasto.blastospec)
+of a repeated time.
+
+A schedule can run every 5 minutes or more, daily, on chosen weekdays or
+monthly. It can end on a date or after a number of runs. An interval skips a
+turn while its last task is still waiting or running. See the [schedules API](../spec/schedules.blasto.blastospec)
 for trigger formats and history.
 
 ## Cloudflare Workers
