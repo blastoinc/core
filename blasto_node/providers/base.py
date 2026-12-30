@@ -144,6 +144,7 @@ class CodingProvider(ABC):
     option_names: ClassVar[frozenset[str] | None] = None  # None accepts any option
     stdin_prompt: ClassVar[tuple[str, ...] | None] = None  # replaces "-- prompt" when the CLI reads it from stdin
     secrets: TaskSecrets | None = None
+    told_time_limit = False  # True for coding agents. Other programs get the task alone.
     git_workspace = True  # False when the task runs in a plain directory
 
     def __init__(self, config: ProviderConfig) -> None:
