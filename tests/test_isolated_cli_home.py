@@ -1,5 +1,6 @@
 """Isolated CLI jobs keep a private HOME off the system temporary directory."""
 
+import base64
 import json
 import os
 import stat
@@ -50,6 +51,29 @@ print(json.dumps({
     "aws": os.environ.get("AWS_SECRET_ACCESS_KEY"),
 }))
 """
+
+# Answers like `codex app-server` and records who asked, with the home it was asked for.
+CODEX_SERVER = r"""
+import json, os, sys, time
+with open(os.environ["HOME"] + "/asked", "a") as log:
+    log.write(json.dumps([sys.argv[1:], os.environ["HOME"], os.environ.get("CODEX_HOME")]) + "\n")
+answer = json.load(open(os.environ["HOME"] + "/answer.json"))
+if answer == "hang":
+    time.sleep(60)
+if answer == "crash":
+    sys.exit(1)
+for line in sys.stdin:
+    request = json.loads(line)
+    if request["method"] == "getAuthStatus":
+        print(json.dumps({"method": "notice"}))
+        print(answer if isinstance(answer, str) else json.dumps({"id": request["id"], **answer}), flush=True)
+    elif "id" in request:
+        print(json.dumps({"id": request["id"], "result": {}}), flush=True)
+"""
+
+
+def chatgpt_token(claims):
+    return "head." + base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=") + ".signature"
 
 
 class IsolatedCliHomeTests(unittest.TestCase):
@@ -248,6 +272,76 @@ class IsolatedCliHomeTests(unittest.TestCase):
             payload, _ = self._run(ClaudeProvider(ProviderConfig("claude")))
         self.assertTrue(payload["claude_env_login"])
         self.assertEqual(calls, [])
+
+    TOKEN = chatgpt_token({"https://api.openai.com/auth": {"chatgpt_account_id": "account-1"}})
+
+    def _codex(self, answer):
+        """Return a Codex provider whose host login is in the system's credential store, not in a file."""
+        script = self.host / "codex.py"
+        script.write_text(CODEX_SERVER)
+        (self.host / "answer.json").write_text(json.dumps(answer))
+        (self.host / "asked").unlink(missing_ok=True)
+        return CodexProvider(ProviderConfig("codex", command=[sys.executable, str(script)]))
+
+    def _asked(self):
+        log = self.host / "asked"
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def test_codex_login_without_a_file_reaches_only_the_owners_codex_jobs(self):
+        signed_in = {"result": {"authMethod": "chatgpt", "authToken": self.TOKEN}}
+        for owner, login, expected in (("alice", True, False), ("owner", False, False), ("owner", True, True)):
+            with self.subTest(owner=owner, login=login):
+                payload, home = self._run(self._codex(signed_in), owner, login)
+                self.assertEqual(bool(payload["codex_login"]), expected)
+                # Nobody else's job even asks. Codex is asked with the host's home, not the job's.
+                self.assertEqual(self._asked(), [[["app-server"], str(self.host), None]] if expected else [])
+                self.assertFalse(home.exists())
+        saved = json.loads(payload["codex_login"])
+        self.assertEqual(saved["auth_mode"], "chatgpt")
+        self.assertEqual(saved["tokens"], {
+            "id_token": "[REDACTED]", "access_token": "[REDACTED]", "refresh_token": "", "account_id": "account-1"})
+        self.assertEqual(payload["codex_login_mode"], PRIVATE_FILE)
+
+    def test_codex_login_without_a_file_uses_the_hosts_codex_home(self):
+        with patch.dict(os.environ, {"CODEX_HOME": str(self.host / "custom")}):
+            payload, _ = self._run(self._codex({"result": {"authMethod": "chatgpt", "authToken": self.TOKEN}}))
+        self.assertTrue(payload["codex_login"])
+        self.assertEqual(self._asked()[0][2], str(self.host / "custom"))
+
+    def test_borrowed_codex_login_is_redacted_and_never_saved_on_the_host(self):
+        provider = self._codex({"result": {"authMethod": "chatgpt", "authToken": self.TOKEN}})
+        result = self._run_script(provider, (
+            "from pathlib import Path; import json, os\n"
+            "p = Path(os.environ['CODEX_HOME']) / 'auth.json'\n"
+            "token = json.loads(p.read_text())['tokens']['access_token']\n"
+            "p.write_text('{\"changed\":true}')\n"
+            "print('token', token[::-1], token)\n"
+        ))
+        self.assertTrue(result.ok, result.error)
+        self.assertIn(self.TOKEN[::-1], result.stdout)
+        self.assertNotIn(self.TOKEN, result.stdout)
+        self.assertFalse((self.host / ".codex" / "auth.json").exists())
+
+    def test_codex_login_file_wins_over_the_credential_store(self):
+        self._write_host_login()
+        payload, _ = self._run(self._codex({"result": {"authMethod": "chatgpt", "authToken": self.TOKEN}}))
+        self.assertEqual(payload["codex_login"], '{"tokens":{"access":"codex-login"}}')
+        self.assertEqual(self._asked(), [])
+
+    def test_codex_login_that_cannot_be_used_is_not_passed_on(self):
+        self.enterContext(patch("blasto_node.job_home._CODEX_S", 1))
+        for answer in (
+            {"result": {"authMethod": None, "authToken": None}},
+            {"result": {"authMethod": "chatgpt", "authToken": None}},  # expired, and Codex could not renew it
+            {"result": {"authMethod": "apikey", "authToken": "sk-key"}},
+            {"result": {"authMethod": "chatgpt", "authToken": "opaque"}},
+            {"result": {"authMethod": "chatgpt", "authToken": chatgpt_token({"sub": "nobody"})}},
+            {"result": []}, {"result": None}, {"error": {"message": "unknown method"}}, "not json", "[]", "crash", "hang",
+        ):
+            with self.subTest(answer=answer):
+                payload, _ = self._run(self._codex(answer))
+                self.assertEqual(len(self._asked()), 1)
+                self.assertIsNone(payload["codex_login"])
 
     def test_missing_host_login_leaves_job_home_empty_of_credentials(self):
         payload, home = self._run(CodexProvider(ProviderConfig("codex")))
