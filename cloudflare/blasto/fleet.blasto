@@ -1,7 +1,7 @@
 // Per-node pause, resume, delete-after-revoke and claim policy. The TypeScript
 // host authenticates the caller and applies the durable mutations this module
 // returns. Client data never selects a different node than the request path.
-import { factKind, parsed, isNull, isText, safeId, isNumber, amount, isList, units, item, text, isWhole, whole, choice, given, truthy, yes, numeric, within } from "./facts.blasto";
+import { factKind, parsed, isNull, isText, isFlag, safeId, isNumber, amount, isList, units, item, text, isWhole, whole, choice, given, truthy, yes, numeric, within } from "./facts.blasto";
 
 export interface NodeFlag {
     id: string; paused: boolean; health: string; reported: string;
@@ -202,6 +202,19 @@ export function continuesTask(value: string): boolean {
     const owner = text(d, "/owner");
     return text(d, "/earlier/status") === "blocked" && owner !== "" && text(d, "/earlier/owner") === owner
         && text(d, "/earlier/bot") === text(d, "/bot");
+}
+
+/// Whether a job lets its worker use a checkpoint. The job must run on that worker with a live lease. It reads its
+/// own checkpoint and the one of the task it continues, and writes only its own, with its current lease.
+export function checkpointAccess(value: string): boolean {
+    const d = parsed(value);
+    const scope = text(d, "/scope");
+    if (scope === "" || text(d, "/node") === "" || !isNumber(d, "/now") || !isFlag(d, "/write")) { return false; }
+    if (text(d, "/job/status") !== "running" || text(d, "/job/node") !== text(d, "/node")) { return false; }
+    if (amount(d, "/job/expires", 0.0) <= amount(d, "/now", 0.0)) { return false; }
+    const own = text(d, "/job/scope") === scope;
+    if (yes(d, "/write")) { return own && text(d, "/lease") !== "" && text(d, "/lease") === text(d, "/job/lease"); }
+    return own || text(d, "/job/earlier") === scope;
 }
 
 /// How memory use affects a worker. macOS keeps reclaimable cache in memory, and Blasto Node before this rule

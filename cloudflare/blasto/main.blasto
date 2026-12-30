@@ -1,6 +1,6 @@
 import { aiCaller, aiRoute, aiFailure, aiChatSpeed, aiChatReply, aiOpportunity, aiTurn } from "./ai_route.blasto";
 import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryEdge } from "./intake.blasto";
-import { archiveJob, archiveAudit, archiveDue, cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, partialText, jobTombstone, tombstoneLive, jobDependencyStatuses, lateCompletion, lostLease, recoveryMode, submissionIdAvailable, continuesTask, continueId, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
+import { archiveJob, archiveAudit, archiveDue, cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, partialText, jobTombstone, tombstoneLive, jobDependencyStatuses, lateCompletion, lostLease, recoveryMode, submissionIdAvailable, continuesTask, continueId, checkpointAccess, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 import { assetCache, assetSeen, authorize, accessHandles, chatSetting, theme, themeCookie } from "./access.blasto";
@@ -2450,6 +2450,22 @@ test(continueId("{\"\":\"o1\",\"/id\":\"s0:\"}") === false);
 test(continueId("{\"\":\"o1\",\"/id\":\"s4:a/..\"}") === false);
 test(continueId("{\"\":\"o1\",\"/id\":\"s11:constructor\"}") === false);
 test(continueId("{\"\":\"o1\",\"/id\":\"i5\"}") === false);
+test(checkpointAccess("{\"\":\"o6\",\"/write\":\"f\",\"/scope\":\"s5:p:new\",\"/lease\":\"s2:l1\",\"/node\":\"s2:n1\",\"/now\":\"i100\",\"/job\":\"o6\",\"/job/status\":\"s7:running\",\"/job/node\":\"s2:n1\",\"/job/expires\":\"i200\",\"/job/lease\":\"s2:l1\",\"/job/scope\":\"s5:p:new\",\"/job/earlier\":\"s5:p:old\"}") === true);
+test(checkpointAccess("{\"\":\"o6\",\"/write\":\"f\",\"/scope\":\"s5:p:old\",\"/lease\":\"s2:l1\",\"/node\":\"s2:n1\",\"/now\":\"i100\",\"/job\":\"o6\",\"/job/status\":\"s7:running\",\"/job/node\":\"s2:n1\",\"/job/expires\":\"i200\",\"/job/lease\":\"s2:l1\",\"/job/scope\":\"s5:p:new\",\"/job/earlier\":\"s5:p:old\"}") === true);
+test(checkpointAccess("{\"\":\"o5\",\"/write\":\"f\",\"/scope\":\"s5:p:new\",\"/node\":\"s2:n1\",\"/now\":\"i100\",\"/job\":\"o6\",\"/job/status\":\"s7:running\",\"/job/node\":\"s2:n1\",\"/job/expires\":\"i200\",\"/job/lease\":\"s2:l1\",\"/job/scope\":\"s5:p:new\",\"/job/earlier\":\"s5:p:old\"}") === true);
+test(checkpointAccess("{\"\":\"o6\",\"/write\":\"f\",\"/scope\":\"s7:p:other\",\"/lease\":\"s2:l1\",\"/node\":\"s2:n1\",\"/now\":\"i100\",\"/job\":\"o6\",\"/job/status\":\"s7:running\",\"/job/node\":\"s2:n1\",\"/job/expires\":\"i200\",\"/job/lease\":\"s2:l1\",\"/job/scope\":\"s5:p:new\",\"/job/earlier\":\"s5:p:old\"}") === false);
+test(checkpointAccess("{\"\":\"o6\",\"/write\":\"f\",\"/scope\":\"s0:\",\"/lease\":\"s2:l1\",\"/node\":\"s2:n1\",\"/now\":\"i100\",\"/job\":\"o6\",\"/job/status\":\"s7:running\",\"/job/node\":\"s2:n1\",\"/job/expires\":\"i200\",\"/job/lease\":\"s2:l1\",\"/job/scope\":\"s5:p:new\",\"/job/earlier\":\"s5:p:old\"}") === false);
+test(checkpointAccess("{\"\":\"o6\",\"/write\":\"t\",\"/scope\":\"s5:p:new\",\"/lease\":\"s2:l1\",\"/node\":\"s2:n1\",\"/now\":\"i100\",\"/job\":\"o6\",\"/job/status\":\"s7:running\",\"/job/node\":\"s2:n1\",\"/job/expires\":\"i200\",\"/job/lease\":\"s2:l1\",\"/job/scope\":\"s5:p:new\",\"/job/earlier\":\"s5:p:old\"}") === true);
+test(checkpointAccess("{\"\":\"o6\",\"/write\":\"t\",\"/scope\":\"s5:p:old\",\"/lease\":\"s2:l1\",\"/node\":\"s2:n1\",\"/now\":\"i100\",\"/job\":\"o6\",\"/job/status\":\"s7:running\",\"/job/node\":\"s2:n1\",\"/job/expires\":\"i200\",\"/job/lease\":\"s2:l1\",\"/job/scope\":\"s5:p:new\",\"/job/earlier\":\"s5:p:old\"}") === false);
+test(checkpointAccess("{\"\":\"o6\",\"/write\":\"t\",\"/scope\":\"s5:p:new\",\"/lease\":\"s2:l2\",\"/node\":\"s2:n1\",\"/now\":\"i100\",\"/job\":\"o6\",\"/job/status\":\"s7:running\",\"/job/node\":\"s2:n1\",\"/job/expires\":\"i200\",\"/job/lease\":\"s2:l1\",\"/job/scope\":\"s5:p:new\",\"/job/earlier\":\"s5:p:old\"}") === false);
+test(checkpointAccess("{\"\":\"o5\",\"/write\":\"t\",\"/scope\":\"s5:p:new\",\"/node\":\"s2:n1\",\"/now\":\"i100\",\"/job\":\"o6\",\"/job/status\":\"s7:running\",\"/job/node\":\"s2:n1\",\"/job/expires\":\"i200\",\"/job/lease\":\"s2:l1\",\"/job/scope\":\"s5:p:new\",\"/job/earlier\":\"s5:p:old\"}") === false);
+test(checkpointAccess("{\"\":\"o6\",\"/write\":\"t\",\"/scope\":\"s5:p:new\",\"/lease\":\"s0:\",\"/node\":\"s2:n1\",\"/now\":\"i100\",\"/job\":\"o6\",\"/job/status\":\"s7:running\",\"/job/node\":\"s2:n1\",\"/job/expires\":\"i200\",\"/job/lease\":\"s2:l1\",\"/job/scope\":\"s5:p:new\",\"/job/earlier\":\"s5:p:old\"}") === false);
+test(checkpointAccess("{\"\":\"o6\",\"/write\":\"f\",\"/scope\":\"s5:p:new\",\"/lease\":\"s2:l1\",\"/node\":\"s2:n2\",\"/now\":\"i100\",\"/job\":\"o6\",\"/job/status\":\"s7:running\",\"/job/node\":\"s2:n1\",\"/job/expires\":\"i200\",\"/job/lease\":\"s2:l1\",\"/job/scope\":\"s5:p:new\",\"/job/earlier\":\"s5:p:old\"}") === false);
+test(checkpointAccess("{\"\":\"o6\",\"/write\":\"f\",\"/scope\":\"s5:p:new\",\"/lease\":\"s2:l1\",\"/node\":\"s0:\",\"/now\":\"i100\",\"/job\":\"o6\",\"/job/status\":\"s7:running\",\"/job/node\":\"s2:n1\",\"/job/expires\":\"i200\",\"/job/lease\":\"s2:l1\",\"/job/scope\":\"s5:p:new\",\"/job/earlier\":\"s5:p:old\"}") === false);
+test(checkpointAccess("{\"\":\"o6\",\"/write\":\"f\",\"/scope\":\"s5:p:new\",\"/lease\":\"s2:l1\",\"/node\":\"s2:n1\",\"/now\":\"i200\",\"/job\":\"o6\",\"/job/status\":\"s7:running\",\"/job/node\":\"s2:n1\",\"/job/expires\":\"i200\",\"/job/lease\":\"s2:l1\",\"/job/scope\":\"s5:p:new\",\"/job/earlier\":\"s5:p:old\"}") === false);
+test(checkpointAccess("{\"\":\"o6\",\"/write\":\"f\",\"/scope\":\"s5:p:new\",\"/lease\":\"s2:l1\",\"/node\":\"s2:n1\",\"/now\":\"i100\",\"/job\":\"o6\",\"/job/status\":\"s6:paused\",\"/job/node\":\"s2:n1\",\"/job/expires\":\"i200\",\"/job/lease\":\"s2:l1\",\"/job/scope\":\"s5:p:new\",\"/job/earlier\":\"s5:p:old\"}") === false);
+test(checkpointAccess("{\"\":\"o6\",\"/write\":\"f\",\"/scope\":\"s0:\",\"/lease\":\"s2:l1\",\"/node\":\"s2:n1\",\"/now\":\"i100\",\"/job\":\"o6\",\"/job/status\":\"s7:running\",\"/job/node\":\"s2:n1\",\"/job/expires\":\"i200\",\"/job/lease\":\"s2:l1\",\"/job/scope\":\"s5:p:new\",\"/job/earlier\":\"s0:\"}") === false);
+test(checkpointAccess("{\"\":\"o0\"}") === false);
 test(submissionIdAvailable("{\"\":\"o1\",\"/queued\":\"f\"}") === true);
 test(submissionIdAvailable("{\"\":\"o1\",\"/queued\":\"t\"}") === false);
 test(submissionIdAvailable("{\"\":\"o0\"}") === false);
@@ -2543,6 +2559,7 @@ function main(op: string, value: string): void {
     if (op === "submissionIdAvailable") { console.log(submissionIdAvailable(value).toString()); }
     if (op === "continuesTask") { console.log(continuesTask(value).toString()); }
     if (op === "continueId") { console.log(continueId(value).toString()); }
+    if (op === "checkpointAccess") { console.log(checkpointAccess(value).toString()); }
     if (op === "recoveryMode") { console.log(recoveryMode(value)); }
     if (op === "recoverLease") { console.log(recoverLease(value)); }
     if (op === "authorize") { console.log(authorize(value)); }
