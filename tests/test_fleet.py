@@ -361,7 +361,7 @@ class FleetTests(RepoTestCase):
         # Core opens on system configuration. Projects and coding screens belong to Blasto Vibe.
         sections = re.findall(r'<section data-page="(\w+)"( hidden)?', HTML)
         self.assertEqual(sections, [("general", ""), ("access", " hidden"), ("connections", " hidden"),
-                                    ("machines", " hidden"), ("system", " hidden"), ("schedules", " hidden")])
+                                    ("machines", " hidden"), ("system", " hidden")])
         for path in ("tasks/submit", "api('state", "api('jobs", "api('review'", "nodes/tokens", "nodes/container"):
             self.assertNotIn(path, HTML)
         # The Worker imports the same two files, and each holds one page between two backticks.

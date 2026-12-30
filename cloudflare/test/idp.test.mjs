@@ -368,6 +368,42 @@ test("Introspection needs a client secret or the installation bearer", async t =
   assert.deepEqual(await introspect("vibe", access_token.slice(0, -4) + "AAAA"), { active: false })
 })
 
+test("Blasto Vibe's Coding page acts as the signed-in person", async t => {
+  const { request, api, sam, secrets, login, open } = await start(t)
+  await api("users/sam", { projects: { default: "contributor" } }, "PATCH")
+  const cookie = await login(sam)
+  const sid = decode((await open("vibe", cookie)).access_token.split(".")[1]).sid
+  // A server sends no browser origin and no cookie. The user header never picks another person.
+  const as = (path, { app = "vibe", secret = secrets[app], session = sid, headers = {}, ...options } = {}) => request("/api/" + path, {
+    ...options, headers: { Origin: "https://vibe.test", "X-Blasto-User-Id": "owner",
+      Authorization: "Basic " + Buffer.from(app + ":" + secret).toString("base64"), ...(session && { "X-Blasto-Session": session }), ...headers } })
+  await request("/api/profile/chat", { data: { chat_send_mode: "steer" }, method: "PUT", headers: { Cookie: cookie } })
+  assert.equal((await as("profile/chat")).body.chat_send_mode, "steer")
+  assert.deepEqual((await as("projects")).body.projects.map(row => row.id), ["default"])
+  assert.deepEqual((await as("connections")).body.connections, [])
+  const { task_ids: [id] } = (await as("tasks/submit", { data: { prompt: "Say hello" } })).body
+  assert.equal((await as("jobs/" + id)).body.task_id, id)
+  assert.equal((await as("v1/schedules")).body.ok, true)
+  // The person's own permissions still apply.
+  await as("projects", { data: { id: "site", name: "Site" }, status: 403 })
+  await as("nodes/tokens", { data: {}, status: 403 })
+  // Everything outside the Coding page is refused, and so is every weaker proof.
+  for (const path of ["secrets", "users", "auth/me", "config", "admin/sso", "projects/shared", "connections/providers"])
+    await as(path, { status: 401 })
+  await as("connections/oauth/github/start", { data: {}, status: 401 })
+  await as("projects", { secret: "wrong", status: 401 })
+  await as("projects", { app: "vibe-desktop", secret: "", status: 401 })
+  await as("projects", { app: "pulse", status: 401 })
+  await as("projects", { session: "", status: 401 })
+  await as("projects", { session: "unknown", status: 401 })
+  await api("users/sam", { vibe_role: "none" }, "PATCH")
+  await as("projects", { status: 401 })
+  await api("users/sam", { vibe_role: "developer" }, "PATCH")
+  await as("projects")
+  await request("/auth/logout", { method: "POST", headers: { Cookie: cookie } })
+  await as("projects", { status: 401 })
+})
+
 test("Signing out or revoking ends the session in every app", async t => {
   const { request, api, login, open, introspect, token, owner, logouts } = await start(t)
   const ended = async (sessions, cookie) => {

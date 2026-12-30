@@ -1,12 +1,15 @@
+import base64
 import json
 import os
 import queue
+import re
 import secrets
 import tempfile
 import time
 import unittest
 from contextlib import closing
 from http.client import HTTPConnection
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -203,6 +206,47 @@ class IdentityProviderTests(unittest.TestCase):
         renewed = self.token("vibe", grant_type="refresh_token", refresh_token=issued["refresh_token"])
         self.assertEqual(claims(renewed["id_token"])["sid"], found["sid"])
         self.assertEqual(self.token("vibe", grant_type="refresh_token", refresh_token=issued["refresh_token"])[0], 400)
+
+    def test_vibe_coding_acts_as_the_signed_in_person(self):
+        self.api("users/sam", {"projects": {"default": "contributor"}}, "PATCH")
+        cookie = self.login(self.sam)
+        sid = claims(self.enter("vibe", cookie)["access_token"])["sid"]
+
+        def ask(path, data=None, method=None, app="vibe", secret=None, session=sid):
+            basic = base64.b64encode(f"{app}:{self.secrets.get(app, '') if secret is None else secret}".encode()).decode()
+            return self.fleet.handle(method or ("GET" if data is None else "POST"), "/api/" + path, data or {},
+                                     "Basic " + basic, BASE, user_id="owner", app_session=session)
+
+        self.call("/api/profile/chat", {"chat_send_mode": "steer"}, cookie, "PUT")
+        self.assertEqual(ask("profile/chat")["chat_send_mode"], "steer")
+        self.assertEqual([row["id"] for row in ask("projects")["projects"]], ["default"])
+        self.assertEqual(ask("connections"), {"connections": []})
+        [job] = ask("tasks/submit", {"prompt": "Say hello"})["task_ids"]
+        self.assertEqual(ask("jobs/" + job)["task_id"], job)
+        self.assertTrue(ask("v1/schedules")["ok"])
+        for path, data in (("projects", {"id": "site", "name": "Site"}), ("nodes/tokens", {})):
+            with self.subTest(path=path), self.assertRaises(rbac.Refused):
+                ask(path, data)
+        for path in ("secrets", "users", "auth/me", "config", "admin/sso", "projects/shared"):
+            with self.subTest(path=path), self.assertRaises(Denied):
+                ask(path)
+        self.assertEqual(ask("connections/providers")[0], 401)
+        for weak in ({"secret": "wrong"}, {"app": "vibe-desktop"}, {"app": "pulse"}, {"session": ""}, {"session": "unknown"}):
+            with self.subTest(weak=weak), self.assertRaises(Denied):
+                ask("projects", **weak)
+        self.api("users/sam", {"vibe_role": "none"}, "PATCH")
+        self.assertRaises(Denied, ask, "projects")
+        self.api("users/sam", {"vibe_role": "developer"}, "PATCH")
+        ask("projects")
+        self.call("/auth/logout", {}, cookie)
+        self.assertRaises(Denied, ask, "projects")
+
+    def test_vibe_routes_match_the_worker(self):
+        text = (Path(__file__).parents[1] / "cloudflare/blasto/auth.blasto").read_text()
+        body = text.split("export function vibeRoutes(): string {")[1].split("}")[0]
+        routes = "".join(re.findall(r'"([^"]*)"', body)).split("|")
+        self.assertEqual([route.replace("*", "[^/]+").replace(" ", " /api/") for route in routes],
+                         [route.pattern for route in idp._VIBE_ROUTES])
 
     def seven_days(self, cookies):
         """Check the one Core cookie of an answer. Its signed expiry, attributes and age must agree."""
@@ -606,6 +650,17 @@ class HttpTests(RepoTestCase):
         status, headers, body = request("POST", "/token", {**grant, "client_secret": secret}, form)
         self.assertEqual((status, headers["Cache-Control"]), (200, "no-store"))
         self.assertEqual(json.loads(body)["token_type"], "Bearer")
+        # Blasto Vibe's server asks for the person with its client secret, without a cookie or a Core origin.
+        vibe = {"Origin": "https://vibe.example.org", "X-Blasto-Session": claims(json.loads(body)["access_token"])["sid"],
+                "Authorization": "Basic " + base64.b64encode(f"vibe:{secret}".encode()).decode()}
+        for method, path, data, status in (
+                ("GET", "/api/projects", None, 200), ("GET", "/api/workspaces", None, 200), ("GET", "/api/browser/sessions", None, 200),
+                ("DELETE", "/api/workspaces/none", None, 404), ("POST", "/api/browser/sessions/none/control", {"controller": "human"}, 404),
+                ("POST", "/api/workspaces", {}, 401), ("GET", "/api/update/check", None, 401)):
+            with self.subTest(method=method, path=path):
+                self.assertEqual(request(method, path, data, **vibe)[0], status)
+        # A browser that also sends its cookie still needs Core's own origin.
+        self.assertEqual(request("DELETE", "/api/workspaces/none", **vibe, Cookie=cookie)[0], 403)
         status, headers, _ = request("POST", "/logout", {"state": "x"}, form, Cookie=cookie)
         self.assertEqual((status, headers["Location"]), (302, url + "/"))
         self.assertEqual(sum(value.startswith("blasto_core") for value in headers.get_all("Set-Cookie")), 2)

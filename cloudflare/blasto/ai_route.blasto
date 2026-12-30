@@ -12,12 +12,6 @@ export function plan(tier: string, providers: string, tokens: string, effort: st
         ",\"effort\":\"" + effort + "\",\"timeout_ms\":" + timeout + "}";
 }
 
-/// Whether an app may ask for a person: it proved its client secret and named a live session that may use it.
-export function aiCaller(value: string): boolean {
-    const m = parsed(value);
-    return yes(m, "/proven") && filled(m, "/app") && yes(m, "/session");
-}
-
 /// How to answer a request, or the status that refuses it. An app may only ask for its own task.
 export function aiRoute(value: string): string {
     const m = parsed(value);

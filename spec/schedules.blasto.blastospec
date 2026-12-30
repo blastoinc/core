@@ -32,7 +32,7 @@
     "Submit through POST /api/tasks/submit as the saved owner in the saved project. Apply current permission and trust gates. Never persist execution credentials. Source context is provenance only and never grants bot authority.",
     "Attach schedule_id, schedule_run_id and source_context to the job. A submitted run records queue admission. Use the ordinary job API to follow execution.",
     "Commit the next deadline, queue admission and history together under the fleet lock or Durable Object transaction. Coalesce missed deadlines into one attempt. A failed attempt advances the deadline too.",
-    "Daily and weekly triggers use local calendar dates. Skip nonexistent wall times and use the first occurrence of repeated times. A weekly search continues past a skipped daylight-saving occurrence to the next valid week. The dashboard offers Daily and Weekly in the device time zone. Paused schedules have null next_run_at.",
+    "Daily and weekly triggers use local calendar dates. Skip nonexistent wall times and use the first occurrence of repeated times. A weekly search continues past a skipped daylight-saving occurrence to the next valid week. Core has no schedules screen. Clients such as Blasto Bots and Blasto Vibe manage schedules through this API. Paused schedules have null next_run_at.",
     "Saved interval and event schedules are deleted with their run history the first time Core reads them.",
     "Pausing or deleting a schedule leaves existing jobs unchanged. Core wakes via the shared Durable Object alarm or the self-hosted Core server loop."
   ],
