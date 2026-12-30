@@ -4,6 +4,7 @@ from .base import CodingProvider, classify_failure
 
 
 class GeminiProvider(CodingProvider):
+    told_time_limit = True
     api_key_vars = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
     option_names = frozenset()
 

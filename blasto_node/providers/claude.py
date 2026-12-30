@@ -9,6 +9,7 @@ _LIVE_TEXT = "--include-partial-messages"
 class ClaudeProvider(CodingProvider):
     """Wraps `claude -p`."""
 
+    told_time_limit = True
     api_key_vars = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
     option_names = frozenset({"stream_json", "effort", "permission_mode"})
     stdin_prompt = ()
