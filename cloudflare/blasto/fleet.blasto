@@ -126,6 +126,25 @@ export function jobDependencyStatuses(value: string): string {
     return value === "" ? "review completed" : "";
 }
 
+/// Work that a person waits for in a conversation. It starts before other waiting work. blasto_node/fleet.py has
+/// the same rules for chats and slots.
+export function chatWorkTypes(value: string): string {
+    return value === "" ? "chat voice" : "";
+}
+
+/// Whether a worker may start work that is not a chat. The last of three or more slots stays free for chats.
+export function otherWorkSlot(value: string): boolean {
+    const d = parsed(value);
+    const slots = whole(d, "/slots", 1);
+    return slots < 3 || whole(d, "/running", slots) < slots - 1;
+}
+
+/// How many jobs a provider without a limit of its own runs at once on a worker. A lower number would leave claimed
+/// jobs waiting behind each other on that worker while others are idle.
+export function providerSlots(value: string): i64 {
+    return whole(parsed(value), "/max_jobs", 4);
+}
+
 /// How many milliseconds a reader waits for a job to change, or 0 to answer at once. The reader names the revision
 /// it already has and 1 to 25 seconds. Core holds 20 waits per person and 200 in total. blasto_node/job_waits.py
 /// has the same rule.
