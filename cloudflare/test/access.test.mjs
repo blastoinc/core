@@ -223,6 +223,9 @@ test("New users start with the owner's default projects unless the request names
   assert.deepEqual(await start("kim", { projects: {} }), {})
   assert.deepEqual(await start("nia", { core_role: "none" }), {})
   assert.deepEqual((await api("/api/users/kim", { display_name: "Kim" }, { method: "PATCH" })).projects, {})
+  // A long list keeps every project that still exists.
+  const many = Object.fromEntries(Array.from({ length: 3000 }, (_, i) => ["p" + i, "viewer"])), { p7, ...rest } = many
+  assert.deepEqual(rbac.newUserDefaults({ projects: many, sso_role: "member" }, rest), { projects: rest, sso_role: "member" })
   // Whoever manages users sees the defaults. Only an owner changes them.
   await start("ada", { core_role: "admin" })
   const [ada, sam] = [await api("/api/users/ada/token", {}), await api("/api/users/sam/token", {})].map(({ token }) => bearer(token))

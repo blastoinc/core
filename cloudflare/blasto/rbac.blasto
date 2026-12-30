@@ -298,6 +298,20 @@ export function newUserProjects(value: string): boolean {
     return !yes(m, "/given") && text(m, "/core_role") !== "none";
 }
 
+/// The defaults in force for new users. Someone who signs in for the first time starts as a viewer unless the owner
+/// chose member. The first line is the saved role. The second has one character for each saved project, 1 when it still
+/// exists. Lists in this program are too short for a large installation. Deleted projects are left out.
+export function currentUserDefaults(value: string): string {
+    const at = i64(value.indexOf("\n") ?? 0);
+    const exists = value.slice(at + 1, value.chars());
+    let keep = "";
+    for (let i = 0; i < exists.length; i++) {
+        if (exists.charAt(i) === "1") { keep += (keep === "" ? "" : ",") + i.toString(); }
+    }
+    const role = value.slice(0, at) === "member" ? "member" : "viewer";
+    return "{\"sso_role\":" + quoted(role) + ",\"keep\":[" + keep + "]}";
+}
+
 /// Why defaults for new users cannot be saved. Empty accepts them. The host confirms that the projects exist.
 export function newUserDefaults(value: string): string {
     const m = parsed(value);

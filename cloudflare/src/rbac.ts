@@ -1,5 +1,5 @@
 // Users, roles and permissions. Keep in sync with blasto_node/rbac.py.
-import { allows, decide, verdict } from "./blasto-policy"
+import { allows, ask, decide, verdict } from "./blasto-policy"
 import { invoke } from "./blasto-runtime"
 import type { Owner } from "./auth"
 import type { Fleet } from "./fleet"
@@ -259,8 +259,10 @@ export type NewUserDefaults = { projects: Record<string, string>; sso_role: stri
 
 /** What the owner chose for new users, without the projects deleted since. */
 export function newUserDefaults(saved: Partial<NewUserDefaults> | undefined, projects: Data): NewUserDefaults {
-  return { projects: Object.fromEntries(Object.entries(saved?.projects ?? {}).filter(([id]) => Object.hasOwn(projects, id))),
-    sso_role: saved?.sso_role ?? "viewer" }
+  const grants = Object.entries(saved?.projects ?? {})
+  const { sso_role, keep }: { sso_role: string; keep: number[] } = JSON.parse(ask("currentUserDefaults",
+    (saved?.sso_role ?? "") + "\n" + grants.map(([id]) => Object.hasOwn(projects, id) ? "1" : "0").join("")))
+  return { projects: Object.fromEntries(keep.map(i => grants[i])), sso_role }
 }
 
 export function changeNewUserDefaults(saved: Partial<NewUserDefaults> | undefined, data: Data, projects: Data): NewUserDefaults {
