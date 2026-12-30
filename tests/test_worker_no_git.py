@@ -139,7 +139,9 @@ class WorkerWithoutGitTests(RepoTestCase):
         def run(*said, edit=EDIT, **job):
             lines = [json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
                      for text in said[:-1]] + [json.dumps({"type": "result", "result": said[-1]})]
-            worker = self.worker(edit + f"print({chr(10).join(lines)!r})", workspace=self.repo)
+            output = self.tmp / "output"  # Windows allows only 32,767 characters on a command line
+            output.write_text("\n".join(lines))
+            worker = self.worker(edit + f"print(open({str(output)!r}).read())", workspace=self.repo)
             worker.runner.config.providers["grok"].options["stream_json"] = True
             return self.execute(worker, env={"API_TOKEN": secret}, **job)
 
