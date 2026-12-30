@@ -15,7 +15,7 @@ import { turnstileMode, turnstilePath, turnstileAttempt, turnstileVerdict } from
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, githubBrowser, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
 import { signupReply, offlineInvite } from "./signup.blasto";
-import { scheduleRoute, scheduleDue, scheduleTrigger, scheduleDays, scheduleContinues, scheduleBusy, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
+import { scheduleRoute, scheduleDue, scheduleTrigger, scheduleDays, scheduleNext, scheduleContinues, scheduleBusy, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
 import { contextScrub, importLimits, importFile, importZip, importFormat, importAuthor, importCandidate, importCommit, importChoice, contextRoute, contextEntry, contextMerge, globalContextAdmin, contextPlan, contextEpoch, contextWrite, contextVisible, contextPeer, contextCard, contextMemory, contextBudget, peerUrl, learnsFromJob } from "./context.blasto";
 import {
     parsed, text, given, isList, isText, units, item, whole, filled, trimmedSize, choice, alnum, within
@@ -903,6 +903,16 @@ test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i60\",\"/runs\":\"i2\",\"/limit
 test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i60\",\"/runs\":\"i3\",\"/limit\":\"i3\",\"/ends\":\"z\"}") === false);
 test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i60\",\"/runs\":\"i0\",\"/limit\":\"i0\",\"/ends\":\"z\"}") === false);
 test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i60\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"s0:\"}") === false);
+test(scheduleNext("{\"\":\"o3\",\"/every_minutes\":\"i5\",\"/now\":\"i1000\",\"/since\":\"i1000\"}") === "301000");
+test(scheduleNext("{\"\":\"o3\",\"/every_minutes\":\"i5\",\"/now\":\"i300999\",\"/since\":\"i1000\"}") === "301000");
+test(scheduleNext("{\"\":\"o3\",\"/every_minutes\":\"i5\",\"/now\":\"i301000\",\"/since\":\"i1000\"}") === "601000");
+test(scheduleNext("{\"\":\"o3\",\"/every_minutes\":\"i5\",\"/now\":\"i1000000\",\"/since\":\"i1000\"}") === "1201000");
+test(scheduleNext("{\"\":\"o3\",\"/every_minutes\":\"i5\",\"/now\":\"i0\",\"/since\":\"i1000\"}") === "301000");
+test(scheduleNext("{\"\":\"o3\",\"/every_seconds\":\"i90\",\"/now\":\"i0\",\"/since\":\"i0\"}") === "300000");
+test(scheduleNext("{\"\":\"o3\",\"/every_seconds\":\"i600\",\"/now\":\"i0\",\"/since\":\"i0\"}") === "600000");
+test(scheduleNext("{\"\":\"o3\",\"/every_minutes\":\"i525600\",\"/now\":\"i1800000000000\",\"/since\":\"i1800000000000\"}") === "1831536000000");
+test(scheduleNext("{\"\":\"o2\",\"/every_minutes\":\"i5\",\"/now\":\"i0\"}") === "null");
+test(scheduleNext("{\"\":\"o2\",\"/now\":\"i0\",\"/since\":\"i0\"}") === "null");
 test(scheduleDays("{\"\":\"o2\",\"/kind\":\"s5:daily\",\"/dates\":\"a3\",\"/dates/0\":\"o3\",\"/dates/0/weekday\":\"i6\",\"/dates/0/day\":\"i27\",\"/dates/0/last\":\"i28\",\"/dates/1\":\"o3\",\"/dates/1/weekday\":\"i0\",\"/dates/1/day\":\"i28\",\"/dates/1/last\":\"i28\",\"/dates/2\":\"o3\",\"/dates/2/weekday\":\"i1\",\"/dates/2/day\":\"i1\",\"/dates/2/last\":\"i31\"}") === "[0,1,2]");
 test(scheduleDays("{\"\":\"o3\",\"/kind\":\"s7:monthly\",\"/day\":\"i31\",\"/dates\":\"a3\",\"/dates/0\":\"o3\",\"/dates/0/weekday\":\"i6\",\"/dates/0/day\":\"i27\",\"/dates/0/last\":\"i28\",\"/dates/1\":\"o3\",\"/dates/1/weekday\":\"i0\",\"/dates/1/day\":\"i28\",\"/dates/1/last\":\"i28\",\"/dates/2\":\"o3\",\"/dates/2/weekday\":\"i1\",\"/dates/2/day\":\"i1\",\"/dates/2/last\":\"i31\"}") === "[1]");
 test(scheduleDays("{\"\":\"o3\",\"/kind\":\"s7:monthly\",\"/day\":\"i1\",\"/dates\":\"a3\",\"/dates/0\":\"o3\",\"/dates/0/weekday\":\"i6\",\"/dates/0/day\":\"i27\",\"/dates/0/last\":\"i28\",\"/dates/1\":\"o3\",\"/dates/1/weekday\":\"i0\",\"/dates/1/day\":\"i28\",\"/dates/1/last\":\"i28\",\"/dates/2\":\"o3\",\"/dates/2/weekday\":\"i1\",\"/dates/2/day\":\"i1\",\"/dates/2/last\":\"i31\"}") === "[2]");
@@ -2723,6 +2733,7 @@ function main(op: string, value: string): void {
     else if (op === "scheduleDue") { console.log(scheduleDue(value)); }
     if (op === "scheduleTrigger") { console.log(scheduleTrigger(value)); }
     if (op === "scheduleContinues") { console.log(scheduleContinues(value)); }
+    if (op === "scheduleNext") { console.log(scheduleNext(value)); }
     if (op === "scheduleDays") { console.log(scheduleDays(value)); }
     if (op === "scheduleBusy") { console.log(scheduleBusy(value)); }
     if (op === "scheduleSource") { console.log(scheduleSource(value)); }

@@ -80,6 +80,20 @@ export function scheduleTrigger(value: string): boolean {
     return kind === "daily" || !given(m, "/day") || within(m, "/day", 1, 31);
 }
 
+/// The next deadline of an interval in milliseconds, or null without the facts to decide it.
+/// It counts from the last deadline, so a late check does not shift the ones after it. Missed deadlines run once.
+export function scheduleNext(value: string): string {
+    const m = parsed(value);
+    if (!isWhole(m, "/now") || !isWhole(m, "/since")) { return "null"; }
+    const seconds = isWhole(m, "/every_minutes") ? whole(m, "/every_minutes", 0) * 60 : whole(m, "/every_seconds", 0);
+    if (seconds <= 0) { return "null"; }
+    // Schedules saved before the limit may ask for less than 5 minutes.
+    const step = (seconds < 300 ? 300 : seconds) * 1000;
+    const since = whole(m, "/since", 0);
+    const late = whole(m, "/now", 0) - since;
+    return `${since + ((late > 0 ? late / step : 0) + 1) * step}`;
+}
+
 /// The dates a daily, weekly or monthly schedule runs on, as positions in the list of candidates.
 /// Each candidate has its weekday, its day of the month and the last day of that month.
 export function scheduleDays(value: string): string {

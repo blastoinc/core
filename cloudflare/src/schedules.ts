@@ -34,9 +34,10 @@ function runDays({ kind, weekday, weekdays, day }: Data, dates: number[]) {
 
 export function nextRun(trigger: Data, now: number, since = now) {
   if (trigger.kind === "interval") {
-    // Count from the last deadline, so a late check does not shift the ones after it.
-    const step = Math.max(trigger.every_minutes ?? trigger.every_seconds / 60, 5) * 60000
-    return stamp(since + (Math.max(0, Math.floor((now - since) / step)) + 1) * step)
+    const { every_minutes, every_seconds } = trigger
+    const next = verdict<number | null>("scheduleNext", { every_minutes, every_seconds, now, since })
+    check(next)
+    return stamp(next)
   }
   const format = new Intl.DateTimeFormat(undefined, { timeZone: trigger.timezone, hourCycle: "h23",
     calendar: "gregory", numberingSystem: "latn",
