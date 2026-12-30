@@ -11,10 +11,7 @@ export const base = "/api/v1/schedules"
 const options = ["labels", "risk_tier", "usage", "org_id", "store_id"]
 const sourceFields = ["bot_id", "conversation_id", "vibe_project_id", "workspace_id", "repo"]
 const object = (value: unknown) => value && typeof value === "object" && !Array.isArray(value)
-const instant = /^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/
 const stamp = (ms: number) => new Date(ms).toISOString()
-// Date.parse moves February 30 into March.
-const realDay = (day: string) => !isNaN(Date.parse(day)) && stamp(Date.parse(day)).startsWith(day)
 function check(ok: unknown, code: "not_found" | "forbidden" | "invalid_request" = "invalid_request"): asserts ok {
   if (!ok) throw new Reject(code)
 }
@@ -77,13 +74,13 @@ function normalize(value: Data) {
   return result
 }
 
-/** Applies what the policy decides for an event. The rule also refuses a malformed end. */
+/** Applies what the policy decides for an event. */
 function step(record: Data, event: string, now: number, evidence: Data = {}) {
   const { status, trigger, next_run_at, ended_at, run_count = 0, max_runs, ends_at } = record
   const due = next_run_at ? Date.parse(next_run_at) : null
   const next = verdict<Data | null>("scheduleState", {
     event, status, kind: trigger.kind, ended: Boolean(ended_at), runs: run_count, limit: max_runs, current: due,
-    ends: ends_at == null ? null : typeof ends_at === "string" && instant.test(ends_at) && realDay(ends_at.slice(0, 10)) ? Date.parse(ends_at) : "",
+    ends: shape(ends_at), ends_ms: Date.parse(ends_at) || null,
     ...(event !== "pause" && { fresh: Date.parse(nextRun(trigger, now, event === "due" ? due! : now)) }), ...evidence,
   })
   check(next)
