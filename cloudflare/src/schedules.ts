@@ -77,11 +77,20 @@ function normalize(value: Data) {
   return result
 }
 
-/** Whether the next deadline is inside the end date and the number of runs. The rule also refuses a malformed end. */
-const continues = ({ ends_at, max_runs, run_count = 0 }: Data, next: string) => allows("scheduleContinues", {
-  next: Date.parse(next), runs: run_count, limit: max_runs,
-  ends: ends_at == null ? null : typeof ends_at === "string" && instant.test(ends_at) && realDay(ends_at.slice(0, 10)) ? Date.parse(ends_at) : "",
-})
+/** Applies what the policy decides for an event. The rule also refuses a malformed end. */
+function step(record: Data, event: string, now: number, evidence: Data = {}) {
+  const { status, trigger, next_run_at, ended_at, run_count = 0, max_runs, ends_at } = record
+  const due = next_run_at ? Date.parse(next_run_at) : null
+  const next = verdict<Data | null>("scheduleState", {
+    event, status, kind: trigger.kind, ended: Boolean(ended_at), runs: run_count, limit: max_runs, current: due,
+    ends: ends_at == null ? null : typeof ends_at === "string" && instant.test(ends_at) && realDay(ends_at.slice(0, 10)) ? Date.parse(ends_at) : "",
+    ...(event !== "pause" && { fresh: Date.parse(nextRun(trigger, now, event === "due" ? due! : now)) }), ...evidence,
+  })
+  check(next)
+  Object.assign(record, { status: next.status, next_run_at: next.next === null ? null : stamp(next.next),
+    run_count: next.runs, ended_at: next.ended ? ended_at ?? stamp(now) : null })
+  return next.submit
+}
 
 function source(value: Data = {}) {
   check(object(value))
@@ -119,14 +128,9 @@ type Submit = (record: Data) => string | null
 export function fire(state: Data, record: Data, now: number, manual: boolean, submit: Submit) {
   if (!manual) {
     if (!record || !allows("scheduleDue", { status: record.status, next: Date.parse(record.next_run_at), now })) return
-    const following = nextRun(record.trigger, now, Date.parse(record.next_run_at))
     // A short interval must not pile up work behind a slow or missing worker.
     const jobs = Object.values<Data>(state.queues?.[record.project] ?? {}).filter(job => job.schedule_id === record.id)
-    const busy = allows("scheduleBusy", { kind: record.trigger.kind, statuses: [...new Set(jobs.map(job => job.status))] })
-    if (!busy) record.run_count = (record.run_count ?? 0) + 1
-    record.next_run_at = following
-    if (!continues(record, following)) Object.assign(record, { status: "paused", next_run_at: null, ended_at: stamp(now) })
-    if (busy) return
+    if (!step(record, "due", now, { statuses: [...new Set(jobs.map(job => job.status))] })) return
   }
   const run: Data = { run_id: crypto.randomUUID(),
     schedule_id: record.id, started_at: stamp(now),
@@ -205,21 +209,10 @@ export function route(state: Data, user: User, current: string, created: string 
     const name = text("name" in fields ? fields.name : Array.from(saved.prompt).slice(0, 80).join(""))
     const changed: Data = { ...record, name, task: saved, trigger, source: source(fields.source),
       ends_at: fields.ends_at ?? null, max_runs: fields.max_runs ?? null }
-    if (creating || ["trigger", "ends_at", "max_runs"].some(k => k in data)) {
-      // A new end keeps the current deadline.
-      const following = !("trigger" in data) && changed.next_run_at || nextRun(trigger, now)
-      check(continues(changed, following))
-      if (changed.ended_at) Object.assign(changed, { status: "active", ended_at: null })
-      if (changed.ends_at) changed.ends_at = stamp(Date.parse(changed.ends_at))
-      changed.next_run_at = changed.status === "active" ? following : null
-    }
+    step(changed, action, now, { retimed: "trigger" in data, limited: "ends_at" in data || "max_runs" in data })
+    if (changed.ends_at) changed.ends_at = stamp(Date.parse(changed.ends_at))
     record = changed
-  } else if (action === "pause") Object.assign(record, { status: "paused", next_run_at: null })
-  else if (record.status === "paused") {
-    const following = nextRun(record.trigger, now)
-    check(continues(record, following))
-    Object.assign(record, { status: "active", next_run_at: following, ended_at: null })
-  }
+  } else step(record, action, now)
   record.updated_at = at
   record = migrated(record)
   records[record.id] = record

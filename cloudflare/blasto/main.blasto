@@ -15,7 +15,7 @@ import { turnstileMode, turnstilePath, turnstileAttempt, turnstileVerdict } from
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, githubBrowser, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
 import { signupReply, offlineInvite } from "./signup.blasto";
-import { scheduleRoute, scheduleDue, scheduleTrigger, scheduleDays, scheduleNext, scheduleContinues, scheduleBusy, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
+import { scheduleRoute, scheduleDue, scheduleTrigger, scheduleDays, scheduleNext, scheduleState, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
 import { contextScrub, importLimits, importFile, importZip, importFormat, importAuthor, importCandidate, importCommit, importChoice, contextRoute, contextEntry, contextMerge, globalContextAdmin, contextPlan, contextEpoch, contextWrite, contextVisible, contextPeer, contextCard, contextMemory, contextBudget, peerUrl, learnsFromJob } from "./context.blasto";
 import {
     parsed, text, given, isList, isText, units, item, whole, filled, trimmedSize, choice, alnum, within
@@ -896,13 +896,38 @@ test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s6:weekly\",\"/time\":\"s5:09:00\
 test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s7:monthly\",\"/time\":\"s5:09:00\",\"/day\":\"i31\"}") === true);
 test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s7:monthly\",\"/time\":\"s5:09:00\",\"/day\":\"i32\"}") === false);
 test(scheduleTrigger("{\"\":\"o2\",\"/kind\":\"s5:event\",\"/event_type\":\"s1:x\"}") === false);
-test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i60\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"z\"}") === true);
-test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i60\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"i60\"}") === true);
-test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i61\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"i60\"}") === false);
-test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i60\",\"/runs\":\"i2\",\"/limit\":\"i3\",\"/ends\":\"z\"}") === true);
-test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i60\",\"/runs\":\"i3\",\"/limit\":\"i3\",\"/ends\":\"z\"}") === false);
-test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i60\",\"/runs\":\"i0\",\"/limit\":\"i0\",\"/ends\":\"z\"}") === false);
-test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i60\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"s0:\"}") === false);
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\",\"/fresh\":\"i60\",\"/statuses\":\"a0\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":1,\"ended\":false,\"submit\":true}");
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\",\"/fresh\":\"i60\",\"/statuses\":\"a2\",\"/statuses/0\":\"s9:completed\",\"/statuses/1\":\"s7:waiting\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":0,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\",\"/fresh\":\"i60\",\"/statuses\":\"a1\",\"/statuses/0\":\"s7:running\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":0,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\",\"/fresh\":\"i60\",\"/statuses\":\"a1\",\"/statuses/0\":\"s9:completed\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":1,\"ended\":false,\"submit\":true}");
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s3:due\",\"/kind\":\"s5:daily\",\"/fresh\":\"i60\",\"/statuses\":\"a1\",\"/statuses/0\":\"s7:running\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":1,\"ended\":false,\"submit\":true}");
+test(scheduleState("{\"\":\"o8\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"i60\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\",\"/fresh\":\"i60\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":1,\"ended\":false,\"submit\":true}");
+test(scheduleState("{\"\":\"o8\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"i59\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\",\"/fresh\":\"i60\"}") === "{\"status\":\"paused\",\"next\":null,\"runs\":1,\"ended\":true,\"submit\":true}");
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"i59\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\",\"/fresh\":\"i60\",\"/statuses\":\"a1\",\"/statuses/0\":\"s7:waiting\"}") === "{\"status\":\"paused\",\"next\":null,\"runs\":0,\"ended\":true,\"submit\":false}");
+test(scheduleState("{\"\":\"o8\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i1\",\"/limit\":\"i3\",\"/ends\":\"z\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\",\"/fresh\":\"i60\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":2,\"ended\":false,\"submit\":true}");
+test(scheduleState("{\"\":\"o8\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i2\",\"/limit\":\"i3\",\"/ends\":\"z\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\",\"/fresh\":\"i60\"}") === "{\"status\":\"paused\",\"next\":null,\"runs\":3,\"ended\":true,\"submit\":true}");
+test(scheduleState("{\"\":\"o8\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"s0:\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\",\"/fresh\":\"i60\"}") === "{\"status\":\"paused\",\"next\":null,\"runs\":1,\"ended\":true,\"submit\":true}");
+test(scheduleState("{\"\":\"o7\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s3:due\",\"/kind\":\"s8:interval\"}") === "null");
+test(scheduleState("{\"\":\"o7\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s6:create\",\"/fresh\":\"i60\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":0,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o7\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"i59\",\"/event\":\"s6:create\",\"/fresh\":\"i60\"}") === "null");
+test(scheduleState("{\"\":\"o7\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"i0\",\"/ends\":\"z\",\"/event\":\"s6:create\",\"/fresh\":\"i60\"}") === "null");
+test(scheduleState("{\"\":\"o7\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"s0:\",\"/event\":\"s6:create\",\"/fresh\":\"i60\"}") === "null");
+test(scheduleState("{\"\":\"o8\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i2\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s6:update\",\"/current\":\"i40\",\"/fresh\":\"i60\"}") === "{\"status\":\"active\",\"next\":40,\"runs\":2,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i2\",\"/limit\":\"z\",\"/ends\":\"i50\",\"/event\":\"s6:update\",\"/current\":\"i40\",\"/fresh\":\"i60\",\"/limited\":\"t\"}") === "{\"status\":\"active\",\"next\":40,\"runs\":2,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i2\",\"/limit\":\"i2\",\"/ends\":\"z\",\"/event\":\"s6:update\",\"/current\":\"i40\",\"/fresh\":\"i60\",\"/limited\":\"t\"}") === "null");
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i2\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s6:update\",\"/current\":\"i40\",\"/fresh\":\"i60\",\"/retimed\":\"t\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":2,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o10\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i2\",\"/limit\":\"z\",\"/ends\":\"i50\",\"/event\":\"s6:update\",\"/current\":\"i40\",\"/fresh\":\"i60\",\"/retimed\":\"t\",\"/limited\":\"t\"}") === "null");
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:paused\",\"/ended\":\"f\",\"/runs\":\"i2\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s6:update\",\"/current\":\"z\",\"/fresh\":\"i60\",\"/retimed\":\"t\"}") === "{\"status\":\"paused\",\"next\":null,\"runs\":2,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o8\",\"/status\":\"s6:paused\",\"/ended\":\"t\",\"/runs\":\"i2\",\"/limit\":\"i2\",\"/ends\":\"z\",\"/event\":\"s6:update\",\"/current\":\"z\",\"/fresh\":\"i60\"}") === "{\"status\":\"paused\",\"next\":null,\"runs\":2,\"ended\":true,\"submit\":false}");
+test(scheduleState("{\"\":\"o9\",\"/status\":\"s6:paused\",\"/ended\":\"t\",\"/runs\":\"i2\",\"/limit\":\"i3\",\"/ends\":\"z\",\"/event\":\"s6:update\",\"/current\":\"z\",\"/fresh\":\"i60\",\"/limited\":\"t\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":2,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o7\",\"/status\":\"s6:paused\",\"/ended\":\"t\",\"/runs\":\"i2\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s6:resume\",\"/fresh\":\"i60\"}") === "{\"status\":\"active\",\"next\":60,\"runs\":2,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o7\",\"/status\":\"s6:paused\",\"/ended\":\"f\",\"/runs\":\"i2\",\"/limit\":\"i2\",\"/ends\":\"z\",\"/event\":\"s6:resume\",\"/fresh\":\"i60\"}") === "null");
+test(scheduleState("{\"\":\"o8\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i2\",\"/limit\":\"i2\",\"/ends\":\"z\",\"/event\":\"s6:resume\",\"/current\":\"i40\",\"/fresh\":\"i60\"}") === "{\"status\":\"active\",\"next\":40,\"runs\":2,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o7\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i2\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s5:pause\",\"/current\":\"i40\"}") === "{\"status\":\"paused\",\"next\":null,\"runs\":2,\"ended\":false,\"submit\":false}");
+test(scheduleState("{\"\":\"o6\",\"/status\":\"s6:paused\",\"/ended\":\"t\",\"/runs\":\"i2\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s5:pause\"}") === "{\"status\":\"paused\",\"next\":null,\"runs\":2,\"ended\":true,\"submit\":false}");
+test(scheduleState("{\"\":\"o7\",\"/status\":\"s6:active\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s5:other\",\"/fresh\":\"i60\"}") === "null");
+test(scheduleState("{\"\":\"o7\",\"/status\":\"s0:\",\"/ended\":\"f\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"z\",\"/event\":\"s3:due\",\"/fresh\":\"i60\"}") === "null");
+test(scheduleState("{}") === "null");
 test(scheduleNext("{\"\":\"o3\",\"/every_minutes\":\"i5\",\"/now\":\"i1000\",\"/since\":\"i1000\"}") === "301000");
 test(scheduleNext("{\"\":\"o3\",\"/every_minutes\":\"i5\",\"/now\":\"i300999\",\"/since\":\"i1000\"}") === "301000");
 test(scheduleNext("{\"\":\"o3\",\"/every_minutes\":\"i5\",\"/now\":\"i301000\",\"/since\":\"i1000\"}") === "601000");
@@ -921,9 +946,6 @@ test(scheduleDays("{\"\":\"o2\",\"/kind\":\"s6:weekly\",\"/dates\":\"a3\",\"/dat
 test(scheduleDays("{\"\":\"o3\",\"/kind\":\"s6:weekly\",\"/weekdays\":\"a2\",\"/weekdays/0\":\"i0\",\"/weekdays/1\":\"i6\",\"/dates\":\"a3\",\"/dates/0\":\"o3\",\"/dates/0/weekday\":\"i6\",\"/dates/0/day\":\"i27\",\"/dates/0/last\":\"i28\",\"/dates/1\":\"o3\",\"/dates/1/weekday\":\"i0\",\"/dates/1/day\":\"i28\",\"/dates/1/last\":\"i28\",\"/dates/2\":\"o3\",\"/dates/2/weekday\":\"i1\",\"/dates/2/day\":\"i1\",\"/dates/2/last\":\"i31\"}") === "[0,1]");
 test(scheduleDays("{\"\":\"o2\",\"/kind\":\"s8:interval\",\"/dates\":\"a3\",\"/dates/0\":\"o3\",\"/dates/0/weekday\":\"i6\",\"/dates/0/day\":\"i27\",\"/dates/0/last\":\"i28\",\"/dates/1\":\"o3\",\"/dates/1/weekday\":\"i0\",\"/dates/1/day\":\"i28\",\"/dates/1/last\":\"i28\",\"/dates/2\":\"o3\",\"/dates/2/weekday\":\"i1\",\"/dates/2/day\":\"i1\",\"/dates/2/last\":\"i31\"}") === "[]");
 test(scheduleDays("{}") === "[]");
-test(scheduleBusy("{\"\":\"o2\",\"/kind\":\"s8:interval\",\"/statuses\":\"a2\",\"/statuses/0\":\"s9:completed\",\"/statuses/1\":\"s7:waiting\"}") === true);
-test(scheduleBusy("{\"\":\"o2\",\"/kind\":\"s8:interval\",\"/statuses\":\"a1\",\"/statuses/0\":\"s9:completed\"}") === false);
-test(scheduleBusy("{\"\":\"o2\",\"/kind\":\"s5:daily\",\"/statuses\":\"a1\",\"/statuses/0\":\"s7:running\"}") === false);
 test(scheduleSource("{\"\":\"o0\"}") === true);
 test(scheduleSource("{\"\":\"o1\",\"/kind\":\"z\"}") === false);
 test(scheduleSource("{\"\":\"o1\",\"/repo\":\"z\"}") === false);
@@ -2732,10 +2754,9 @@ function main(op: string, value: string): void {
     if (op === "scheduleRoute") { console.log(scheduleRoute(value)); }
     else if (op === "scheduleDue") { console.log(scheduleDue(value)); }
     if (op === "scheduleTrigger") { console.log(scheduleTrigger(value)); }
-    if (op === "scheduleContinues") { console.log(scheduleContinues(value)); }
+    if (op === "scheduleState") { console.log(scheduleState(value)); }
     if (op === "scheduleNext") { console.log(scheduleNext(value)); }
     if (op === "scheduleDays") { console.log(scheduleDays(value)); }
-    if (op === "scheduleBusy") { console.log(scheduleBusy(value)); }
     if (op === "scheduleSource") { console.log(scheduleSource(value)); }
     if (op === "scheduleTask") { console.log(scheduleTask(value)); }
     if (op === "scheduleVisible") { console.log(scheduleVisible(value)); }

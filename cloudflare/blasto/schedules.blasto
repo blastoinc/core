@@ -126,17 +126,52 @@ export function listsDay(m: Map<string,string>, day: i64): boolean {
 
 /// Whether a schedule goes on. The next deadline must not pass the end date, and the limit counts due runs.
 /// A malformed end refuses the schedule.
-export function scheduleContinues(value: string): boolean {
-    const m = parsed(value);
-    if (!isWhole(m, "/next") || !isWhole(m, "/runs")) { return false; }
-    if (!unset(m, "/ends") && (!isWhole(m, "/ends") || whole(m, "/next", 0) > whole(m, "/ends", 0))) { return false; }
-    return unset(m, "/limit") || (within(m, "/limit", 1, 100000) && whole(m, "/runs", 0) < whole(m, "/limit", 0));
+export function continues(m: Map<string,string>, next: i64, runs: i64): boolean {
+    if (!unset(m, "/ends") && (!isWhole(m, "/ends") || next > whole(m, "/ends", 0))) { return false; }
+    return unset(m, "/limit") || (within(m, "/limit", 1, 100000) && runs < whole(m, "/limit", 0));
 }
 
 /// An interval skips a deadline while one of its jobs still waits or runs, so work never piles up.
-export function scheduleBusy(value: string): boolean {
-    const m = parsed(value);
+export function busy(m: Map<string,string>): boolean {
     return text(m, "/kind") === "interval" && (listHas(m, "/statuses", "waiting") || listHas(m, "/statuses", "running"));
+}
+
+/// The state of a schedule after it is due, created, updated, paused or resumed, or null when that is refused.
+/// "current" is its deadline and "fresh" the one its trigger gives from now on. "submit" starts a job.
+export function scheduleState(value: string): string {
+    const m = parsed(value);
+    const event = text(m, "/event");
+    let status = text(m, "/status");
+    let next = whole(m, "/current", 0 - 1);
+    let ended = yes(m, "/ended");
+    if (!isWhole(m, "/runs") || (status !== "active" && status !== "paused")) { return "null"; }
+    if (event === "pause") { return stateOf("paused", 0 - 1, whole(m, "/runs", 0), ended, false); }
+    if (event !== "due" && event !== "create" && event !== "update" && event !== "resume") { return "null"; }
+    const fresh = whole(m, "/fresh", 0 - 1);
+    if (fresh < 0) { return "null"; }
+    if (event === "due") {
+        const skip = busy(m);
+        const runs = whole(m, "/runs", 0) + (skip ? 0 : 1);
+        const more = continues(m, fresh, runs);
+        return stateOf(more ? "active" : "paused", fresh, runs, !more, !skip);
+    }
+    const resumes = event === "resume" && status === "paused";
+    const retimed = event === "create" || yes(m, "/retimed");
+    if (resumes || (event !== "resume" && (retimed || yes(m, "/limited")))) {
+        // A new end keeps the current deadline.
+        if (resumes || retimed || next < 0) { next = fresh; }
+        if (!continues(m, next, whole(m, "/runs", 0))) { return "null"; }
+        // A schedule that ended starts again. One that was paused by hand stays paused until it is resumed.
+        if (resumes || ended) { status = "active"; }
+        ended = false;
+    }
+    return stateOf(status, next, whole(m, "/runs", 0), ended, false);
+}
+
+/// Only an active schedule has a deadline.
+export function stateOf(status: string, next: i64, runs: i64, ended: boolean, submit: boolean): string {
+    const at = status === "active" && next >= 0 ? `${next}` : "null";
+    return "{\"status\":" + quoted(status) + ",\"next\":" + at + `,\"runs\":${runs},\"ended\":${ended},\"submit\":${submit}}`;
 }
 
 export function scheduleSource(value: string): boolean {
