@@ -12,7 +12,7 @@ class CatalogTests(unittest.TestCase):
         presets = {p["id"]: p for p in PRESETS}
         expected = {
             "codex": {"gpt-6-luna", "gpt-6.2-sol", "gpt-6.3-astra"},
-            "anthropic": {"claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-5", "claude-opus-5-6"},
+            "anthropic": {"claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-5", "claude-opus-5-6", "claude-fable-5-2"},
             "xai": {"grok-4.20-0309-non-reasoning", "grok-4.20-0309-reasoning", "grok-4.3", "grok-4.7"},
             "openrouter_paid": {"openai/gpt-6.3-astra", "anthropic/claude-opus-5.5", "google/gemini-4-fable"},
             "gemini_api": {"gemini-3.5-flash-lite", "gemini-4-neon", "gemini-4-carbon", "gemini-4-fable"},
@@ -73,3 +73,10 @@ class CatalogTests(unittest.TestCase):
         for mode in ("deep", "warp", 0, []):
             with self.assertRaises(ValueError):
                 speed_mode(mode)
+
+    def test_fable_resolves_to_anthropic_not_gemini(self):
+        from blasto_node.presets import canonical_model, family
+        self.assertEqual(canonical_model("fable", "anthropic"), "claude-fable-5-2")
+        self.assertEqual(canonical_model("gemini-fable"), "gemini-4-fable")
+        self.assertEqual(family("claude-fable-5-2", "anthropic"), "Claude")
+        self.assertEqual(family("gemini-4-fable", "gemini_api"), "Gemini")

@@ -107,7 +107,7 @@ _FAMILIES = [(label, re.compile(pattern, re.I)) for label, pattern in (
     ("Claude", r"claude|anthropic|haiku|sonnet|opus"),
     ("Codex / OpenAI", r"codex|openai|gpt|\bo[1-9]\b"),
     ("Grok", r"grok|\bxai\b"),
-    ("Gemini", r"gemini|gemma|google|fable"),
+    ("Gemini", r"gemini|gemma|google"),
     ("DeepSeek", r"deepseek"),
     ("Mistral", r"mistral|codestral|devstral"),
     ("Qwen", r"qwen"),
