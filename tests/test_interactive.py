@@ -49,6 +49,8 @@ class InteractiveFleetTests(RepoTestCase):
         config["max_jobs"] = 6
         config["providers"]["codex"]["max_concurrency"] = 2
         self.api("config", config, method="PUT")
+        self.assertNotIn("codex", self.api("config", token=token)["unlimited_providers"])
+        self.assertIn("claude", self.api("config", token=token)["unlimited_providers"])
         saved = limits("?speed_modes=1")
         self.assertEqual((saved["codex"], saved["claude"]), (2, 6))
 
@@ -84,17 +86,19 @@ class InteractiveFleetTests(RepoTestCase):
 
     def test_a_worker_with_more_slots_than_core_fills_them_unless_a_limit_is_set(self):
         local = self.tmp / "machine.json"
-        for core, own, expected in (
-            ({"max_concurrency": 4}, {}, 8),  # what Core sends when the provider has no limit
-            ({}, {}, 8),  # an older Core sends nothing
-            ({"max_concurrency": 2}, {}, 2),
-            ({"max_concurrency": 4}, {"max_concurrency": 3}, 3),
+        for core, unlimited, own, expected in (
+            ({"max_concurrency": 4}, ["claude"], {}, 8),  # what Core sends when the provider has no limit
+            ({}, None, {}, 8),  # an older Core sends nothing
+            ({"max_concurrency": 4}, [], {}, 4),  # someone saved this limit
+            ({"max_concurrency": 4}, ["claude"], {"max_concurrency": 3}, 3),
         ):
-            with self.subTest(core=core, own=own):
+            with self.subTest(core=core, unlimited=unlimited, own=own):
                 local.write_text(json.dumps({"repo": str(self.repo), "max_jobs": 8, "providers": {"claude": own}}))
                 worker = Worker(Namespace(control_plane="https://example.org", node_id="n", token="t", labels="",
                                           local_config=str(local), auto_pr=False, execute=True, poll_interval=1))
                 doc = {"config": {"max_jobs": 4, "providers": {"claude": core}}, "config_version": 1}
+                if unlimited is not None:
+                    doc["unlimited_providers"] = unlimited
                 with patch.object(worker, "api", return_value=doc), \
                         patch("blasto_node.providers.base.CodingProvider.check_available", return_value=True):
                     worker.reload()

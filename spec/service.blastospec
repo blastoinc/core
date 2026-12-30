@@ -112,7 +112,7 @@
     },
     {
       "id": "interactive-chats",
-      "rule": "A job with work_type chat or voice is a chat. In both runtimes a claim offers waiting chats before every other waiting job, and otherwise keeps the order. A worker with three or more slots starts other work only while that leaves one slot, so a chat can always start there. Workers with one or two slots may fill them with any work. The configuration sent to a worker sets max_concurrency of each provider without a saved limit to max_jobs, so claimed jobs do not wait behind each other for a provider. A saved limit stays, and the saved settings never change. A worker with more slots than max_jobs applies its own number.",
+      "rule": "A job with work_type chat or voice is a chat. In both runtimes a claim offers waiting chats before every other waiting job, and otherwise keeps the order. A worker with three or more slots starts other work only while that leaves one slot, so a chat can always start there. Workers with one or two slots may fill them with any work. The configuration sent to a worker sets max_concurrency of each provider without a saved limit to max_jobs, so claimed jobs do not wait behind each other for a provider. A saved limit stays, and the saved settings never change. The same response lists the providers without a saved limit in unlimited_providers, and a worker with more slots than max_jobs raises only those to its own number.",
       "severity": "must"
     },
     {

@@ -126,10 +126,10 @@ export function jobDependencyStatuses(value: string): string {
     return value === "" ? "review completed" : "";
 }
 
-/// Work that a person waits for in a conversation. It starts before other waiting work. blasto_node/fleet.py has
-/// the same rules for chats and slots.
-export function chatWorkTypes(value: string): string {
-    return value === "" ? "chat voice" : "";
+/// The place of a kind of work in the queue. Lower numbers start first, and equal ones keep their order. A person
+/// waits for a chat, which is 0. blasto_node/fleet.py has the same rules for chats and slots.
+export function dispatchRank(workType: string): i64 {
+    return workType === "chat" || workType === "voice" ? 0 : 1;
 }
 
 /// Whether a worker may start work that is not a chat. The last of three or more slots stays free for chats.

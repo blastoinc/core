@@ -48,6 +48,7 @@ test("workers may fill every slot with one provider unless it has a limit", asyn
   config.providers.codex.max_concurrency = 2
   await api("config", config, { method: "PUT" })
   assert.deepEqual(await limits("?speed_modes=1"), { codex: 2, claude: 6, grok: 6 })
+  assert.deepEqual((await api("config", undefined, { token })).unlimited_providers, ["claude", "grok"])
 })
 
 test("coding leaves the last slot of a worker to chats", async t => {

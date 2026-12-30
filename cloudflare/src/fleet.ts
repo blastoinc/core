@@ -138,7 +138,7 @@ export function transition(action: string, status: string) {
 }
 const reject = (lang: Language) => (status: number) => Response.json({ ok: false, error: t("rejected", lang) }, { status })
 const json = (data: unknown) => Response.json(data, { headers: { "Cache-Control": "no-store" } })
-let dependencyStatuses: string[] | undefined, chatWork: string[] | undefined
+let dependencyStatuses: string[] | undefined
 const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10)
 function usageWindow(record: Data | undefined, now: number) {
   const day = utcDay(now)
@@ -1904,7 +1904,9 @@ export class Fleet {
       const extra: Data = admin ? { model_catalog: modelSettings() } :
         config === rest && voice_models ? { voice_models } : {} // for tasks that select a model on their own
       return visible({ config: admin ? config : workerConfig(config, url.searchParams.get("speed_modes") === "1"),
-        config_version: s.config_version, workers_ai_connected: !!this.aiCredentials(current), ...extra })
+        config_version: s.config_version, workers_ai_connected: !!this.aiCredentials(current), ...extra,
+        // A worker with more slots than max_jobs raises only these.
+        ...(admin ? {} : { unlimited_providers: Object.keys(config.providers).filter(p => config.providers[p].max_concurrency == null) }) })
     }
     if (method === "GET" && ["/api/state", "/api/nodes", "/api/workers", "/api/toolchains"].includes(path))
       return this.dashboardView(s, url, { pid, current, legacy, readable, allowed, scoped, running,
@@ -2253,8 +2255,13 @@ export class Fleet {
       const full = new Set(Object.values<Data>(projects).filter((p) => p.max_active_tasks &&
         running.filter((j) => (j.project ?? "default") === p.id).length >= p.max_active_tasks).map((p) => p.id))
       const loads = new Map<string, number>(), others = new Map<string, number>(), open = new Map<string, boolean>()
-      const chats = chatWork ??= ask("chatWorkTypes", "").split(" ")
-      const isChat = (j: Data) => chats.includes(j.work_type)
+      const ranks = new Map<string, number>()
+      const rank = ({ work_type }: Data) => {
+        const type = String(work_type ?? "")
+        if (!ranks.has(type)) ranks.set(type, Number(ask("dispatchRank", type)))
+        return ranks.get(type)!
+      }
+      const isChat = (j: Data) => rank(j) === 0
       for (const j of running) {
         loads.set(j.node_id, (loads.get(j.node_id) ?? 0) + 1)
         if (!isChat(j)) others.set(j.node_id, (others.get(j.node_id) ?? 0) + 1)
@@ -2309,7 +2316,7 @@ export class Fleet {
         })
       }
       if (mayClaim(s, n) && own.length < n.max_concurrency)
-        for (const j of all.filter(j => j.status === "waiting").sort((a, b) => Number(isChat(b)) - Number(isChat(a)))) {
+        for (const j of all.filter(j => j.status === "waiting").sort((a, b) => rank(a) - rank(b))) {
           const project = j.project ?? "default"
           if (full.has(project)) continue
           const queue = queues[project]

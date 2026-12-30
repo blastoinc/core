@@ -2065,6 +2065,7 @@ class Fleet:
                     s["user_configs"][current] = cfg
                 s["config_version"] += 1
             if not privileged:
+                unlimited = [name for name, spec in cfg["providers"].items() if spec.get("max_concurrency") is None]
                 cfg = worker_config(cfg, parse_qs(query).get("speed_modes") == ["1"])
             if not privileged and not cfg.get("router", {}).get("auto_model_selection"):
                 # Only automatic routing uses voice models, and older workers reject settings they do not know.
@@ -2072,8 +2073,10 @@ class Fleet:
             result = {"config": cfg, "config_version": s["config_version"], "workers_ai_connected": connected}
             if privileged:
                 result["model_catalog"] = catalog_response()
-            elif settings := user_config(s, current).get("voice_models"):
-                result["voice_models"] = settings  # for tasks that select a model automatically on their own
+            else:
+                result["unlimited_providers"] = unlimited  # a worker with more slots than max_jobs raises only these
+                if settings := user_config(s, current).get("voice_models"):
+                    result["voice_models"] = settings  # for tasks that select a model automatically on their own
             return result
 
         if path.startswith("/api/vcs/"):
@@ -3082,11 +3085,12 @@ class Worker(NodeClient):
         if doc.get("voice_models"):
             doc["config"].setdefault("voice_models", doc["voice_models"])
         validate(doc["config"])
-        merged, shared = merge_config(doc["config"], local), doc["config"].get("max_jobs", 4)
+        merged = merge_config(doc["config"], local)
         for name, spec in merged["providers"].items():
-            # Core sends its number of slots when a provider has no limit. This worker may have more.
-            if "max_concurrency" not in local.get("providers", {}).get(name, {}) and spec.get("max_concurrency", shared) >= shared:
-                spec["max_concurrency"] = merged.get("max_jobs", 4)
+            # Core sent its own number of slots for these. This worker may have more.
+            if name in doc.get("unlimited_providers", []) and "max_concurrency" not in local.get("providers", {}).get(name, {}):
+                spec.pop("max_concurrency", None)
+            spec.setdefault("max_concurrency", merged.get("max_jobs", 4))
         cfg = QueueConfig.from_dict(merged)
         if self.args.auto_pr:
             cfg.coordinator.auto_pr = True
