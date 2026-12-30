@@ -31,6 +31,7 @@ export function permissionsFor(method: string, path: string): string {
     if (area === "trust") { return "fleet:manage"; }
     if (area === "admin" && key === "sso" && among(action, "clients sessions")) { return "settings:write"; }
     if (among(route, "rbac/roles rbac/check auth/me")) { return ""; }
+    if (route === "rbac/defaults") { return read ? "users:manage" : "owner"; }
     if (route === "mfa/policy") { return read ? "" : "mfa:policy"; }
     if (area === "ai" && key === "keys" && action === "user") { return "settings:read"; }
     if (route === "ai/models" && read) { return "settings:read"; }
@@ -108,7 +109,8 @@ export function authorize(value: string): string {
 /// Paths of the users, RBAC and MFA endpoints.
 export function accessHandles(path: string): boolean {
     return path === "/api/users" || (path.startsWith("/api/users/") && !path.includes("\n") && !path.includes("\r")) ||
-        path === "/api/rbac/roles" || path === "/api/rbac/check" || path === "/api/mfa/policy" || path === "/api/auth/me";
+        path === "/api/rbac/roles" || path === "/api/rbac/check" || path === "/api/rbac/defaults" ||
+        path === "/api/mfa/policy" || path === "/api/auth/me";
 }
 
 export function theme(value: string): boolean {

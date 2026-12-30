@@ -22,7 +22,7 @@ function fixture() {
   const state={sso:config,owner:{username:"owner",key:api.random()},users:{
     sam:{id:"sam",active:true,email:claims.email},jane:{id:"jane",active:true,email:"jane@example.com"},
   },connections:{sam:["work"]}}
-  const fleet={get:k=>structuredClone(state[k]),put:(k,v)=>state[k]=structuredClone(v),
+  const fleet={get:k=>structuredClone(state[k]),put:(k,v)=>state[k]=structuredClone(v), projects:()=>({default:{}}),
     ssoTenants:()=>({users:{},shares:{},provision:data=>state.provision=data})}
   const access=new api.Access(fleet)
   const request=(path,init,caller=null)=>api.route(fleet,access,new Request("https://app.example.com"+api.prefix+path,init),caller,"error")
@@ -72,6 +72,15 @@ test("new users need an invitation and keep the viewer role",()=>{
   assert.equal(state.users[uid].core_role,"viewer")
   assert.equal(state.provision.user_id,uid)
   assert.equal(api.match(fleet,access,c,p),uid)
+})
+
+test("new users get the owner's defaults",()=>{
+  const {fleet,access,state}=fixture()
+  fleet.ssoTenants=()=>({users:{},shares:{project:{"\0new@example.com":{pending:true,role:"viewer"}}},provision(){}})
+  fleet.put("new_user_defaults",{projects:{default:"contributor",gone:"viewer"},sso_role:"member"})
+  const uid=api.match(fleet,access,config,{...claims,sub:"new",email:"new@example.com"})
+  const {core_role,vibe_role,projects}=state.users[uid]
+  assert.deepEqual({core_role,vibe_role,projects},{core_role:"member",vibe_role:"developer",projects:{default:"contributor"}})
 })
 
 test("disabled by default and admin secrets stay private",async t=>{
