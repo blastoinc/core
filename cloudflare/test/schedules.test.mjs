@@ -14,15 +14,16 @@ const script = buildSync({
       async fetch(request) {
         const path = new URL(request.url).pathname
         if (path === "/clock") {
-          const { trigger, now } = await request.json()
-          return Response.json(nextRun(trigger, Date.parse(now)))
+          const { trigger, now, since } = await request.json()
+          return Response.json(nextRun(trigger, Date.parse(now), since && Date.parse(since)))
         }
         if (path === "/alarm") {
           const storage = this.ctx.storage
           const before = await storage.getAlarm()
           if (request.method === "POST") {
-            const { id } = await request.json()
+            const { id, finish } = await request.json()
             const { s } = this.fleet.read()
+            if (finish) for (const job of Object.values(s.queues.default)) job.status = "completed"
             s.schedules[id].next_run_at = new Date(0).toISOString()
             this.fleet.write(JSON.stringify(s))
             await storage.deleteAlarm()
@@ -158,9 +159,75 @@ test("DST gaps, repeated times and invalid triggers", async t => {
   assert.equal(await api("/clock", { now: "2027-03-07T07:31Z",
     trigger: { kind: "weekly", time: "02:30", timezone: "America/New_York", weekday: 0 } }), "2027-03-21T06:30:00.000Z")
   for (const trigger of [{ kind: "interval", every_seconds: 59 }, { kind: "interval", every_minutes: true },
+    { kind: "interval", every_minutes: 4 }, { kind: "interval", every_seconds: 330 }, { kind: "interval" },
+    { kind: "interval", every_minutes: 5, every_seconds: 300 },
+    { kind: "weekly", time: "09:00", weekdays: [] }, { kind: "weekly", time: "09:00", weekdays: [1, 1] },
+    { kind: "weekly", time: "09:00", weekdays: [7] }, { kind: "monthly", time: "09:00", day: 32 },
     { kind: "daily", time: "25:00" }, { kind: "daily", time: "09:00", timezone: "Bad/Zone" },
     { kind: "event", event_type: "test", filter: [] }])
     await api(base, { ...body, trigger }, { status: 400 })
+})
+
+test("intervals, several weekdays and months", async t => {
+  const api = server(t)
+  assert.equal((await api("/api/capabilities")).capabilities.flexible_schedules, true)
+  const five = { kind: "interval", every_minutes: 5 }
+  const workdays = { kind: "weekly", time: "09:00", timezone: "UTC", weekday: 1, weekdays: [1, 2, 3, 4, 5] }
+  const last = { kind: "monthly", time: "09:00", timezone: "UTC", day: 31 }
+  for (const [trigger, now, expected, since] of [
+    [five, "2026-03-09T08:00Z", "2026-03-09T08:05:00.000Z"],
+    // A late check keeps the rhythm and combines what it missed.
+    [five, "2026-03-09T08:12:04Z", "2026-03-09T08:15:00.000Z", "2026-03-09T08:05Z"],
+    [workdays, "2026-03-13T08:00Z", "2026-03-13T09:00:00.000Z"],
+    [workdays, "2026-03-13T10:00Z", "2026-03-16T09:00:00.000Z"],
+    [last, "2026-01-31T10:00Z", "2026-02-28T09:00:00.000Z"],
+    [last, "2026-02-28T10:00Z", "2026-03-31T09:00:00.000Z"],
+  ]) assert.equal(await api("/clock", { trigger, now, since }), expected)
+  for (const [trigger, saved] of [
+    [{ kind: "interval", every_seconds: 600 }, { kind: "interval", every_minutes: 10 }],
+    [{ kind: "weekly", time: "09:00", weekdays: [5, 1] }, { kind: "weekly", time: "09:00", timezone: "UTC", weekday: 1, weekdays: [1, 5] }],
+  ]) assert.deepEqual((await api(base, { ...body, trigger }, { status: 201 })).schedule.trigger, saved)
+})
+
+test("an interval ends after its runs and continues with a new limit", async t => {
+  const api = server(t)
+  const { schedule } = await api(base, { ...body, trigger: { kind: "interval", every_minutes: 5 }, max_runs: 2 }, { status: 201 })
+  const path = base + "/" + schedule.id, id = schedule.id
+  const read = async () => (await api(path)).schedule
+  assert.deepEqual([schedule.max_runs, schedule.run_count, schedule.ends_at, schedule.ended_at], [2, 0, null, null])
+  await api("/alarm", { id })
+  // The first job still waits, so this deadline is skipped and does not count.
+  await api("/alarm", { id })
+  assert.equal((await read()).run_count, 1)
+  assert.ok(Date.parse((await read()).next_run_at) > Date.now())
+  await api("/alarm", { id, finish: true })
+  const ended = await read()
+  assert.deepEqual([ended.status, ended.next_run_at, ended.run_count], ["paused", null, 2])
+  assert.ok(ended.ended_at)
+  assert.equal((await api(path + "/runs")).runs.length, 2)
+  await api(path + "/resume", {}, { status: 400 })
+  await api(path, { max_runs: 2 }, { method: "PATCH", status: 400 })
+  assert.equal((await api(path, { name: "Renamed" }, { method: "PATCH" })).schedule.ended_at, ended.ended_at)
+  const { schedule: again } = await api(path, { max_runs: 3 }, { method: "PATCH" })
+  assert.deepEqual([again.status, again.ended_at, again.name], ["active", null, "Renamed"])
+  assert.ok(again.next_run_at)
+})
+
+test("end dates are checked, saved in UTC and removable", async t => {
+  const api = server(t)
+  const day = 86400000, soon = new Date(Date.now() + 40 * day).toISOString()
+  for (const wrong of [{ ends_at: "2020-01-01T00:00:00Z" }, { ends_at: soon.slice(0, 10) }, { ends_at: 5 }, { ends_at: "soon" },
+    { ends_at: "2099-02-30T09:00:00Z" }, { ends_at: "2099-13-01T09:00:00Z" }, { ends_at: "2099-01-01T24:00:00Z" },
+    { max_runs: 0 }, { max_runs: true }, { max_runs: "3" }])
+    await api(base, { ...body, ...wrong }, { status: 400 })
+  const { schedule } = await api(base, { ...body, ends_at: soon.slice(0, 19) + "+00:00" }, { status: 201 })
+  const path = base + "/" + schedule.id
+  assert.equal(schedule.ends_at, soon.slice(0, 19) + ".000Z")
+  // An end keeps the current deadline.
+  const { schedule: open } = await api(path, { ends_at: null }, { method: "PATCH" })
+  assert.deepEqual([open.ends_at, open.next_run_at], [null, schedule.next_run_at])
+  await api(path + "/pause", {})
+  assert.equal((await api(path, { max_runs: 50 }, { method: "PATCH" })).schedule.status, "paused")
 })
 
 test("personal tokens ignore delegation and project editors run as the schedule owner", async t => {

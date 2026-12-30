@@ -1,5 +1,6 @@
 """Core schedule records. All mutations, including submission, run under the fleet lock."""
 
+import calendar
 import re
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
@@ -13,27 +14,50 @@ from .trust import Reject, require
 BASE = "/api/v1/schedules"
 SOURCE_FIELDS = ("bot_id", "conversation_id", "vibe_project_id", "workspace_id", "repo")
 OPTIONS = ("labels", "risk_tier", "usage", "org_id", "store_id")
+MIN_MINUTES, MAX_MINUTES = 5, 525600
+MAX_RUNS = 100000
+INSTANT = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,3})?)?(?:Z|[+-][0-9]{2}:[0-9]{2})"
 
 
 def stamp(now):
     return datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def next_run(trigger, now):
+def next_run(trigger, now, since=None):
+    if trigger["kind"] == "interval":
+        # Count from the last deadline, so a late check does not shift the ones after it.
+        step = max(trigger.get("every_minutes") or trigger["every_seconds"] / 60, MIN_MINUTES) * 60
+        since = now if since is None else since
+        return stamp(since + (max(0, (now - since) // step) + 1) * step)
     zone = ZoneInfo(trigger["timezone"])
     hour, minute = map(int, trigger["time"].split(":"))
     local = datetime.fromtimestamp(now, zone)
     wall = local.replace(hour=hour, minute=minute, second=0, microsecond=0, fold=0)
     # Round-trip to skip missing times. A repeated wall clock fires only on its first fold.
-    while wall.timestamp() <= now or datetime.fromtimestamp(wall.timestamp(), zone) != wall:
+    while (wall.timestamp() <= now or datetime.fromtimestamp(wall.timestamp(), zone) != wall
+           or not on_day(trigger, wall)):
         wall += timedelta(days=1)
-    if trigger["kind"] == "weekly":
-        want = trigger["weekday"]
-        while (wall.weekday() + 1) % 7 != want:
-            wall += timedelta(days=1)
-            while datetime.fromtimestamp(wall.timestamp(), zone) != wall:
-                wall += timedelta(days=1)
     return stamp(wall.timestamp())
+
+
+def on_day(trigger, day):
+    if trigger["kind"] == "weekly":
+        return day.isoweekday() % 7 in trigger.get("weekdays", [trigger["weekday"]])
+    if trigger["kind"] == "monthly":
+        # A shorter month runs on its last day.
+        return day.day == min(trigger["day"], calendar.monthrange(day.year, day.month)[1])
+    return True
+
+
+def instant(value):
+    require(isinstance(value, str) and re.fullmatch(INSTANT, value))
+    return stamp(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp())
+
+
+def continues(record, following):
+    """Whether the next deadline is inside the end date and the number of runs."""
+    ends, limit = record.get("ends_at"), record.get("max_runs")
+    return not (ends and following > ends) and not (limit and record.get("run_count", 0) >= limit)
 
 
 def text(value):
@@ -44,21 +68,39 @@ def text(value):
 def normalize(value):
     require(isinstance(value, dict))
     kind = value.get("kind")
-    if kind == "daily":
-        clock, zone = text(value.get("time")), text(value.get("timezone", "UTC"))
-        require(re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock))
-        require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_+./-]*", zone) and not zone.startswith(("posix/", "right/")))
-        ZoneInfo(zone)
-        return dict(kind=kind, time=clock, timezone=zone)
-    if kind == "weekly":
-        clock, zone = text(value.get("time")), text(value.get("timezone", "UTC"))
-        weekday = value.get("weekday", 1)
-        require(re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock))
-        require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_+./-]*", zone) and not zone.startswith(("posix/", "right/")))
-        require(type(weekday) is int and 0 <= weekday <= 6)
-        ZoneInfo(zone)
-        return dict(kind=kind, time=clock, timezone=zone, weekday=weekday)
-    require(False)
+    if kind == "interval":
+        minutes, seconds = value.get("every_minutes"), value.get("every_seconds")
+        require((minutes is None) != (seconds is None))
+        if minutes is None:
+            require(type(seconds) is int and seconds % 60 == 0)
+            minutes = seconds // 60
+        require(type(minutes) is int and MIN_MINUTES <= minutes <= MAX_MINUTES)
+        return dict(kind=kind, every_minutes=minutes)
+    require(kind in ("daily", "weekly", "monthly"))
+    clock, zone = text(value.get("time")), text(value.get("timezone", "UTC"))
+    require(re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock))
+    require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_+./-]*", zone) and not zone.startswith(("posix/", "right/")))
+    ZoneInfo(zone)
+    result = dict(kind=kind, time=clock, timezone=zone)
+    if kind == "weekly" and "weekdays" in value:
+        days = value["weekdays"]
+        require(isinstance(days, list) and days and all(type(day) is int and 0 <= day <= 6 for day in days))
+        require(len(set(days)) == len(days))
+        # Clients that know a single weekday show the first one.
+        result.update(weekday=min(days), weekdays=sorted(days))
+    elif kind == "weekly":
+        result["weekday"] = value.get("weekday", 1)
+        require(type(result["weekday"]) is int and 0 <= result["weekday"] <= 6)
+    elif kind == "monthly":
+        result["day"] = value.get("day", 1)
+        require(type(result["day"]) is int and 1 <= result["day"] <= 31)
+    return result
+
+
+def limits(fields):
+    ends, limit = fields.get("ends_at"), fields.get("max_runs")
+    require(limit is None or type(limit) is int and 1 <= limit <= MAX_RUNS)
+    return dict(ends_at=None if ends is None else instant(ends), max_runs=limit)
 
 
 def source(value):
@@ -92,7 +134,18 @@ def fire(state, record, now, manual, submit):
     if not manual:
         if record["status"] != "active" or not record["next_run_at"] or record["next_run_at"] > stamp(now):
             return
-        record["next_run_at"] = next_run(record["trigger"], now)
+        due = datetime.fromisoformat(record["next_run_at"].replace("Z", "+00:00")).timestamp()
+        following = next_run(record["trigger"], now, due)
+        # A short interval must not pile up work behind a slow or missing worker.
+        last = state["queues"][record["project"]].get((record["last_run"] or {}).get("job_id")) or {}
+        busy = record["trigger"]["kind"] == "interval" and last.get("status") in ("waiting", "running")
+        if not busy:
+            record["run_count"] = record.get("run_count", 0) + 1
+        record["next_run_at"] = following
+        if not continues(record, following):
+            record.update(status="paused", next_run_at=None, ended_at=stamp(now))
+        if busy:
+            return
     key, job_id = record["id"], str(uuid4())
     run = dict(run_id=str(uuid4()), schedule_id=key, started_at=stamp(now),
                triggered_by="manual" if manual else "schedule", job_id=None, status="failed")
@@ -175,22 +228,30 @@ def route(state, caller, current, method, path, params, data, now, submit):
             require(permitted(project) and (creating or project == record["project"]), "forbidden")
             saved = task(data.get("task", data.get("prompt", data.get("spec", fields.get("task")))))
             trigger = normalize(fields.get("trigger"))
-            following = next_run(trigger, now)
+            end = limits(fields)
             if creating:
                 record = dict(id=str(uuid4()), owner_user_id=current, project=project, created_at=at,
                               owner_created_at=state.get("users", {}).get(current, {}).get("created_at"),
-                              status="active", last_run=None)
-            record.update(name=text(fields.get("name", saved["prompt"][:80])), task=saved, trigger=trigger,
-                          source=source(fields.get("source", {})))
-            if creating or "trigger" in data:
-                record["next_run_at"] = following if record["status"] == "active" else None
+                              status="active", last_run=None, run_count=0, ended_at=None)
+            changed = dict(record, name=text(fields.get("name", saved["prompt"][:80])), task=saved, trigger=trigger,
+                           source=source(fields.get("source", {})), **end)
+            if creating or any(key in data for key in ("trigger", "ends_at", "max_runs")):
+                # A new end keeps the current deadline.
+                following = "trigger" not in data and changed.get("next_run_at") or next_run(trigger, now)
+                require(continues(changed, following))
+                if changed.get("ended_at"):
+                    changed.update(status="active", ended_at=None)
+                changed["next_run_at"] = following if changed["status"] == "active" else None
+            record = changed
         except (ValueError, TypeError, OSError, AttributeError, OverflowError, ZoneInfoNotFoundError):
             raise Reject() from None
     elif method == "POST" and action in ("pause", "resume"):
         if action == "pause":
             record.update(status="paused", next_run_at=None)
         elif record["status"] == "paused":
-            record.update(status="active", next_run_at=next_run(record["trigger"], now))
+            following = next_run(record["trigger"], now)
+            require(continues(record, following))
+            record.update(status="active", next_run_at=following, ended_at=None)
     else:
         raise Reject("not_found")
     record["updated_at"] = at

@@ -1291,8 +1291,10 @@ export class Fleet {
         }
       }
       if (automatic) {
+        const due = s.schedules?.[id]?.next_run_at
         const run = schedules.fire(s, s.schedules?.[id], now, false, submit)
-        if (run) this.write(JSON.stringify(s))
+        // A skipped run still moves the deadline.
+        if (run || s.schedules?.[id]?.next_run_at !== due) this.write(JSON.stringify(s))
         return Response.json({ run })
       }
       const response = schedules.route(s, user, current, Object.hasOwn(users, current) ? users[current].created_at : null,

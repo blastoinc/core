@@ -24,8 +24,8 @@ test("cleanup removes retired settings once and tells workers to reload", () => 
     sso: { sso_broker_enabled: true, matching: "strict_link_only", sso_only: true, require_mfa: true },
     worker_updates: { policy: { mode: "manual", max_concurrent_updates: 2 }, overrides: { cpu: { channel: "beta" } } },
     intake: { "intake.alice": { settings: { mode: "alert_only", scoring_mode: "shortlist_ai", min_occurrences: 2 } } },
-    schedules: { keep: { trigger: { kind: "daily" } }, old: { trigger: { kind: "interval" } }, event: { trigger: { kind: "event" } } },
-    schedule_runs: { keep: [], old: [{ run_id: "1" }] },
+    schedules: { keep: { trigger: { kind: "daily" } }, every: { trigger: { kind: "interval" } }, event: { trigger: { kind: "event" } } },
+    schedule_runs: { keep: [], event: [{ run_id: "1" }] },
     queues: { default: { job: { status: "waiting", intake_provider: "openai" } } },
   }
   assert.equal(cleanState(state), true)
@@ -34,7 +34,7 @@ test("cleanup removes retired settings once and tells workers to reload", () => 
     sso: { sso_broker_enabled: true, matching: "verified_email" },
     worker_updates: { policy: { max_concurrent_updates: 2 }, overrides: { cpu: {} } },
     intake: { "intake.alice": { settings: { mode: "pr_only", min_occurrences: 2 } } },
-    schedules: { keep: { trigger: { kind: "daily" } } }, schedule_runs: { keep: [] },
+    schedules: { keep: { trigger: { kind: "daily" } }, every: { trigger: { kind: "interval" } } }, schedule_runs: { keep: [] },
     queues: { default: { job: { status: "waiting" } } },
   }
   assert.deepEqual(state, expected)

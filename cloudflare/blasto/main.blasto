@@ -15,7 +15,7 @@ import { turnstileMode, turnstilePath, turnstileAttempt, turnstileVerdict } from
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, githubBrowser, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
 import { signupReply, offlineInvite } from "./signup.blasto";
-import { scheduleRoute, scheduleDue, scheduleTrigger, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
+import { scheduleRoute, scheduleDue, scheduleTrigger, scheduleContinues, scheduleBusy, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
 import { contextScrub, importLimits, importFile, importZip, importFormat, importAuthor, importCandidate, importCommit, importChoice, contextRoute, contextEntry, contextMerge, globalContextAdmin, contextPlan, contextEpoch, contextWrite, contextVisible, contextPeer, contextCard, contextMemory, contextBudget, peerUrl, learnsFromJob } from "./context.blasto";
 import {
     parsed, text, given, isList, isText, units, item, whole, filled, trimmedSize, choice, alnum, within
@@ -802,7 +802,7 @@ test(voiceChoice("{\"\":\"o3\",\"/models\":\"i2\",\"/ids\":\"i2\",\"/found\":\"t
 test(voiceChoice("{\"\":\"o3\",\"/models\":\"i2\",\"/ids\":\"i1\",\"/found\":\"t\"}") === false);
 test(voiceChoice("{\"\":\"o3\",\"/models\":\"i1\",\"/ids\":\"i1\",\"/found\":\"f\"}") === false);
 test(voiceChoice("{\"\":\"o3\",\"/models\":\"i0\",\"/ids\":\"i0\",\"/found\":\"t\"}") === false);
-test(cleanupRule("schedules") === "{\"remove\":[\"interval\",\"event\"]}");
+test(cleanupRule("schedules") === "{\"remove\":[\"event\"]}");
 test(cleanupRule("config") === "{\"drop\":[\"policy\",\"default_providers\"],\"reload\":true}");
 test(cleanupRule("coordinator") === "{\"set\":{\"auto_pr\":true}}");
 test(cleanupRule("intake") === "{\"drop\":[\"scoring_mode\",\"pr_builder\"],\"set\":{\"mode\":\"pr_only\"}}");
@@ -882,6 +882,30 @@ test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s5:daily\",\"/time\":\"s5:00:00\"
 test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s5:daily\",\"/time\":\"s7: 09:00 \",\"/timezone\":\"s16:America/New_York\"}") === true);
 test(scheduleTrigger("{\"\":\"o4\",\"/kind\":\"s6:weekly\",\"/time\":\"s5:09:00\",\"/timezone\":\"s16:America/New_York\",\"/weekday\":\"i1\"}") === true);
 test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s6:weekly\",\"/time\":\"s5:09:00\",\"/weekday\":\"i9\"}") === false);
+test(scheduleTrigger("{\"\":\"o2\",\"/kind\":\"s8:interval\",\"/every_minutes\":\"i5\"}") === true);
+test(scheduleTrigger("{\"\":\"o2\",\"/kind\":\"s8:interval\",\"/every_minutes\":\"i4\"}") === false);
+test(scheduleTrigger("{\"\":\"o2\",\"/kind\":\"s8:interval\",\"/every_minutes\":\"t\"}") === false);
+test(scheduleTrigger("{\"\":\"o2\",\"/kind\":\"s8:interval\",\"/every_seconds\":\"i300\"}") === true);
+test(scheduleTrigger("{\"\":\"o2\",\"/kind\":\"s8:interval\",\"/every_seconds\":\"i301\"}") === false);
+test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s8:interval\",\"/every_minutes\":\"i5\",\"/every_seconds\":\"i300\"}") === false);
+test(scheduleTrigger("{\"\":\"o1\",\"/kind\":\"s8:interval\"}") === false);
+test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s6:weekly\",\"/time\":\"s5:09:00\",\"/weekdays\":\"a2\",\"/weekdays/0\":\"i1\",\"/weekdays/1\":\"i5\"}") === true);
+test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s6:weekly\",\"/time\":\"s5:09:00\",\"/weekdays\":\"a2\",\"/weekdays/0\":\"i1\",\"/weekdays/1\":\"i1\"}") === false);
+test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s6:weekly\",\"/time\":\"s5:09:00\",\"/weekdays\":\"a1\",\"/weekdays/0\":\"i7\"}") === false);
+test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s6:weekly\",\"/time\":\"s5:09:00\",\"/weekdays\":\"a0\"}") === false);
+test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s7:monthly\",\"/time\":\"s5:09:00\",\"/day\":\"i31\"}") === true);
+test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s7:monthly\",\"/time\":\"s5:09:00\",\"/day\":\"i32\"}") === false);
+test(scheduleTrigger("{\"\":\"o2\",\"/kind\":\"s5:event\",\"/event_type\":\"s1:x\"}") === false);
+test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i60\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"z\"}") === true);
+test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i60\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"i60\"}") === true);
+test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i61\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"i60\"}") === false);
+test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i60\",\"/runs\":\"i2\",\"/limit\":\"i3\",\"/ends\":\"z\"}") === true);
+test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i60\",\"/runs\":\"i3\",\"/limit\":\"i3\",\"/ends\":\"z\"}") === false);
+test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i60\",\"/runs\":\"i0\",\"/limit\":\"i0\",\"/ends\":\"z\"}") === false);
+test(scheduleContinues("{\"\":\"o4\",\"/next\":\"i60\",\"/runs\":\"i0\",\"/limit\":\"z\",\"/ends\":\"s0:\"}") === false);
+test(scheduleBusy("{\"\":\"o2\",\"/kind\":\"s8:interval\",\"/status\":\"s7:waiting\"}") === true);
+test(scheduleBusy("{\"\":\"o2\",\"/kind\":\"s8:interval\",\"/status\":\"s9:completed\"}") === false);
+test(scheduleBusy("{\"\":\"o2\",\"/kind\":\"s5:daily\",\"/status\":\"s7:running\"}") === false);
 test(scheduleSource("{\"\":\"o0\"}") === true);
 test(scheduleSource("{\"\":\"o1\",\"/kind\":\"z\"}") === false);
 test(scheduleSource("{\"\":\"o1\",\"/repo\":\"z\"}") === false);
@@ -2690,6 +2714,8 @@ function main(op: string, value: string): void {
     if (op === "scheduleRoute") { console.log(scheduleRoute(value)); }
     else if (op === "scheduleDue") { console.log(scheduleDue(value)); }
     if (op === "scheduleTrigger") { console.log(scheduleTrigger(value)); }
+    if (op === "scheduleContinues") { console.log(scheduleContinues(value)); }
+    if (op === "scheduleBusy") { console.log(scheduleBusy(value)); }
     if (op === "scheduleSource") { console.log(scheduleSource(value)); }
     if (op === "scheduleTask") { console.log(scheduleTask(value)); }
     if (op === "scheduleVisible") { console.log(scheduleVisible(value)); }

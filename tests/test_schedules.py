@@ -1,5 +1,6 @@
 """Exercise the authenticated schedule dispatcher against durable fleet state."""
 
+import json
 import os
 import tempfile
 import unittest
@@ -137,6 +138,85 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(next_run(skipped, datetime.fromisoformat("2027-03-07T07:31Z").timestamp()),
                          "2027-03-21T06:30:00.000Z")
         for trigger in [dict(kind="interval", every_seconds=59), dict(kind="interval", every_minutes=True),
+                        dict(kind="interval", every_minutes=4), dict(kind="interval", every_seconds=330),
+                        dict(kind="interval"), dict(kind="interval", every_minutes=5, every_seconds=300),
+                        dict(kind="weekly", time="09:00", weekdays=[]), dict(kind="weekly", time="09:00", weekdays=[1, 1]),
+                        dict(kind="weekly", time="09:00", weekdays=[7]), dict(kind="monthly", time="09:00", day=32),
                         dict(kind="daily", time="25:00"), dict(kind="daily", time="09:00", timezone="Bad/Zone"),
                         dict(kind="event", event_type="test", filter=[])]:
             self.api(data=BODY | dict(trigger=trigger), status=400)
+
+    def test_flexible_triggers(self):
+        self.assertTrue(self.api("/api/capabilities")["capabilities"]["flexible_schedules"])
+        at = lambda value: datetime.fromisoformat(value).timestamp()
+        five = dict(kind="interval", every_minutes=5)
+        self.assertEqual(next_run(five, at("2026-03-09T08:00Z")), "2026-03-09T08:05:00.000Z")
+        # A late check keeps the rhythm and combines what it missed.
+        self.assertEqual(next_run(five, at("2026-03-09T08:12:04Z"), at("2026-03-09T08:05Z")), "2026-03-09T08:15:00.000Z")
+        workdays = dict(kind="weekly", time="09:00", timezone="UTC", weekday=1, weekdays=[1, 2, 3, 4, 5])
+        self.assertEqual(next_run(workdays, at("2026-03-13T08:00Z")), "2026-03-13T09:00:00.000Z")
+        self.assertEqual(next_run(workdays, at("2026-03-13T10:00Z")), "2026-03-16T09:00:00.000Z")
+        last = dict(kind="monthly", time="09:00", timezone="UTC", day=31)
+        self.assertEqual(next_run(last, at("2026-01-31T10:00Z")), "2026-02-28T09:00:00.000Z")
+        self.assertEqual(next_run(last, at("2026-02-28T10:00Z")), "2026-03-31T09:00:00.000Z")
+        for given, saved in ((dict(kind="interval", every_seconds=600), dict(kind="interval", every_minutes=10)),
+                             (dict(kind="weekly", time="09:00", weekdays=[5, 1]),
+                              dict(kind="weekly", time="09:00", timezone="UTC", weekday=1, weekdays=[1, 5]))):
+            self.assertEqual(self.api(data=BODY | dict(trigger=given), status=201)["schedule"]["trigger"], saved)
+
+    def tick(self, item, seconds=0):
+        """Check for due work when the next deadline arrives."""
+        due = datetime.fromisoformat(self.api("/" + item["id"])["schedule"]["next_run_at"]).timestamp() + seconds
+        with patch("time.time", return_value=due):
+            return self.fleet.tick_schedules(lambda: True)
+
+    def finish(self):
+        """Mark every queued job as done, as a worker would."""
+        path = self.fleet.root / "fleet.json"
+        state = json.loads(path.read_text())
+        for job in state["queues"]["default"].values():
+            job["status"] = "completed"
+        path.write_text(json.dumps(state))
+
+    def test_an_interval_ends_after_its_runs_and_continues_with_a_new_limit(self):
+        item = self.api(data=BODY | dict(trigger=dict(kind="interval", every_minutes=5), max_runs=2), status=201)["schedule"]
+        path = "/" + item["id"]
+        self.assertEqual((item["max_runs"], item["run_count"], item["ends_at"], item["ended_at"]), (2, 0, None, None))
+        self.assertEqual(len(self.tick(item)), 1)
+        # The first job still waits, so this deadline is skipped and does not count.
+        self.assertEqual(self.tick(item), [])
+        self.assertEqual(self.api(path)["schedule"]["run_count"], 1)
+        self.finish()
+        self.api(path + "/run", {})
+        self.finish()
+        self.assertEqual(len(self.tick(item)), 1)
+        ended = self.api(path)["schedule"]
+        self.assertEqual((ended["status"], ended["next_run_at"], ended["run_count"]), ("paused", None, 2))
+        self.assertTrue(ended["ended_at"])
+        self.api(path + "/resume", {}, status=400)
+        self.api(path, dict(max_runs=2), method="PATCH", status=400)
+        self.assertEqual(self.api(path, dict(name="Renamed"), method="PATCH")["schedule"]["ended_at"], ended["ended_at"])
+        again = self.api(path, dict(max_runs=3), method="PATCH")["schedule"]
+        self.assertEqual((again["status"], again["ended_at"], again["name"]), ("active", None, "Renamed"))
+        self.assertTrue(again["next_run_at"])
+
+    def test_a_schedule_stops_at_its_end_date(self):
+        with patch("time.time", return_value=1800000000):
+            for wrong in (dict(ends_at="2020-01-01T00:00:00Z"), dict(ends_at="2030-01-01"), dict(ends_at=5),
+                          dict(ends_at="2099-02-30T09:00:00Z"), dict(ends_at="2099-13-01T09:00:00Z"),
+                          dict(ends_at="2099-01-01T24:00:00Z"),
+                          dict(max_runs=0), dict(max_runs=True), dict(max_runs="3")):
+                self.api(data=BODY | wrong, status=400)
+            item = self.api(data=BODY | dict(ends_at="2027-01-17T12:00:00+02:00"), status=201)["schedule"]
+        self.assertEqual((item["next_run_at"], item["ends_at"]), ("2027-01-15T09:00:00.000Z", "2027-01-17T10:00:00.000Z"))
+        path = "/" + item["id"]
+        for _ in range(3):
+            self.assertEqual(len(self.tick(item)), 1)
+        self.assertEqual(self.api(path)["schedule"]["status"], "paused")
+        with patch("time.time", return_value=1800000000 + 5 * 86400):
+            self.api(path + "/resume", {}, status=400)
+            more = self.api(path, dict(ends_at=None), method="PATCH")["schedule"]
+            self.assertEqual((more["status"], more["ends_at"]), ("active", None))
+            paused = self.api(path + "/pause", {})["schedule"]
+            self.assertIsNone(paused["ended_at"])
+            self.assertEqual(self.api(path, dict(max_runs=50), method="PATCH")["schedule"]["status"], "paused")

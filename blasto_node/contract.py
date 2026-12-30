@@ -56,6 +56,7 @@ class Capabilities(TypedDict):
     dual_scored_queues: bool
     schedules: bool
     schedules_api_version: str
+    flexible_schedules: bool
     trust_guardrails: dict
     db_backends: list[Database]
     database_options: list[str]
@@ -124,7 +125,7 @@ def metadata() -> Metadata:
     return dict(api_version="2026-12-22", service="core", ok=True, capabilities=dict(
         context_global=True, memory_clear=True, memory_export=True, memory_import=True, clear_epoch=True,
         unified_intake=True, dual_scored_queues=True,
-        schedules=True, schedules_api_version="v1",
+        schedules=True, schedules_api_version="v1", flexible_schedules=True,
         trust_guardrails=TRUST,
         db_backends=["durable_object", "d1", "hyperdrive"],
         database_options=list(DATABASE_OPTIONS), recommended_database=RECOMMENDED_DATABASE,

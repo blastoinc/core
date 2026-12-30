@@ -11,7 +11,10 @@ export const base = "/api/v1/schedules"
 const options = ["labels", "risk_tier", "usage", "org_id", "store_id"]
 const sourceFields = ["bot_id", "conversation_id", "vibe_project_id", "workspace_id", "repo"]
 const object = (value: unknown) => value && typeof value === "object" && !Array.isArray(value)
+const instant = /^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/
 const stamp = (ms: number) => new Date(ms).toISOString()
+// Date.parse moves February 30 into March.
+const realDay = (day: string) => !isNaN(Date.parse(day)) && stamp(Date.parse(day)).startsWith(day)
 function check(ok: unknown, code: "not_found" | "forbidden" | "invalid_request" = "invalid_request"): asserts ok {
   if (!ok) throw new Reject(code)
 }
@@ -20,7 +23,20 @@ function text(value: unknown) {
   return value.trim()
 }
 
-export function nextRun(trigger: Data, now: number) {
+function onDay(trigger: Data, date: number) {
+  const day = new Date(date)
+  if (trigger.kind === "weekly") return (trigger.weekdays ?? [trigger.weekday ?? 1]).includes(day.getUTCDay())
+  // A shorter month runs on its last day.
+  return trigger.kind !== "monthly" ||
+    day.getUTCDate() === Math.min(trigger.day, new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth() + 1, 0)).getUTCDate())
+}
+
+export function nextRun(trigger: Data, now: number, since = now) {
+  if (trigger.kind === "interval") {
+    // Count from the last deadline, so a late check does not shift the ones after it.
+    const step = Math.max(trigger.every_minutes ?? trigger.every_seconds / 60, 5) * 60000
+    return stamp(since + (Math.max(0, Math.floor((now - since) / step)) + 1) * step)
+  }
   const format = new Intl.DateTimeFormat(undefined, { timeZone: trigger.timezone, hourCycle: "h23",
     calendar: "gregory", numberingSystem: "latn",
     year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" })
@@ -31,20 +47,14 @@ export function nextRun(trigger: Data, now: number) {
   }
   const day = 86400000, [hour, minute] = trigger.time.split(":").map(Number)
   const today = Math.floor(wall(now) / day) * day
-  const last = today + (trigger.kind === "weekly" ? 16 : 3) * day
+  const last = today + (trigger.kind === "monthly" ? 93 : trigger.kind === "weekly" ? 16 : 3) * day
   for (let date = today; date <= last; date += day) {
+    if (!onDay(trigger, date)) continue
     const target = date + (hour * 60 + minute) * 60000
     const matches = [target - day, target, target + day].map(ms => target + ms - wall(ms))
       .filter(ms => wall(ms) === target)
     // Skip gaps. Only the first instant of a repeated local time counts.
-    if (matches.length && Math.min(...matches) > now) {
-      if (trigger.kind === "weekly") {
-        const local = Object.fromEntries(format.formatToParts(Math.min(...matches)).map(p => [p.type, Number(p.value)]))
-        const weekday = new Date(Date.UTC(local.year, local.month - 1, local.day)).getUTCDay()
-        if (weekday !== (trigger.weekday ?? 1)) continue
-      }
-      return stamp(Math.min(...matches))
-    }
+    if (matches.length && Math.min(...matches) > now) return stamp(Math.min(...matches))
   }
   throw new Reject()
 }
@@ -55,11 +65,22 @@ const shape = (value: unknown) => object(value) ? {} : value
 function normalize(value: Data) {
   check(object(value) && allows("scheduleTrigger", { ...value, ...("filter" in value && { filter: shape(value.filter) }) }))
   const { kind } = value
-  if (kind === "daily") return { kind, time: text(value.time), timezone: text(value.timezone === undefined ? "UTC" : value.timezone) }
-  check(kind === "weekly")
-  return { kind, time: text(value.time), timezone: text(value.timezone === undefined ? "UTC" : value.timezone),
-    weekday: value.weekday === undefined ? 1 : value.weekday }
+  if (kind === "interval") return { kind, every_minutes: value.every_minutes ?? value.every_seconds / 60 }
+  const result: Data = { kind, time: text(value.time), timezone: text(value.timezone === undefined ? "UTC" : value.timezone) }
+  if (kind === "monthly") result.day = value.day ?? 1
+  if (kind === "weekly") {
+    const days = value.weekdays?.toSorted((a: number, b: number) => a - b)
+    // Clients that know a single weekday show the first one.
+    Object.assign(result, days ? { weekday: days[0], weekdays: days } : { weekday: value.weekday ?? 1 })
+  }
+  return result
 }
+
+/** Whether the next deadline is inside the end date and the number of runs. The rule also refuses a malformed end. */
+const continues = ({ ends_at, max_runs, run_count = 0 }: Data, next: string) => allows("scheduleContinues", {
+  next: Date.parse(next), runs: run_count, limit: max_runs,
+  ends: ends_at == null ? null : typeof ends_at === "string" && instant.test(ends_at) && realDay(ends_at.slice(0, 10)) ? Date.parse(ends_at) : "",
+})
 
 function source(value: Data = {}) {
   check(object(value))
@@ -97,7 +118,14 @@ type Submit = (record: Data) => string | null
 export function fire(state: Data, record: Data, now: number, manual: boolean, submit: Submit) {
   if (!manual) {
     if (!record || !allows("scheduleDue", { status: record.status, next: Date.parse(record.next_run_at), now })) return
-    record.next_run_at = nextRun(record.trigger, now)
+    const following = nextRun(record.trigger, now, Date.parse(record.next_run_at))
+    // A short interval must not pile up work behind a slow or missing worker.
+    const last = state.queues?.[record.project]?.[record.last_run?.job_id]
+    const busy = allows("scheduleBusy", { kind: record.trigger.kind, status: last?.status ?? "" })
+    if (!busy) record.run_count = (record.run_count ?? 0) + 1
+    record.next_run_at = following
+    if (!continues(record, following)) Object.assign(record, { status: "paused", next_run_at: null, ended_at: stamp(now) })
+    if (busy) return
   }
   const run: Data = { run_id: crypto.randomUUID(),
     schedule_id: record.id, started_at: stamp(now),
@@ -170,14 +198,27 @@ export function route(state: Data, user: User, current: string, created: string 
     check(Object.hasOwn(state.projects, project))
     check(permitted(project) && (creating || project === record.project), "forbidden")
     const saved = task("task" in data ? data.task : data.prompt ?? data.spec ?? fields.task)
-    const trigger = normalize(fields.trigger), following = nextRun(trigger, now)
+    const trigger = normalize(fields.trigger)
     if (creating) record = { id: crypto.randomUUID(), owner_user_id: current, project, created_at: at,
-      owner_created_at: created, status: "active", last_run: null }
+      owner_created_at: created, status: "active", last_run: null, run_count: 0, ended_at: null }
     const name = text("name" in fields ? fields.name : Array.from(saved.prompt).slice(0, 80).join(""))
-    Object.assign(record, { name, task: saved, trigger, source: source(fields.source) })
-    if (creating || "trigger" in data) record.next_run_at = record.status === "active" ? following : null
+    const changed: Data = { ...record, name, task: saved, trigger, source: source(fields.source),
+      ends_at: fields.ends_at ?? null, max_runs: fields.max_runs ?? null }
+    if (creating || ["trigger", "ends_at", "max_runs"].some(k => k in data)) {
+      // A new end keeps the current deadline.
+      const following = !("trigger" in data) && changed.next_run_at || nextRun(trigger, now)
+      check(continues(changed, following))
+      if (changed.ended_at) Object.assign(changed, { status: "active", ended_at: null })
+      if (changed.ends_at) changed.ends_at = stamp(Date.parse(changed.ends_at))
+      changed.next_run_at = changed.status === "active" ? following : null
+    }
+    record = changed
   } else if (action === "pause") Object.assign(record, { status: "paused", next_run_at: null })
-  else if (record.status === "paused") Object.assign(record, { status: "active", next_run_at: nextRun(record.trigger, now) })
+  else if (record.status === "paused") {
+    const following = nextRun(record.trigger, now)
+    check(continues(record, following))
+    Object.assign(record, { status: "active", next_run_at: following, ended_at: null })
+  }
   record.updated_at = at
   record = migrated(record)
   records[record.id] = record

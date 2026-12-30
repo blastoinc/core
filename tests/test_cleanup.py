@@ -38,10 +38,10 @@ class CleanupTests(unittest.TestCase):
             }}},
             "schedules": {
                 "keep": {"trigger": {"kind": "daily", "time": "09:00"}},
-                "drop": {"trigger": {"kind": "interval", "every_seconds": 120}},
+                "every": {"trigger": {"kind": "interval", "every_minutes": 5}},
                 "event": {"trigger": {"kind": "event", "event_type": "opened"}},
             },
-            "schedule_runs": {"drop": [{"run_id": "1"}], "event": [{"run_id": "2"}]},
+            "schedule_runs": {"every": [{"run_id": "1"}], "event": [{"run_id": "2"}]},
         }
         self.assertTrue(clean_state(state))
         self.assertEqual(state["sso"], {"sso_broker_enabled": True, "matching": "verified_email"})
@@ -52,8 +52,8 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(state["config"]["voice_models"]["conversation_mode"], {"enabled": True})
         self.assertEqual(state["config"]["voice_models"]["models"], [{"id": "mine"}])
         self.assertEqual(state["intake"]["intake.alice"]["settings"], {"mode": "pr_only", "min_occurrences": 2})
-        self.assertEqual(list(state["schedules"]), ["keep"])
-        self.assertEqual(state["schedule_runs"], {})
+        self.assertEqual(list(state["schedules"]), ["keep", "every"])
+        self.assertEqual(state["schedule_runs"], {"every": [{"run_id": "1"}]})
         self.assertEqual(state["config_version"], 2)
         self.assertFalse(clean_state(state))
         self.assertEqual(state["config_version"], 2)
