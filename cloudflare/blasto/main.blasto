@@ -1,6 +1,6 @@
 import { aiCaller, aiRoute, aiFailure, aiChatSpeed, aiChatReply, aiOpportunity, aiTurn } from "./ai_route.blasto";
 import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryEdge } from "./intake.blasto";
-import { archiveJob, archiveAudit, archiveDue, cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, partialText, jobTombstone, tombstoneLive, jobDependencyStatuses, lateCompletion, lostLease, recoveryMode, submissionIdAvailable, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
+import { archiveJob, archiveAudit, archiveDue, cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, partialText, jobTombstone, tombstoneLive, jobDependencyStatuses, lateCompletion, lostLease, recoveryMode, submissionIdAvailable, continuesTask, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 import { assetCache, assetSeen, authorize, accessHandles, chatSetting, theme, themeCookie } from "./access.blasto";
@@ -2422,6 +2422,15 @@ test(lostLease("{\"\":\"o4\",\"/status\":\"s7:stopped\",\"/lease_id\":\"s1:a\",\
 test(lostLease("{\"\":\"o3\",\"/status\":\"s7:running\",\"/expires\":\"n50.5\",\"/now\":\"n100.5\"}") === "{\"keep\":false,\"at\":0}");
 test(lostLease("{\"\":\"o4\",\"/status\":\"s7:running\",\"/lease_id\":\"s0:\",\"/expires\":\"n50.5\",\"/now\":\"n100.5\"}") === "{\"keep\":false,\"at\":0}");
 test(lostLease("{\"\":\"o3\",\"/status\":\"s7:running\",\"/lease_id\":\"s1:a\",\"/expires\":\"n50.5\"}") === "{\"keep\":false,\"at\":0}");
+test(continuesTask("{\"\":\"o3\",\"/owner\":\"s3:ann\",\"/bot\":\"s0:\",\"/earlier\":\"o3\",\"/earlier/status\":\"s7:blocked\",\"/earlier/owner\":\"s3:ann\",\"/earlier/bot\":\"s0:\"}") === true);
+test(continuesTask("{\"\":\"o3\",\"/owner\":\"s3:ann\",\"/bot\":\"s2:b1\",\"/earlier\":\"o3\",\"/earlier/status\":\"s7:blocked\",\"/earlier/owner\":\"s3:ann\",\"/earlier/bot\":\"s2:b1\"}") === true);
+test(continuesTask("{\"\":\"o3\",\"/owner\":\"s3:ann\",\"/bot\":\"s0:\",\"/earlier\":\"o3\",\"/earlier/status\":\"s6:review\",\"/earlier/owner\":\"s3:ann\",\"/earlier/bot\":\"s0:\"}") === false);
+test(continuesTask("{\"\":\"o3\",\"/owner\":\"s3:ann\",\"/bot\":\"s0:\",\"/earlier\":\"o3\",\"/earlier/status\":\"s7:running\",\"/earlier/owner\":\"s3:ann\",\"/earlier/bot\":\"s0:\"}") === false);
+test(continuesTask("{\"\":\"o3\",\"/owner\":\"s3:ann\",\"/bot\":\"s0:\",\"/earlier\":\"o3\",\"/earlier/status\":\"s7:blocked\",\"/earlier/owner\":\"s3:bob\",\"/earlier/bot\":\"s0:\"}") === false);
+test(continuesTask("{\"\":\"o3\",\"/owner\":\"s3:ann\",\"/bot\":\"s2:b1\",\"/earlier\":\"o3\",\"/earlier/status\":\"s7:blocked\",\"/earlier/owner\":\"s3:ann\",\"/earlier/bot\":\"s0:\"}") === false);
+test(continuesTask("{\"\":\"o3\",\"/owner\":\"s3:ann\",\"/bot\":\"s0:\",\"/earlier\":\"o3\",\"/earlier/status\":\"s7:blocked\",\"/earlier/owner\":\"s3:ann\",\"/earlier/bot\":\"s2:b1\"}") === false);
+test(continuesTask("{\"\":\"o3\",\"/owner\":\"s0:\",\"/bot\":\"s0:\",\"/earlier\":\"o3\",\"/earlier/status\":\"s7:blocked\",\"/earlier/owner\":\"s0:\",\"/earlier/bot\":\"s0:\"}") === false);
+test(continuesTask("{\"\":\"o0\"}") === false);
 test(submissionIdAvailable("{\"\":\"o1\",\"/queued\":\"f\"}") === true);
 test(submissionIdAvailable("{\"\":\"o1\",\"/queued\":\"t\"}") === false);
 test(submissionIdAvailable("{\"\":\"o0\"}") === false);
@@ -2513,6 +2522,7 @@ function main(op: string, value: string): void {
     if (op === "lostLease") { console.log(lostLease(value)); }
     if (op === "ramHealth") { console.log(ramHealth(value)); }
     if (op === "submissionIdAvailable") { console.log(submissionIdAvailable(value).toString()); }
+    if (op === "continuesTask") { console.log(continuesTask(value).toString()); }
     if (op === "recoveryMode") { console.log(recoveryMode(value)); }
     if (op === "recoverLease") { console.log(recoverLease(value)); }
     if (op === "authorize") { console.log(authorize(value)); }

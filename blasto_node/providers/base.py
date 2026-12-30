@@ -334,12 +334,12 @@ class CodingProvider(ABC):
                     pipe.write(text.encode("utf-8", "replace"))
 
             threading.Thread(target=feed, daemon=True).start()
-        error = None
+        error, timed_out = None, False
         while proc.poll() is None or any(r.is_alive() for r in readers):
             if cancel is not None and cancel.is_set():
                 error = "cancelled"
             elif timeout is not None and time.monotonic() - start >= timeout:
-                error = f"timed out after {timeout:g}s"
+                error, timed_out = f"timed out after {timeout:g}s", True
             if error:
                 host.kill(proc)
                 proc.wait()
@@ -371,4 +371,5 @@ class CodingProvider(ABC):
             rate_limited=rate,
             duration_s=round(time.monotonic() - start, 3),
             error=error,
+            timed_out=timed_out,
         )

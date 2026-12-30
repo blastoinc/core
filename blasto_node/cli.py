@@ -308,7 +308,7 @@ def _dispatch(args, runner):
     rows = [
         (r.task_id, r.status, r.provider or "-", r.model or "-", len(r.attempts),
          f"{r.duration_s:.1f}s", len(r.changed_files), r.title,
-         r.patch_path or r.report_path or " ".join((r.error or "-").split())[:80])
+         " ".join((r.error or "").split())[:80] or r.patch_path or r.report_path or "-")
         for r in records
     ]
     header = ("TASK", "STATUS", "PROVIDER", "MODEL", "TRIES", "TIME", "FILES", "TITLE", "PATCH / ERROR")

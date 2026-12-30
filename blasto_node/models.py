@@ -365,6 +365,7 @@ class ProviderResult:
     duration_s: float = 0.0
     error: str | None = None
     retry_after_s: float | None = None
+    timed_out: bool = False
 
     @property
     def outcome(self) -> str:

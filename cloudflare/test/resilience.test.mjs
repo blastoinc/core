@@ -199,6 +199,28 @@ test("Worker endpoint envelopes and authorization", async () => {
   await api("state/checkpoints/t/latest", undefined, 404)
   await api("state/checkpoints", { scope_id: "t", diff: "edit" })
   assert.equal((await api("state/checkpoints/t/latest")).diff, "edit")
+  // A follow-up gets the work of a failed task, and nothing from one that finished.
+  const run = async (id, status, fields = {}) => {
+    await api("tasks/submit", { id, prompt: "work", ...fields })
+    const { lease_id, task } = await b("nodes/b/claim")
+    assert.equal(task.task_id, id)
+    return { task, end: async () => {
+      await b("state/checkpoints", { scope_id: "default:" + id, lease_id, diff: "+" + id })
+      await b("nodes/b/complete", { lease_id, status })
+    } }
+  }
+  const first = await run("first", "blocked")
+  assert.equal(first.task.checkpoint_scope, undefined)
+  await first.end()
+  const second = await run("second", "review", { continue_from: "first" })
+  assert.equal(second.task.checkpoint_scope, "default:first")
+  await second.end()
+  for (const [id, fields] of [["third", { continue_from: "second" }], ["fourth", { continue_from: "absent" }]]) {
+    const later = await run(id, "review", fields)
+    assert.equal(later.task.checkpoint_scope, undefined, id)
+    await later.end()
+  }
+  for (const continue_from of ["a/b", 7, ""]) await api("tasks/submit", { prompt: "x", continue_from }, 400)
 })
 
 test("a selected database receives checkpoints and no copy of the fleet", async () => {

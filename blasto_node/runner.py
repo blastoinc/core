@@ -2,6 +2,7 @@
 
 import copy
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -602,7 +603,18 @@ class QueueRunner:
                         emit("diff", "change.patch", {"files": record.changed_files})
             else:
                 emit("error", result.error or result.outcome)
+                if result.timed_out and sha and task.kind == "code":
+                    self._keep_unfinished(worktree, sha, job_dir / "change.patch", record, secrets)
         return result
+
+    def _keep_unfinished(self, worktree, sha, patch_path, record, secrets):
+        """Save what a stopped agent changed. The task stays failed, and its next run can go on from there."""
+        try:
+            lock = worktree / os.fsdecode(_git(worktree, "rev-parse", "--git-path", "index.lock")).strip()
+            lock.unlink(missing_ok=True)  # git was stopped with the agent, and nobody else uses this worktree
+            self._capture(worktree, sha, patch_path, record, secrets)
+        except (OSError, ValueError, GitError) as exc:
+            logging.warning("Could not save the unfinished changes of %s: %s", record.task_id, secrets.clean(str(exc)))
 
     @contextmanager
     def _worktree(self, sha: str) -> Iterator[Path]:
@@ -650,3 +662,6 @@ class QueueRunner:
             record.changed_files = [os.fsdecode(n) for n in names.split(b"\0") if n]
             patch_path.write_bytes(patch)
             record.patch_path = str(patch_path)
+        else:  # an earlier run may have left a patch
+            patch_path.unlink(missing_ok=True)
+            record.changed_files, record.patch_path = [], None

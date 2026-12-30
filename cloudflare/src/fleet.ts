@@ -30,7 +30,7 @@ const verdictLimit = (license: Data, usage: { daily: number, burst: number[] }, 
     plan: license.plan, entitlements: license.entitlements, daily: usage.daily, burst: usage.burst.length,
     concurrent, adding,
   })
-import { checkpointKey, scopeId } from "./state_sync"
+import { checkpointKey, earlierScope, scopeId } from "./state_sync"
 import * as vcs from "./vcs"
 import { advertisement, matches, registry } from "./toolchains"
 import { WorkspaceManager } from "./workspaces"
@@ -1377,8 +1377,9 @@ export class Fleet {
     const entry = s.tokens[token.split(".")[0]]
     if (!entry?.node_id || ["model_server", "file_server"].includes(entry.role) || !equal(digest, entry.hash) || s.nodes[entry.node_id]?.revoked) return
     const job = Object.values<Data>(s.queues).flatMap(queue => Object.values<Data>(queue)).find(j =>
-      j.status === "running" && j.node_id === entry.node_id && j.lease_expires_at > Date.now() / 1000 &&
-      scopeId(j) === scope && (lease === undefined || j.lease_id === lease))
+      j.status === "running" && j.node_id === entry.node_id && j.lease_expires_at > Date.now() / 1000 && (lease === undefined
+        ? scopeId(j) === scope || earlierScope(s.queues[j.project ?? "default"], j) === scope
+        : scopeId(j) === scope && j.lease_id === lease))
     if (job) return job.owner_user_id ?? "owner"
   }
 
@@ -2015,7 +2016,8 @@ export class Fleet {
     }
     if (path === "/api/tasks/submit") {
       valid(strings(d.labels ?? []) && known(d.provider))
-      const { serial = false, depends_on: common = [] } = d
+      const { serial = false, depends_on: common = [], continue_from = null } = d
+      valid(continue_from === null || safe(continue_from))
       valid(typeof serial === "boolean" && Array.isArray(common) && common.every(safe))
       for (const item of [d, ...(d.tasks ?? [])]) boundAttachments(item)
       const adding = (d.tasks ?? [d]).length
@@ -2083,6 +2085,7 @@ export class Fleet {
           ...(mode != null && { speed_mode: speedMode(mode) }),
           ...(auto_model_selection !== null && { auto_model_selection }),
           repo, depends_on: [...depends_on], project: pid,
+          ...(continue_from && !d.tasks && { continue_from }),
           ...requirements(raw, d),
           ...jobAttachments(raw, d),
         }
@@ -2333,7 +2336,8 @@ export class Fleet {
           const task: Data = { ...j }
           if (uid !== "owner") task.job_config = workerConfig(userConfig(s, uid), !!n.speed_modes)
           if (!j.bot_id && prompt_snippet) task.prompt_snippet = prompt_snippet
-          if (this.get(checkpointKey(uid, scopeId(j)))) task.checkpoint_scope = scopeId(j)
+          const scope = [scopeId(j), earlierScope(queue, j)].find(scope => scope && this.get(checkpointKey(uid, scope)))
+          if (scope) task.checkpoint_scope = scope
           return json({ ...lease, task })
         }
       return json({ task: null })

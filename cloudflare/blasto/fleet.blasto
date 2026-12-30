@@ -189,6 +189,15 @@ export function submissionIdAvailable(value: string): boolean {
     return factKind(parsed(value), "/queued") === "f";
 }
 
+/// Whether a task may read the saved work of the earlier task that it continues. Only a failed task has unfinished
+/// work to hand over, and only to the same user and the same bot, or no bot.
+export function continuesTask(value: string): boolean {
+    const d = parsed(value);
+    const owner = text(d, "/owner");
+    return text(d, "/earlier/status") === "blocked" && owner !== "" && text(d, "/earlier/owner") === owner
+        && text(d, "/earlier/bot") === text(d, "/bot");
+}
+
 /// How memory use affects a worker. macOS keeps reclaimable cache in memory, and Blasto Node before this rule
 /// reported that as used. So a high value ranks a Mac behind healthy workers but never takes its jobs away.
 export function ramHealth(value: string): string {

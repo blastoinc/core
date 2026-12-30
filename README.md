@@ -777,6 +777,9 @@ top-level fields and include `ok: true`. Check HTTP status and `error` on failur
   Diffs and payloads over 65,536 bytes go to object storage. The replacement
   worker uses `checkpoint_scope` to fetch `GET /api/state/checkpoints/:scope_id/latest`
   and includes the context summary and diff in its prompt.
+* A code task that reaches the time limit (`timeout_s`, 1800 seconds by default)
+  ends as `blocked` and keeps its unfinished changes in `patch`. Resume it, or send
+  its ID as `continue_from` in `POST /api/tasks/submit`, and the next run gets them.
 * `GET /api/storage/policy` lists the rules. Only git checkouts, SDK and build
   caches, browser runtimes and temporary scratch data belong on worker disks.
   Evict expired inactive lease data after 24 hours. Warn below 15% free and

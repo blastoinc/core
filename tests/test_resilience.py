@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 from blasto_node.fleet import Fleet, Denied
 from blasto_node.health import evaluate_fleet_health, heartbeat
 from blasto_node.presets import ui_json
-from blasto_node.state_sync import save_checkpoint, latest_checkpoint
+from blasto_node.state_sync import earlier_scope, latest_checkpoint, save_checkpoint
 from blasto_node.storage import Storage, helper_query, validate_config
 from blasto_node.storage_policy import WORKER_STORAGE_RULES, classify_storage_target, check_worker_storage_policy
 
@@ -76,6 +76,42 @@ class ResilienceTests(unittest.TestCase):
         with self.assertRaises(Denied):
             self.api("state/checkpoints", data, a)
         self.assertEqual(self.api("workers/c/recover", {})["events"][-1]["reason"], "manual")
+
+    def test_a_follow_up_gets_the_work_of_a_failed_task(self):
+        a = self.node("a")
+
+        def run(id, status, **fields):
+            self.api("tasks/submit", dict(id=id, prompt="work", **fields))
+            claim = self.api("nodes/a/claim", {}, a)
+            lease = claim["lease_id"]
+            saved = dict(scope_id="default:" + id, lease_id=lease, diff="+" + id)
+            return claim["task"], lambda: (self.api("state/checkpoints", saved, a),
+                                           self.api("nodes/a/complete", dict(lease_id=lease, status=status), a))
+
+        first, end = run("first", "blocked")
+        self.assertNotIn("checkpoint_scope", first)
+        end()
+        with self.assertRaises(Denied):
+            self.api("state/checkpoints/default:first/latest", token=a)
+        task, end = run("second", "review", continue_from="first")
+        self.assertEqual(task["checkpoint_scope"], "default:first")
+        self.assertEqual(self.api("state/checkpoints/default:first/latest", token=a)["diff"], "+first")
+        with self.assertRaises(Denied):  # it can read the earlier work but never replace it
+            self.api("state/checkpoints", dict(scope_id="default:first", lease_id=task["lease_id"], diff="x"), a)
+        end()
+        # Finished work, another bot's work and unknown tasks hand nothing over.
+        for id, fields in (("third", dict(continue_from="second")), ("fourth", dict(continue_from="absent"))):
+            with self.subTest(id=id):
+                task, end = run(id, "review", **fields)
+                self.assertNotIn("checkpoint_scope", task)
+                end()
+        queue = {"first": dict(task_id="first", status="blocked", owner_user_id="sam")}
+        for fields, scope in ((dict(owner_user_id="sam"), "default:first"), (dict(owner_user_id="kim"), None), ({}, None),
+                              (dict(owner_user_id="sam", bot_id="helper"), None)):
+            self.assertEqual(earlier_scope(queue, dict(fields, continue_from="first")), scope)
+        for value in ("a/b", 7, ""):
+            with self.assertRaises(ValueError):
+                self.api("tasks/submit", dict(prompt="x", continue_from=value))
 
     def test_scheduler_releases_stale_running_jobs(self):
         token = self.node("a")
