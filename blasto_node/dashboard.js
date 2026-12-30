@@ -385,7 +385,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <p><button class="btn btn-primary" id="hubSave">[[hub_connect]]</button> <button class="btn btn-secondary" type="button" id="hubCancel">[[cancel]]</button></p>
 </form></dialog>
 </article>
-<details class="advanced"><summary>[[advanced_connections]]</summary>
+<details class="advanced" id="ownerConnections"><summary>[[advanced_connections]]</summary>
 <article>
 <h2>[[blasto_core_secrets]]</h2>
 <form class="row" id="coreVault" autocomplete="off">
@@ -808,7 +808,7 @@ for(const button of $('nav').children)button.onclick=()=>{
   $('pageTitle').textContent=button.textContent
   for(const other of $('nav').children)other.setAttribute('aria-current',other===button?'page':'false')
   for(const section of document.querySelectorAll('[data-page]'))section.hidden=section.dataset.page!==page
-  if(page==='connections')refreshRemote(remoteId).catch(remoteError)
+  if(page==='connections'&&coreOwner)refreshRemote(remoteId).catch(remoteError)
   return refresh()
 }
 const openPage=name=>$('nav').querySelector('[data-open='+name+']').click()
@@ -1915,6 +1915,14 @@ onSave(coreForm,async()=>{
   await api('secrets',kind==='login'?{kind,label,domains:domain?[domain]:[],username,password,totp_secret}:{kind,label,value})
   coreForm.reset();$('coreKind').onchange();await coreEntries()
 },{track:false,pendingLabel:t('saving'),successLabel:t('saved'),toast:t('secret_saved')})
+// Sharing, saved logins, 1Password and remote sessions belong to owners. Everyone else sees only their own connections.
+let coreOwner=false
+async function ownerConnections(){
+  const {user}=await api('auth/me')
+  coreOwner=user.core_role==='owner'
+  $('sharingPanel').hidden=$('ownerConnections').hidden=!coreOwner
+  if(coreOwner)await Promise.all([refreshRemote(remoteId),coreEntries(),opStatus()])
+}
 async function opStatus(){
   const s=await api(opPath+'/status')
   $('opStatus').textContent=s.healthy?t('connected_label')+s.vault_count+t('vaults'):s.configured?t('connection_unavailable'):t('disconnected')
@@ -2776,7 +2784,7 @@ async function settings(){
   api(profileChat).then(showSendMode).catch(notify)
   api(profileTheme).then(({theme_preference})=>BlastoUI.initTheme({profilePreference:theme_preference})).catch(()=>{})
   firstLoad(['hubProviders'],loadHub).catch(e=>$('hubStatus').textContent=e.message)
-  Promise.all([refreshRemote(remoteId),coreEntries(),opStatus()]).catch(remoteError)
+  ownerConnections().catch(remoteError)
   licensePanel()
   mailSettings().catch(e=>{$('mailResult').textContent=e.message})
   contextAction(null,true)

@@ -35,7 +35,9 @@ export function permissionsFor(method: string, path: string): string {
     if (area === "ai" && key === "keys" && action === "user") { return "settings:read"; }
     if (route === "ai/models" && read) { return "settings:read"; }
     if (route === "connections/context" && read) { return tasks; }
-    if (among(area, "connections secrets")) { return "settings:write"; }
+    // Sharing and 1Password reach the owner's own accounts and vault.
+    if (route === "connectors/shares" || (area === "connectors" && key === "1password")) { return "owner"; }
+    if (among(area, "connections connectors secrets")) { return "connections:manage"; }
     if (among(area, "config voice-models update")) { return read ? "settings:read" : "settings:write"; }
     if (read && (route === "tenants/me" || route === "projects/shared")) { return ""; }
     // The GitHub app's public ID. GitHub shows it to anyone who signs in with the app.

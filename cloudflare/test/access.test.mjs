@@ -129,6 +129,9 @@ test("Roles, project roles and the last owner", () => {
   assert.ok(!rbac.hasPermission(member, "project:approve", "web") && !rbac.hasPermission(member, "project:read", "other"))
   assert.ok(rbac.hasPermission(person("a", "admin"), "project:manage", "any"))
   assert.ok(!rbac.hasPermission(person("a", "admin"), "mfa:policy"))
+  for (const [role, allowed] of [["owner", true], ["admin", true], ["member", true], ["viewer", false], ["none", false]])
+    assert.equal(rbac.hasPermission(person("r", role), "connections:manage"), allowed, role)
+  assert.ok(!rbac.hasPermission(member, "settings:write"))
   assert.ok(!rbac.hasPermission(person("o", "owner", { active: false }), "tasks:read"))
   const users = { a: person("a", "owner"), b: person("b", "owner", { active: false }) }
   assert.throws(() => rbac.saveUser(users, "a", { core_role: "admin" }, {}, "now"), { status: 409 })
@@ -171,7 +174,8 @@ test("Users, tokens and permissions over the API", async t => {
   await api("/api/tasks/submit?project=demo", { id: "T", spec: "x" }, sam)
   assert.deepEqual((await api("/api/projects?project=demo", undefined, sam)).projects.map(p => p.id), ["demo"])
   assert.equal((await api("/api/rbac/check", { permission: "project:write", project: "demo" }, sam)).allowed, true)
-  for (const [path, data, method] of [["state"], ["tasks/submit", { spec: "x" }], ["users"], ["connections"],
+  for (const [path, data, method] of [["state"], ["tasks/submit", { spec: "x" }], ["users"], ["connectors/shares"],
+    ["connectors/1password/status"], ["secrets/match?domain=example.org"],
     ["nodes/tokens", {}], ["voice-models", {}, "PUT"], ["users/sam", { core_role: "owner" }, "PATCH"],
     ["review?project=demo", { action: "approve", items: [] }], ["auth/token", {}]])
     await api("/api/" + path, data, { ...denied, ...(method ? { method } : {}) })
@@ -179,6 +183,31 @@ test("Users, tokens and permissions over the API", async t => {
   await api("/api/users/sam", undefined, { ...sam, status: 401 })
   await api("/api/users/sam", undefined, { method: "DELETE" })
   await api("/api/users/sam", undefined, { status: 404 })
+})
+
+test("Members manage only their own connections", async t => {
+  const { api } = server(t)
+  const user = async (id, core_role) => {
+    await api("/api/users", { id, username: id, core_role })
+    return bearer((await api("/api/users/" + id + "/token", {})).token)
+  }
+  const sam = await user("sam", "member"), kim = await user("kim", "member"), vic = await user("vic", "viewer")
+  const saved = await api("/api/connections", { provider: "github", account_label: "Mine", token: "sam-sample" }, sam)
+  const { account } = await api("/api/connectors/accounts", { provider: "gitlab", credentials: { token: "sam-gitlab" } }, sam)
+  assert.equal((await api("/api/connections", undefined, sam)).connections.length, 1)
+  assert.deepEqual((await api("/api/connectors/accounts", undefined, sam)).accounts.map(a => a.id), [account.id])
+  assert.ok((await api("/api/connectors/providers", undefined, sam)).providers.length)
+  for (const other of [kim, {}]) { // Another member and the owner.
+    assert.deepEqual((await api("/api/connections", undefined, other)).connections, [])
+    assert.deepEqual((await api("/api/connectors/accounts", undefined, other)).accounts, [])
+    await api("/api/connections/" + saved.id, undefined, { ...other, method: "DELETE", status: 404 })
+    await api("/api/connectors/accounts/" + account.id, undefined, { ...other, method: "DELETE", status: 400 })
+  }
+  for (const path of ["connections", "secrets", "connectors/accounts", "connectors/providers"])
+    await api("/api/" + path, undefined, { ...vic, status: 403 })
+  await api("/api/connections/" + saved.id, undefined, { ...sam, method: "DELETE" })
+  await api("/api/connectors/accounts/" + account.id, undefined, { ...sam, method: "DELETE" })
+  assert.deepEqual((await api("/api/connectors/accounts", undefined, sam)).accounts, [])
 })
 
 test("MFA stays optional until a policy requires it", async t => {
