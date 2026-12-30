@@ -14,7 +14,7 @@ from test_runner import EDIT, RepoTestCase, agent
 from test_ui import serve
 
 from blasto_node.cli import build_parser
-from blasto_node.fleet import Worker, request_json
+from blasto_node.fleet import REPLY_LIMIT, TRUNCATED, Worker, request_json
 from blasto_node.i18n import t
 from blasto_node.models import ProviderConfig
 from blasto_node.providers.codex import CodexProvider
@@ -131,6 +131,44 @@ class WorkerWithoutGitTests(RepoTestCase):
                 result = self.execute(worker, **job)
                 self.assertIn("tracked.txt", result["patch"])
                 self.assertEqual(reply, result["report"].strip() if reply else result.get("report"))
+
+    def test_code_turns_return_the_whole_final_message(self):
+        reply = "I moved the parser. " * 250 + "The end."  # 5,000 characters and more
+        secret = "hidden-value-123"
+
+        def run(*said, edit=EDIT, **job):
+            lines = [json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
+                     for text in said[:-1]] + [json.dumps({"type": "result", "result": said[-1]})]
+            output = self.tmp / "output"  # Windows allows only 32,767 characters on a command line
+            output.write_text("\n".join(lines))
+            worker = self.worker(edit + f"print(open({str(output)!r}).read())", workspace=self.repo)
+            worker.runner.config.providers["grok"].options["stream_json"] = True
+            return self.execute(worker, env={"API_TOKEN": secret}, **job)
+
+        for job in ({}, {"work_type": "backend_code"}, {"work_type": "review_analysis"}):
+            with self.subTest(job):
+                result = run("Looking around", reply, reply, **job)
+                self.assertEqual(("review", reply), (result["status"], result["report"]), result)
+                self.assertIn("tracked.txt", result["patch"])
+        self.assertEqual(reply, run(reply, edit="")["report"])
+        self.assertEqual("Use [REDACTED] and [REDACTED]", run(f"Use {secret} and sk-unregistered1")["report"])
+        long = run("x" * 40_000)["report"]
+        self.assertEqual((REPLY_LIMIT, True), (len(long), long.endswith("x" + TRUNCATED)))
+        self.assertEqual("Done.", run("Done.", "")["report"])
+        self.assertNotIn("report", run(""))
+
+    def test_job_api_returns_the_whole_reply(self):
+        self.remote()
+        reply = "I moved the parser. " * 250
+        line = json.dumps({"type": "result", "result": reply})
+        worker = self.worker(EDIT + f"print({line!r})")
+        worker.runner.config.providers["grok"].options["stream_json"] = True
+        job, _ = self.run_job(worker, prompt="Fix tests", repo="team/demo")
+        self.assertEqual(("review", reply.strip()), (job["status"], job["report"]), job)
+        self.assertIn("tracked.txt", job["patch"])
+        [said] = [e["summary"] for e in job["events"] if e["type"] == "result" and e["data"]]
+        self.assertTrue(said.endswith(TRUNCATED))
+        self.assertTrue(job["report"].startswith(said.removesuffix(TRUNCATED)))
 
     def test_empty_git_directory_is_not_a_checkout(self):
         (self.workspace / ".git").mkdir()

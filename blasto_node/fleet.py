@@ -279,6 +279,7 @@ COMPLETE_PAYLOAD_LIMIT = 480_000
 HARD_COMPLETE_LIMIT = 2_000_000
 EVENT_SUMMARY_LIMIT = 2_000
 EVENT_DATA_LIMIT = 4_000
+REPLY_LIMIT = 32_000  # the final reply of a coding turn, kept as its report
 STREAM_EVENT_LIMIT = 40
 # How much Core keeps of the message an agent is writing now. partialText in cloudflare/blasto/fleet.blasto is the same.
 PARTIAL_TEXT_LIMIT = 20_000
@@ -413,7 +414,7 @@ def bound_complete_payload(payload, limit=COMPLETE_PAYLOAD_LIMIT):
     data = copy.deepcopy(payload) if payload else {}
     if "events" in data:
         data["events"] = bound_worker_payload({"events": data.get("events") or []}).get("events") or []
-    for key, cap in (("report", 32_000), ("tasks", 32_000), ("error", 4_000)):
+    for key, cap in (("report", REPLY_LIMIT), ("tasks", 32_000), ("error", 4_000)):
         if payload_size(data) <= limit:
             break
         if isinstance(data.get(key), str) and len(data[key]) > cap:
