@@ -1153,6 +1153,9 @@ the end of the failed CLI's output, so the match is a heuristic.
 
 **Caps.** `max_jobs` limits the whole run and `max_concurrency` (default 1) each provider. A
 busy provider is waited for, not skipped, and the waiting task keeps its job slot.
+On workers paired with Core, a provider without `max_concurrency` may fill every slot. Chats
+start before waiting coding jobs, and on a worker with three or more slots, coding leaves the
+last slot free for chats.
 `stream_concurrency` optionally limits streams the same way, for example
 `{"BLASTO": 4, "SPEC": 4}`; streams that are not listed have no limit of their own.
 

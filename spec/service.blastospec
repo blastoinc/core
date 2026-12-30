@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 55,
+  "revision": 57,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -108,6 +108,16 @@
     {
       "id": "blastospec-review",
       "rule": "BlastoSpec files use the .blastospec extension, and older .json spec files still count. scripts/blastospec_review.py compares the code with the specs once a day when a Core scheduled task or blasto_node/spec_review.py runs it, and opens a pull request with docs/blastospec-drift.md when something drifts. It never merges. The scheduled_review setting in blastospec.enforcement.json turns it off, keeps it as a warning or makes it required. The default is warn.",
+      "severity": "must"
+    },
+    {
+      "id": "interactive-chats",
+      "rule": "A job with work_type chat or voice is a chat. In both runtimes a claim offers waiting chats before every other waiting job, and otherwise keeps the order. A worker with three or more slots starts other work only while that leaves one slot, so a chat can always start there. Workers with one or two slots may fill them with any work. The configuration sent to a worker sets max_concurrency of each provider without a saved limit to max_jobs, so claimed jobs do not wait behind each other for a provider. A saved limit stays, and the saved settings never change. The same response lists the providers without a saved limit in unlimited_providers, and a worker with more slots than max_jobs raises only those to its own number.",
+      "severity": "must"
+    },
+    {
+      "id": "signed-out-worker",
+      "rule": "In both runtimes, when a worker ends a job of owner as blocked because its AI provider refused the sign-in, that worker yields to healthy workers for ten minutes or until it registers again. The job returns to waiting without an error when its reported events start with the run, include a result of the agent and show no tool, command, file change or plain output, so nothing can happen twice, and when the worker did not already yield and another online worker that does not yield offers the same provider. Otherwise it stays blocked with the error. Core recognizes the cli_session_expired and cli_not_signed_in messages in English and Spanish, so installed workers need no update. On macOS a worker renews a refused Keychain login and runs the agent once more, only when the refusal came before any tool call.",
       "severity": "must"
     },
     {
@@ -2058,13 +2068,13 @@
           "method": "POST",
           "path": "/api/nodes/{id}/claim",
           "auth": "worker_token",
-          "notes": "Select an eligible job under its owner, checking credentials, payment, availability and existing lease policy. Degraded workers and workers without the job's repo may claim but yield first; see degraded-worker-dispatch and multi-repo-worker. A lease includes the selected task with optional canonical model and speed_mode. Legacy workers receive compatible settings. A paused node or a paused fleet returns task null and does not take a new lease. An already running job may finish."
+          "notes": "Select an eligible job under its owner, checking credentials, payment, availability and existing lease policy. Degraded workers and workers without the job's repo may claim but yield first; see degraded-worker-dispatch and multi-repo-worker. Chats go first; see interactive-chats. A lease includes the selected task with optional canonical model and speed_mode. Legacy workers receive compatible settings. A paused node or a paused fleet returns task null and does not take a new lease. An already running job may finish."
         },
         {
           "method": "POST",
           "path": "/api/nodes/{id}/complete",
           "auth": "worker_token",
-          "notes": "Require the live lease, or one that expired in the last 24 hours while the job still waits unchanged. Manual recovery or revocation of the worker ends that right. Otherwise return 409. Preserve reported model identity and accept speed_mode in the resolved route alongside speed and work_type. Workers send bounded complete payloads: status, the full patch when it fits the transport cap, artifact metadata, and the same recent event window as the heartbeat. A failed complete is retried with bounded backoff without blocking new claims. The scheduler expires a running job whose lease is stale after a completion never arrives."
+          "notes": "Require the live lease, or one that expired in the last 24 hours while the job still waits unchanged. Manual recovery or revocation of the worker ends that right. Otherwise return 409. A job whose worker is signed out may return to waiting; see signed-out-worker. Preserve reported model identity and accept speed_mode in the resolved route alongside speed and work_type. Workers send bounded complete payloads: status, the full patch when it fits the transport cap, artifact metadata, and the same recent event window as the heartbeat. A failed complete is retried with bounded backoff without blocking new claims. The scheduler expires a running job whose lease is stale after a completion never arrives."
         },
         {
           "method": "POST",
@@ -2324,7 +2334,7 @@
           "method": "GET",
           "path": "/api/config",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. A node reads its configuration."
+          "notes": "Implemented in both runtimes. A node reads its configuration, in which every provider has a max_concurrency. It is max_jobs when none is saved. See interactive-chats."
         },
         {
           "method": "GET",

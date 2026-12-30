@@ -309,6 +309,7 @@ class RunTests(unittest.TestCase):
         for code, key in (
             ("import sys; sys.exit('OAuth session expired')", "cli_session_expired"),
             ("import sys; sys.exit('Not logged in')", "cli_not_signed_in"),
+            ("import sys; sys.exit('Login expired. Please run /login')", "cli_not_signed_in"),
             ("print('{\"failed\":1}'); raise SystemExit(1)", "cli_run_failed"),
         ):
             for language in ("es", "en", None):

@@ -313,18 +313,19 @@ def _keychain_login():
     return token, expires / 1000 if type(expires) in (int, float) else None
 
 
-def keychain_claude_token(refresh):
+def keychain_claude_token(refresh, refused=None):
     """Return the access token that macOS keeps in the Keychain for the host's Claude login, or None.
 
     A job home cannot read that entry, because Claude Code keys it to its configuration directory.
     Only the short-lived access token leaves the Keychain. Claude Code itself renews an expired login
     when refresh() runs it with the host's own home, so the host never loses its refresh token.
+    A token that Anthropic refused before it expired is renewed in the same way.
     """
     if sys.platform != "darwin" or os.environ.get("CLAUDE_CONFIG_DIR"):
         return None
 
     def usable(login):
-        return login and (login[1] is None or login[1] > time.time() + 60)
+        return login and login[0] != refused and (login[1] is None or login[1] > time.time() + 60)
 
     login = _keychain_login()
     if login and not usable(login):
