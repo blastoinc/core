@@ -90,6 +90,41 @@ class RunnerTests(RepoTestCase):
         self.assertFalse(runner.state.root.exists())
         self.assertEqual([job.task_id for job in runner.run(tasks, execute=True)], ["first", "last"])
         self.assertEqual(runner.state.load("last").depends_on, ["first"])
+    def test_a_timeout_keeps_the_unfinished_changes(self):
+        lock = "; import subprocess, time; subprocess.run(['git', 'add', 'tracked.txt']); " \
+               "open(subprocess.check_output(['git', 'rev-parse', '--git-path', 'index.lock'], text=True).strip(), 'w'); time.sleep(60)"
+        runner = self.runner({"a": agent(EDIT.strip() + lock)}, timeout_s=2)
+        [job] = runner.run([Task("T", "slow")], execute=True)
+        self.assertEqual((job.status, job.error), ("blocked", "timed out after 2s"))
+        self.assertEqual(job.changed_files, ["blob.bin", "sub/new file.txt", "tracked.txt"])
+        self.assertIn("+changed", Path(job.patch_path).read_text())
+        self.git("apply", "--check", job.patch_path)
+        self.assert_repo_untouched()
+        # Other failures save nothing, and a finished run without changes drops the old patch.
+        [failed] = self.runner({"a": agent(QUOTA.replace("usage limit reached", "boom"))}).run([Task("F", "x")], execute=True)
+        self.assertEqual((failed.status, failed.patch_path), ("blocked", None))
+        runner = self.runner({"a": agent("")})
+        done = runner.run_task(Task("T", "slow"), runner.resolve_ref(), threading.Event())
+        self.assertEqual((done.status, done.patch_path), ("review", None))
+        self.assertFalse((runner.state.job_dir("T") / "change.patch").exists())
+
+    def test_a_failed_fallback_keeps_the_unfinished_changes(self):
+        for name, fallback, status in (("empty", "import time; time.sleep(60)", "blocked"), ("done", "", "review")):
+            with self.subTest(name):
+                runner = self.runner({"a": agent(EDIT.strip() + "; import time; time.sleep(60)"), "b": agent(fallback)}, timeout_s=2)
+                [job] = runner.run([Task(name, "slow")], execute=True)
+                self.assertEqual((job.status, [a["provider"] for a in job.attempts]), (status, ["a", "b"]))
+                self.assertEqual(bool(job.patch_path), status == "blocked")
+                self.assertEqual((runner.state.job_dir(name) / "change.patch").exists(), status == "blocked")
+
+    def test_a_timeout_never_saves_a_known_secret(self):
+        runner = self.runner({"a": agent("import os, time; open('k', 'w').write(os.environ['SAMPLE_KEY']); time.sleep(60)")}, timeout_s=2)
+        secrets = runner.task_secrets({"SAMPLE_KEY": "sample-value-123"}, None, [])
+        with self.assertLogs(level="WARNING") as logs:
+            job = runner.run_task(Task("T", "x"), runner.resolve_ref(), threading.Event(), secrets=secrets)
+        self.assertEqual((job.status, job.error, job.patch_path), ("blocked", "timed out after 2s", None))
+        self.assertNotIn("sample-value-123", "".join(logs.output))
+
     def test_titles_survive_execution_and_legacy_records_load_without_writes(self):
         runner = self.runner({"a": agent(EDIT)})
         task = Task("T", "Use the original prompt.", title="Add export filters")

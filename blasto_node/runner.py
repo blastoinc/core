@@ -2,6 +2,7 @@
 
 import copy
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -597,12 +598,25 @@ class QueueRunner:
                 elif task.kind == "plan":
                     self.check(planner.write_tasks(output, job_dir / "tasks.json"))
                 elif sha:
-                    self._capture(worktree, sha, job_dir / "change.patch", record, secrets)
+                    if not self._capture(worktree, sha, job_dir / "change.patch", record, secrets):
+                        (job_dir / "change.patch").unlink(missing_ok=True)  # an earlier attempt may have left one
+                        record.changed_files, record.patch_path = [], None
                     if record.patch_path:
                         emit("diff", "change.patch", {"files": record.changed_files})
             else:
                 emit("error", result.error or result.outcome)
+                if result.timed_out and sha and task.kind == "code":
+                    self._keep_unfinished(worktree, sha, job_dir / "change.patch", record, secrets)
         return result
+
+    def _keep_unfinished(self, worktree, sha, patch_path, record, secrets):
+        """Save what a stopped agent changed. The task stays failed, and its next run can go on from there."""
+        try:
+            lock = worktree / os.fsdecode(_git(worktree, "rev-parse", "--git-path", "index.lock")).strip()
+            lock.unlink(missing_ok=True)  # git was stopped with the agent, and nobody else uses this worktree
+            self._capture(worktree, sha, patch_path, record, secrets)
+        except (OSError, ValueError, GitError) as exc:
+            logging.warning("Could not save the unfinished changes of %s: %s", record.task_id, secrets.clean(str(exc)))
 
     @contextmanager
     def _worktree(self, sha: str) -> Iterator[Path]:
@@ -636,8 +650,8 @@ class QueueRunner:
             yield path
 
     @staticmethod
-    def _capture(worktree: Path, sha: str, patch_path: Path, record: JobRecord, secrets: TaskSecrets) -> None:
-        """Save everything that differs from sha, including commits the agent made."""
+    def _capture(worktree: Path, sha: str, patch_path: Path, record: JobRecord, secrets: TaskSecrets) -> bool:
+        """Save everything that differs from sha, including commits the agent made. Return whether anything does."""
         _git(worktree, "add", "--all")
         # Plumbing, so user settings such as diff.noprefix cannot alter the patch.
         diff = ("diff-index", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames")
@@ -650,3 +664,4 @@ class QueueRunner:
             record.changed_files = [os.fsdecode(n) for n in names.split(b"\0") if n]
             patch_path.write_bytes(patch)
             record.patch_path = str(patch_path)
+        return bool(names)

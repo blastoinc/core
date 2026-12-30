@@ -326,6 +326,11 @@
       "severity": "must"
     },
     {
+      "id": "unfinished-work",
+      "rule": "When a code task in a git checkout reaches the time limit, the worker saves its changes as the job patch and in its last checkpoint. The job stays blocked and no pull request is opened. A patch that contains a known secret is not saved. Submitting a task with continue_from gives it that checkpoint. A continuing task can read the earlier checkpoint while it runs but never write it. A later provider that also fails keeps the patch unless it saves its own changes. A later run that finishes replaces it, also when it changed nothing.",
+      "severity": "must"
+    },
+    {
       "id": "new-user-vibe-role",
       "rule": "A new Core member or admin gets vibe_role developer when the request names no Vibe role in vibe_role or apps.vibe. Core viewers, users with Core role none and users created by single sign-on start with none. The default applies only at creation and never changes an existing user. The dashboard form suggests the same role.",
       "severity": "must"
@@ -804,6 +809,11 @@
             "serial": {
               "type": "boolean",
               "required": false
+            },
+            "continue_from": {
+              "type": "string",
+              "required": false,
+              "description": "ID of an earlier task in the same project. If that task is blocked and belongs to the same user and bot, the new task gets its last checkpoint, with any unfinished changes. Otherwise it is ignored. Applies to a single task, not to a tasks array."
             },
             "depends_on": {
               "type": "array",
@@ -2281,7 +2291,7 @@
           "method": "GET",
           "path": "/api/state/checkpoints/{id}/latest",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Returns the latest checkpoint for a scope."
+          "notes": "Implemented. Returns the latest checkpoint for a scope. A node may read the scope of its running task and of the blocked task that it continues."
         },
         {
           "method": "GET",
