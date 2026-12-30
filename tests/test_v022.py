@@ -390,6 +390,14 @@ class ProjectTests(RepoTestCase):
             self.assertEqual(self.api("license/status"), free)
             for path in ("activate", "redeem"):
                 self.assertEqual(self.api("license/" + path, dict(license_key=secret, code=secret)), free)
+                # The body is never parsed, so it does not matter what it holds.
+                for kind, body in (("text/plain", secret), ("application/json", "{" + secret)):
+                    with contextlib.closing(HTTPConnection(urlsplit(self.url).netloc, timeout=3)) as conn:
+                        conn.request("POST", "/api/license/" + path, body,
+                                     {"Authorization": "Bearer offline-test", "Content-Type": kind})
+                        response = conn.getresponse()
+                        self.assertEqual((response.status, response.reason), (200, "OK"))
+                        self.assertEqual(json.loads(response.read()), free)
             self.request("/api/license/other", admin=True, status=404)
             for number in range(30):  # more than the old free plan allowed at once
                 self.api("tasks/submit", dict(id=f"job-{number}", prompt="work"))

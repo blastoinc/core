@@ -527,6 +527,13 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             path = self.path.partition("?")[0]
             try:
                 size = int(self.headers.get("Content-Length", 0))
+                if path.startswith("/api/license/"):
+                    # An older app sends a key here. It is thrown away without parsing. Left on the connection, it could
+                    # reset it before the app gets its answer.
+                    left = min(size, 16000000)
+                    while left > 0 and (part := self.rfile.read(min(left, 65536))):
+                        left -= len(part)
+                    return self.route({})
                 if (path in ("/auth/setup", "/api/auth/password") and 0 < size <= 65536
                         and self.headers.get_content_type() == "application/x-www-form-urlencoded"):
                     from urllib.parse import parse_qsl
