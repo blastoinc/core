@@ -256,16 +256,17 @@ export async function appCaller(c: Pick<Context, "fleet" | "access">, route: str
 }
 
 /**
- * The person behind an app's own request to the AI route: the app proves its client secret and names a live session.
- * resolve() checks the user, their role in that app and the MFA policy, as it does for introspection.
+ * The person behind an app's own request to the AI route or, for Blasto Vibe, to the routes of its Coding page: the app
+ * proves its client secret and names a live session. resolve() checks the user, their role in that app and the MFA
+ * policy, as it does for introspection.
  */
-export async function clientCaller(c: Pick<Context, "fleet" | "access" | "env">, request: Request):
+export async function clientCaller(c: Pick<Context, "fleet" | "access" | "env">, route: string, request: Request):
   Promise<{ caller: Caller; app: string } | null> {
   const calling = await callingClient({ ...c, service: false } as Context, request, {})
   const app = calling?.client?.app
   const found = app ? resolve(c, request.headers.get("X-Blasto-Session"), app) : null
-  // Blasto decides whether the client and the session may act together.
-  const allowed = allows("aiCaller", { proven: !!calling?.proven, app, session: !!found })
+  // Blasto decides whether the client and the session may act together on this route.
+  const allowed = allows("clientCaller", { proven: !!calling?.proven, app, session: !!found, route })
   return allowed && found && app ? { caller: { user: found.user, kind: "app" }, app } : null
 }
 

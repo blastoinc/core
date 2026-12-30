@@ -644,17 +644,40 @@ def app_caller(s, method, path, authorization):
     return access.Caller(found[0], "app") if found else None
 
 
-def client_caller(s, authorization, sid):
-    """Return the person behind an app's own request to the AI route and the app's ID, or None.
+# The requests Blasto Vibe sends to Core for its Coding page. A star is one ID.
+# Keep in sync with vibeRoutes in cloudflare/blasto/auth.blasto.
+_VIBE_ROUTES = [re.compile(route.replace("*", "[^/]+").replace(" ", " /api/")) for route in (
+    "GET projects", "POST projects", "PUT projects/*", "GET state", "POST control", "POST tasks/submit", "GET jobs/*",
+    "POST jobs/*/pause", "POST jobs/*/resume", "POST jobs/*/stop", "POST jobs/*/delete", "POST jobs/*/answer",
+    "POST jobs/*/append", "POST review", "GET connections", "GET ai/models", "GET profile/chat",
+    "GET github/repos", "POST github/repos", "GET github/files", "GET github/pulls", "POST github/pulls/link",
+    "POST github/pulls/merge", "POST nodes/tokens", "POST nodes/model-server", "POST nodes/container",
+    "POST nodes/*/revoke", "POST nodes/*/pause", "POST nodes/*/resume", "POST nodes/*/delete", "DELETE nodes/*",
+    "POST workers/*/recover", "GET browser/sessions", "GET browser/sessions/*/stream", "POST browser/sessions/*/control",
+    "POST browser/sessions/*/action", "GET workspaces", "DELETE workspaces/*", "GET v1/schedules", "POST v1/schedules",
+    "PATCH v1/schedules/*", "DELETE v1/schedules/*", "GET v1/schedules/*/runs", "POST v1/schedules/*/pause",
+    "POST v1/schedules/*/resume", "POST v1/schedules/*/run", "GET trust/kill-switch", "POST trust/kill-switch/pause",
+    "POST trust/kill-switch/resume", "POST trust/approvals/*/approve", "POST trust/approvals/*/deny")]
 
-    The app proves its client secret and names a live session. _resolve checks the user, their role in that app and
-    the MFA policy, as it does for introspection. Keep in sync with clientCaller in cloudflare/src/idp.ts.
+
+def _vibe_route(method, path):
+    return len(path) <= 1000 and any(route.fullmatch(f"{method} {path}") for route in _VIBE_ROUTES)
+
+
+def client_caller(s, method, path, authorization, sid):
+    """Return the person behind an app's own request and the app's ID, or None.
+
+    Any app may ask the AI route, which decides itself what it answers. Blasto Vibe may also use the routes of its
+    Coding page. The app proves its client secret and names a live session. _resolve checks the user, their role in
+    that app and the MFA policy, as it does for introspection. The user's permissions still apply.
+    Keep in sync with clientCaller in cloudflare/blasto/auth.blasto.
     """
-    if not re.match(r"Basic ", authorization, re.IGNORECASE):
+    ai, vibe = (method, path) == ("POST", "/api/v1/ai/route"), _vibe_route(method, path)
+    if not sid or not (ai or vibe) or not re.match(r"Basic ", authorization, re.IGNORECASE):
         return None
     c = Context(s, "", "en", False, None, None, "", "")
     client, proven = _calling_client(c, authorization, {}) or (None, False)
-    found = _resolve(c, sid, client["app"]) if proven and client else None
+    found = _resolve(c, sid, client["app"]) if proven and client and (ai or client["app"] == "vibe") else None
     return (access.Caller(found[1], "app"), client["app"]) if found else None
 
 

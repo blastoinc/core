@@ -431,6 +431,11 @@
       "rule": "In both runtimes Core accepts the access token it gave Blasto Forge Desktop (quick-desktop) on GET /api/ai/models, POST /api/tasks/submit, GET /api/jobs/{id}, POST /api/jobs/{id}/append, GET /api/github/repos, POST /api/github/repos, GET /api/github/app and POST /api/connectors/oauth/github/start, and acts as that user. The token must be unexpired, its session must be live, and its user must be active, still allowed in Core and past any required MFA. The user's Core permissions, projects, license and safety policy apply as they do in a browser session. Tokens of every other app, ID tokens and refresh tokens are refused there with 401. Only an owner may start a GitHub connection, and finishing one needs a browser session. Every other job action, connector, setting and user route refuses Forge's token too."
     },
     {
+      "id": "vibe-coding-session",
+      "severity": "must",
+      "rule": "In both runtimes Core accepts requests from Blasto Vibe's server for the person signed in to Vibe, on the routes of Vibe's Coding page only: projects, state, control, tasks/submit, jobs, review, connections (GET), ai/models, profile/chat (GET), github repos, files and pulls, nodes, workers/{worker}/recover, browser/sessions, workspaces, v1/schedules, trust/kill-switch and approving or denying a trust approval. The exact list is vibeRoutes in cloudflare/blasto/auth.blasto. Vibe proves the confidential client secret of a client of the vibe app with HTTP Basic and names a live Core session in X-Blasto-Session. The user must be active, still allowed in Vibe and past any required MFA. X-Blasto-User-Id is ignored. The user's Core permissions, projects, license and safety policy apply as they do in a browser session. Other apps, public clients, ended sessions and every other route get 401. Personal tokens keep working."
+    },
+    {
       "id": "app-sign-out",
       "severity": "must",
       "rule": "Every app session belongs to one Core session. Signing out, revoking a session, deactivating or deleting a user, or changing a password ends that session with its codes and refresh tokens, and Core sends a signed back-channel logout to registered apps. Passwords, salts, signing keys, client secrets and raw grants are never returned or logged. A new client secret is shown once."
