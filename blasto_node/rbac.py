@@ -5,7 +5,9 @@ import re
 
 OWNER_ID = "owner"  # the account that signs in to the dashboard
 
-_CORE = ("tasks:read", "tasks:write", "settings:read", "settings:write", "fleet:manage", "users:manage", "mfa:policy")
+# Members set up connections of their own. Every connection stays private to the user who added it.
+_CORE = ("tasks:read", "tasks:write", "settings:read", "connections:manage", "settings:write", "fleet:manage", "users:manage",
+         "mfa:policy")
 _VIBE = ("vibe:read", "vibe:chat", "vibe:code", "vibe:admin")
 _BOTS = ("bots:read", "bots:chat", "bots:manage", "bots:admin")
 _PULSE = ("pulse:read", "pulse:research", "pulse:manage", "pulse:admin")
@@ -13,7 +15,7 @@ _COMMAND = ("command_center:read", "command_center:operate", "command_center:man
 _OPERATE = ("admin:read", "admin:operate", "admin:manage", "admin:admin")
 _PROJECT = ("project:read", "project:write", "project:approve", "project:manage")
 PERMISSIONS = (*_CORE, *_VIBE, *_PROJECT)
-CORE_ROLES = {"owner": _CORE, "admin": _CORE[:6], "member": _CORE[:3], "viewer": _CORE[:1], "none": ()}
+CORE_ROLES = {"owner": _CORE, "admin": _CORE[:7], "member": _CORE[:4], "viewer": _CORE[:1], "none": ()}
 VIBE_ROLES = {"admin": _VIBE, "developer": _VIBE[:3], "viewer": _VIBE[:1], "none": ()}
 PROJECT_ROLES = {"owner": _PROJECT, "maintainer": _PROJECT[:3], "contributor": _PROJECT[:2], "viewer": _PROJECT[:1]}
 # The roles of every canonical app, highest first. Only owners get the operator app, admin, without a grant.

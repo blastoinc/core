@@ -26,11 +26,13 @@ class PermissionTests(unittest.TestCase):
             (person("a", "admin"), "mfa:policy", None, False),
             (person("a", "admin"), "project:manage", "any", True),
             (member, "tasks:write", None, True),
+            (member, "connections:manage", None, True),
             (member, "settings:write", None, False),
             (member, "project:write", "web", True),
             (member, "project:approve", "web", False),
             (member, "project:read", "other", False),
             (member, "project:read", None, False),
+            (person("v", "viewer"), "connections:manage", None, False),
             (person("v", "viewer", vibe_role="developer"), "vibe:code", None, True),
             (person("v", "viewer", vibe_role="developer"), "vibe:admin", None, False),
             (person("x", "owner", active=False), "tasks:read", None, False),
@@ -212,7 +214,8 @@ class UserApiTests(RepoTestCase):
         self.api("connections/context?project=demo", token=token)
         config = self.api("config")["config"]
         for path, data, method in (
-            ("config", config, "PUT"), ("voice-models", {}, "PUT"), ("connections", None, None), ("users", None, None),
+            ("config", config, "PUT"), ("voice-models", {}, "PUT"), ("connectors/shares", None, None),
+            ("connectors/1password/status", None, None), ("secrets/match?domain=example.org", None, None), ("users", None, None),
             ("users/owner", None, None), ("users/sam", {"core_role": "owner"}, "PATCH"), ("users/sam/token", {}, None),
             ("nodes/tokens", {}, None), ("control", {"action": "pause"}, None), ("mfa/policy", {}, "PUT"),
             ("projects/demo?project=demo", {"name": "X"}, "PUT"), ("update", {}, None),
@@ -222,11 +225,33 @@ class UserApiTests(RepoTestCase):
                 self.rejected(403, path, data, token, method)
         self.assertEqual(self.api("users/sam", token=token)["id"], "sam")
 
+    def test_member_manages_only_their_own_connections(self):
+        sam, kim = self.user("sam"), self.user("kim")
+        github = dict(provider="github", account_label="Mine", token="sam-sample")
+        saved = self.api("connections", github, sam)["id"]
+        self.api("connections", dict(provider="custom", name="DB_URL", value="sam-database"), sam)
+        account = self.api("connectors/accounts", dict(provider="gitlab", credentials={"token": "sam-gitlab"}), sam)["account"]["id"]
+        self.assertEqual(len(self.api("connections", token=sam)["connections"]), 2)
+        self.assertEqual([a["id"] for a in self.api("connectors/accounts", token=sam)["accounts"]], [account])
+        self.assertTrue(self.api("connectors/providers", token=sam)["providers"])
+        for other in (kim, "offline-test"):  # Another member and the owner.
+            with self.subTest(other=other == kim and "member" or "owner"):
+                self.assertEqual(self.api("connections", token=other)["connections"], [])
+                self.assertEqual(self.api("connectors/accounts", token=other)["accounts"], [])
+                self.rejected(404, "connections/" + saved, None, other, "DELETE")
+                self.rejected(400, "connectors/accounts/" + account, None, other, "DELETE")
+        self.api("connections/" + saved, {"account_label": "Work"}, sam, "PATCH")
+        self.api("connections/" + saved, token=sam, method="DELETE")
+        self.api("connectors/accounts/" + account, token=sam, method="DELETE")
+        self.assertEqual(self.api("connectors/accounts", token=sam)["accounts"], [])
+
     def test_viewer_cannot_write(self):
         token = self.user("vic", core_role="viewer", projects={"demo": "owner"})
         self.api("state?project=demo", token=token)
         self.rejected(403, "tasks/submit?project=demo", {"spec": "x"}, token)
         self.rejected(403, "config", None, token)
+        for path in ("connections", "secrets", "connectors/accounts", "connectors/providers"):
+            self.rejected(403, path, None, token)
 
     def test_admin_cannot_touch_owners(self):
         token = self.user("ada", core_role="admin")
