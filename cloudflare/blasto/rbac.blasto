@@ -284,6 +284,14 @@ export function userRecord(value: string): string {
     return "";
 }
 
+/// The Vibe role of a new user when the request names none: developer for a Core member or admin.
+/// Empty keeps the request as it is.
+export function newVibeRole(value: string): string {
+    const m = parsed(value);
+    const core = text(m, "/core_role");
+    return !yes(m, "/given") && (core === "member" || core === "admin") ? "developer" : "";
+}
+
 /// Every role a user has on a project is a known one. The host confirms that the projects exist.
 // A missing grant preserves pre-existing installations. An explicit list is closed.
 export function nodeAccess(value: string): boolean {

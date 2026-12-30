@@ -298,6 +298,24 @@ test("Dashboard opens on system configuration without coding requests", () => {
   assert.ok(!posts.some(({ path }) => path === "/api/tasks/submit" || path === "/api/control"))
 })
 
+test("The user form suggests a Vibe role that follows the Core role", () => {
+  const ui = dashboard(script)
+  const list = (...names) => Object.fromEntries(names.map(name => [name, []]))
+  runInNewContext("roles=" + JSON.stringify({ core: list("owner", "admin", "member", "viewer", "none"),
+    vibe: list("admin", "developer", "viewer", "none"), project: {}, apps: {} }), ui.context)
+  ui.context.checkboxes = () => {}
+  ui.userDialog.showModal = () => {}
+  const pick = role => { ui.userCore.value = role; ui.userCore.onchange(); return ui.userVibe.value }
+  ui.newUser.onclick()
+  assert.deepEqual([ui.userCore.value, ui.userVibe.value], ["member", "developer"])
+  assert.deepEqual(["viewer", "admin", "none", "member"].map(pick), ["none", "developer", "none", "developer"])
+  ui.userVibe.value = "viewer" // A choice made by hand stays.
+  assert.equal(pick("admin"), "viewer")
+  ui.context.openUser({ id: "pat", username: "pat", core_role: "member", vibe_role: "none", apps: {}, projects: {} })
+  assert.equal(ui.userVibe.value, "none")
+  assert.equal(pick("admin"), "none")
+})
+
 test("Schedule form saves the chosen project once", async () => {
   const ui = dashboard(script)
   ui.scheduleNew.onclick()

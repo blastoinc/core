@@ -2560,6 +2560,7 @@ function userRow(u){
   const remove=async()=>{await api(path,undefined,'DELETE');await finish(t('user_removed'))}
   rowAction(row,t('remove'),remove,'btn-danger',{ask:()=>confirmDanger(t('remove_alt')+userTitle(u)+'?',t('remove'))})
 }
+const newVibeRole=()=>['member','admin'].includes($('userCore').value)?'developer':'none'
 function openUser(u=null){
   editingUser=u
   const mode=$('nodeMode'), choices=$('nodeChoices'), grant=u?.node_access??'all'
@@ -2578,7 +2579,10 @@ function openUser(u=null){
   $('userEmail').value=u?.email||'';$('userName').value=u?.username||'';$('userDisplay').value=u?.display_name||''
   $('userCore').replaceChildren(...Object.keys(roles.core).map(r=>new Option(r,r)))
   $('userVibe').replaceChildren(...Object.keys(roles.vibe).map(r=>new Option(r,r)))
-  $('userCore').value=u?.core_role||'member';$('userVibe').value=u?.vibe_role||'none'
+  $('userCore').value=u?.core_role||'member';$('userVibe').value=u?.vibe_role||newVibeRole()
+  // A new user's Vibe role follows the Core role until someone picks another one.
+  let suggested=$('userVibe').value
+  $('userCore').onchange=()=>{if(!u&&$('userVibe').value===suggested)$('userVibe').value=suggested=newVibeRole()}
   $('userActive').checked=u?.active??true
   // The sign-in owner always keeps full access. Its username is set under Auth & Security.
   $('userName').disabled=$('userCore').disabled=$('userVibe').disabled=$('userActive').disabled=u?.id==='owner'

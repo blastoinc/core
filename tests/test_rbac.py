@@ -142,7 +142,7 @@ class UserApiTests(RepoTestCase):
         self.assertEqual((owner["id"], owner["core_role"], owner["active"]), ("owner", "owner", True))
         self.assertEqual({app: owner["apps"][app]["role"] for app in rbac.OWNER_APP_ROLES}, rbac.OWNER_APP_ROLES)
         user = self.api("users", {"email": "sam@example.org", "projects": {"demo": "viewer"}})
-        self.assertEqual((user["core_role"], user["vibe_role"], user["mfa_methods"]), ("member", "none", []))
+        self.assertEqual((user["core_role"], user["vibe_role"], user["mfa_methods"]), ("member", "developer", []))
         path = "users/" + user["id"]
         changed = self.api(path, {"display_name": "Sam", "vibe_role": "developer"}, method="PATCH")
         self.assertEqual(changed["email"], "sam@example.org")
@@ -156,6 +156,26 @@ class UserApiTests(RepoTestCase):
         self.api(path, method="DELETE")
         self.rejected(404, path)
         self.assertEqual(len(self.api("users")["users"]), 1)
+
+    def test_new_users_can_use_vibe(self):
+        def role(name, token="offline-test", **fields):
+            user = self.api("users", {"id": name, "username": name, **fields}, token)
+            self.assertEqual(user["apps"]["vibe"]["role"], user["vibe_role"])
+            return user["vibe_role"]
+
+        self.assertEqual(role("sam"), "developer")
+        for permission, allowed in (("vibe:code", True), ("vibe:admin", False)):
+            found = self.api("rbac/check", {"user_id": "sam", "app": "vibe", "permission": permission})
+            self.assertEqual(found["allowed"], allowed)
+        self.assertEqual(role("ada", core_role="admin"), "developer")
+        self.assertEqual(role("vic", core_role="viewer"), "none")
+        self.assertEqual(role("val", apps={"core": {"role": "viewer"}}), "none")
+        self.assertEqual(role("nia", core_role="none"), "none")
+        # The request's own choice wins, and a later change does not bring the default back.
+        self.assertEqual(role("kim", vibe_role="none"), "none")
+        self.assertEqual(role("pat", apps={"vibe": {"role": "viewer"}}), "viewer")
+        self.assertEqual(self.api("users/kim", {"display_name": "Kim"}, method="PATCH")["vibe_role"], "none")
+        self.assertEqual(role("one", self.api("users/ada/token", {})["token"]), "developer")
 
     def test_owner_guard(self):
         self.rejected(409, "users/owner", None, "offline-test", "DELETE")
