@@ -425,8 +425,6 @@ const quote = text => text.replaceAll("&", "&amp;").replaceAll('"', "&quot;")
 const user = { id: "ann", username: "Ann", email: null, core_role: "member", vibe_role: "none", active: true, projects: {}, apps: {} }
 const idle = { policy: { channel: "stable", rollout_paused: false }, workers: [],
   rollout: { state: "idle", wave_count: 1, channels: {} }, breaker: { enabled: true, state: "closed", samples: 0 } }
-const schedule = next => ({ id: "s", name: "Tidy", project: "default", status: "active", source: { kind: "core" }, last_run: null,
-  trigger: { kind: "daily", time: "09:00", timezone: "UTC" }, next_run_at: new Date(Date.now() + next).toISOString() })
 const answers = {
   "app-switcher": { switcher: { entitled_apps: apps } },
   projects: { projects: [{ id: "default", name: "Default" }] },
@@ -441,7 +439,6 @@ const answers = {
   connections: { connections: [] },
   "updates/status": idle,
   "health/fleet": { events: [] },
-  "v1/schedules": { schedules: [] },
   "update/check": { current_version: "1", latest_version: "1" },
   "update/status": { state: "idle", message: "" },
   "update/stack": { known: false },
@@ -572,7 +569,7 @@ test("Dashboard updates an installed stack and keeps looking while Core restarts
 })
 
 test("Dashboard polls sooner during a change, never twice at once and never while hidden", async t => {
-  const { open, paths, release, finish, pass, look, waiting } = await dashboard(t)
+  const { open, paths, finish, pass, look, waiting } = await dashboard(t)
   await finish()
   const soon = { "updates/status": { ...idle, rollout: { ...idle.rollout, state: "rolling" } } }
   const reads = () => paths().filter(path => path === "updates/status").length
@@ -593,16 +590,6 @@ test("Dashboard polls sooner during a change, never twice at once and never whil
   await finish()
   await pass()
   assert.equal(reads(), 0)
-  // A schedule that runs within a minute counts as a change.
-  for (const [next, count] of [[30_000, 1], [3_600_000, 0]]) {
-    open("schedules")
-    await release({ "v1/schedules": { schedules: [schedule(next)] } })
-    await pass()
-    assert.equal(paths().filter(path => path === "v1/schedules").length, count, String(next))
-    await finish()
-    // Leave the page, so the next case starts from an idle count.
-    open("general")
-  }
 })
 
 test("Dashboard puts the voice switch back when saving fails", async t => {

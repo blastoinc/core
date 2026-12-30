@@ -332,26 +332,6 @@ test("Only owners see and load sharing, vault, 1Password and remote sessions", a
   }
 })
 
-test("Schedule form saves the chosen project once", async () => {
-  const ui = dashboard(script)
-  ui.scheduleNew.onclick()
-  ui.scheduleName.value = "Nightly"
-  ui.schedulePrompt.value = "Run the tests"
-  ui.scheduleKind.value = "daily"
-  ui.scheduleTime.value = "09:00"
-  ui.scheduleProject.value = "store"
-  const pending = ui.scheduleForm.onsubmit({ preventDefault() {} })
-  assert.equal(ui.scheduleSave.disabled, true)
-  const [post, ...others] = ui.posts.filter(({ path }) => path === "/api/v1/schedules")
-  assert.equal(others.length, 0)
-  assert.deepEqual(post.body, { name: "Nightly", task: { prompt: "Run the tests" }, project: "store",
-    trigger: { kind: "daily", time: "09:00", timezone: ui.scheduleZone.value || "UTC" } })
-  post.resolve(Response.json({}, { status: 400 }))
-  await pending
-  assert.equal(ui.scheduleError.textContent, en.schedule_invalid)
-  assert.equal(ui.scheduleSave.disabled, false)
-})
-
 test("Asks in the kit's dialog before it acts, and saying no sends nothing", async () => {
   assert.doesNotMatch(script, /(?<![\w.$])(?:window\.)?(?:confirm|prompt|alert)\(/)
   const ui = dashboard(script), asked = []
@@ -426,6 +406,6 @@ test("Asks before it sends an email from a shared account", async () => {
 
 test("every delete, removal and revoke uses the red dialog with its own button label", () => {
   assert.deepEqual([...script.matchAll(/confirmDanger\(t\('(\w+)'.*?,t\('(\w+)'\)\)/g)].map(match => match.slice(1)), [
-    ["schedule_delete", "delete_alt"], ["confirm_credentials", "delete_alt"], ["remove_alt", "remove"], ["idp_revoke_confirm", "idp_revoke"],
+    ["confirm_credentials", "delete_alt"], ["remove_alt", "remove"], ["idp_revoke_confirm", "idp_revoke"],
     ["rotate_the_api_token_the_current", "rotate_token"], ["revoke_the_api_token_of", "revoke_token"], ["remove_alt", "remove"], ["remove_alt", "remove"]])
 })

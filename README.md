@@ -6,7 +6,7 @@ To install Blasto, use the [Blasto stack installer](https://github.com/blastoinc
 
 **Overall system configuration for Blasto, plus the job engine and worker fleet that run coding agents across your repositories.**
 
-Use the Core dashboard to configure sign-in, users and access, connections and secrets, storage, email, licensing, updates, schedules and guardrails. **Machines** lists the computers that run jobs for Blasto Vibe and Blasto Bots. Coding work is in the **Coding** area of Blasto Vibe and projects are in its **Settings**. Core still runs the jobs and keeps every API, the worker protocol and the CLI.
+Use the Core dashboard to configure sign-in, users and access, connections and secrets, storage, email, licensing, updates and guardrails. **Machines** lists the computers that run jobs for Blasto Vibe and Blasto Bots. Coding work is in the **Coding** area of Blasto Vibe and projects are in its **Settings**. Core still runs the jobs and keeps every API, the worker protocol and the CLI.
 
 **[Start here · Setup walkthrough, architecture, email and mobile pairing](docs/SETUP.md)**
 
