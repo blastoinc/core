@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from blasto_node.i18n import t
 from blasto_node.job_home import is_temporary_path, persist_cli_logins
 from blasto_node.models import ProviderConfig
 from blasto_node.providers.base import TaskSecrets
@@ -265,6 +266,55 @@ class IsolatedCliHomeTests(unittest.TestCase):
                 self._keychain(login)
                 payload, _ = self._run(ClaudeProvider(ProviderConfig("claude")))
                 self.assertFalse(payload["claude_env_login"])
+
+    # Like Claude Code: a refused login ends the run before the agent does anything.
+    REFUSE = """
+import json, os, sys
+from pathlib import Path
+token = os.environ["CLAUDE_CODE_OAUTH_TOKEN"]
+with open(sys.argv[1], "a") as log:
+    log.write(token[::-1] + " ")
+if token.startswith("old"):
+    if sys.argv[2] == "worked":
+        print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash"}]}}))
+    print(json.dumps({"type": "result", "result": "Failed to authenticate. API Error: 401 OAuth token has been revoked."}))
+    sys.exit(1)
+print(json.dumps({"type": "result", "result": "Hello"}))
+"""
+
+    def _refused(self, *logins, worked="", stream=True):
+        """Run a job whose first token is refused. Return its result, the tokens it used and the renewals."""
+        log = self.host / "tokens"
+        log.unlink(missing_ok=True)
+        calls = self._keychain(*logins)
+        provider = ClaudeProvider(ProviderConfig("claude", options={"stream_json": stream}))
+        command = [sys.executable, "-c", self.REFUSE, str(log), worked]
+        with patch.object(provider, "build_command", return_value=command):
+            result = provider.with_secrets(self._secrets("owner", True)).run("hello", self.work)
+        renewals = [options for args, options in calls if args[0] == "claude"]
+        return result, [token[::-1] for token in log.read_text().split()], renewals
+
+    def test_refused_keychain_login_is_renewed_once(self):
+        old, new = self._login("old-access", 3600), self._login("new-access", 3600)
+        result, tokens, renewals = self._refused(old, old, old, new)
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(tokens, ["old-access", "new-access"])
+        self.assertEqual([options["env"]["HOME"] for options in renewals], [str(self.host)])
+        self.assertNotIn("CLAUDE_CONFIG_DIR", renewals[0]["env"])
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", renewals[0]["env"])
+
+    def test_refused_keychain_login_that_someone_else_renewed_is_read_again(self):
+        result, tokens, renewals = self._refused(self._login("old-access", 3600), self._login("new-access", 3600))
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual((tokens, renewals), (["old-access", "new-access"], []))
+
+    def test_refused_login_ends_the_job_when_a_second_run_cannot_help(self):
+        old, new = self._login("old-access", 3600), self._login("new-access", 3600)
+        for name, logins, options in (("not renewed", [old], {}), ("work was done", [old, new], {"worked": "worked"}),
+                                      ("work is unknown", [old, new], {"stream": False})):
+            with self.subTest(name):
+                result, tokens, _ = self._refused(*logins, **options)
+                self.assertEqual((result.error, tokens), (t("cli_session_expired"), ["old-access"]))
 
     def test_token_of_the_worker_wins_over_the_keychain(self):
         calls = self._keychain(self._login("keychain-access", 3600))
