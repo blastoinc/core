@@ -81,7 +81,16 @@ def parse_line(line):
         return [("stdout", line, {})]
 
 
+def _messages(stdout):
+    return [(text, data) for line in stdout.splitlines() for kind, text, data in parse_line(line)
+            if kind in ("message", "result") and isinstance(text, str)]
+
+
 def final_text(stdout):
-    messages = [text for line in stdout.splitlines() for kind, text, _ in parse_line(line)
-                if kind in ("message", "result") and isinstance(text, str)]
-    return messages[-1] if messages else stdout
+    messages = _messages(stdout)
+    return messages[-1][0] if messages else stdout
+
+
+def final_message(stdout):
+    """The last message of an agent with structured output, or nothing. A result without text only has its type."""
+    return next((text for text, data in reversed(_messages(stdout)) if text != data.get("type")), "")

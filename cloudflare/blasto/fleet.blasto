@@ -254,8 +254,8 @@ export function controlText(value: string): string {
     return whole(m, "/text", 0) > 0 ? "add" : "invalid";
 }
 
-/// Whether the patch and activity of a job leave the state that every request loads: "move", "later" when this
-/// batch is full, or "keep". Only a finished job moves, and never one that may still get a late result. Up to
+/// Whether the patch, activity and reply of a job leave the state that every request loads: "move", "later" when
+/// this batch is full, or "keep". Only a finished job moves, and never one that may still get a late result. Up to
 /// 2,000 characters are cheaper to keep. A batch ends once it holds 4 million characters.
 export function archiveJob(value: string): string {
     const d = parsed(value);

@@ -512,6 +512,8 @@ need a repository are blocked with an error that says how to fix it.
 
 Each provider starts in its own detached worktree. A `code` job saves `change.patch` if
 anything changed. Chat, voice and bot turns also save the model's reply as `report.md`.
+Other `code` jobs do so when the agent has structured output, as Claude and Codex do. Core keeps
+up to 32,000 characters of that reply and returns it as the job's `report`.
 A `research` job asks for findings, evidence, risks and recommendations in `report.md`,
 falling back to stdout. A `plan` job returns a JSON task array on stdout.
 The runner checks the schema, IDs and kinds, then saves `tasks.json` in the job directory.
