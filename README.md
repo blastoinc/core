@@ -1372,7 +1372,7 @@ registry to `QueueRunner`.
 python -m unittest discover -s tests -v
 ```
 
-The tests are offline and use fake agents. See the [commercial license](LICENSE).
+The tests are offline and use fake agents. Blasto Core uses the [MIT license](LICENSE).
 
 ### Help & Docs
 

@@ -1,24 +1,21 @@
-Blasto Inc Commercial Software License
-Copyright (c) 2026 Blasto Inc. All rights reserved.
+MIT License
 
-Blasto Inc grants the customer a limited, nonexclusive, nontransferable
-right to install and use this software for its internal operations during
-the term of a valid Blasto license, within the scope of its subscription
-or authorized trial. A separate written agreement with Blasto Inc governs
-to the extent of any conflict.
+Copyright (c) 2026 Blasto Inc.
 
-Redistribution, publication, sublicensing, resale, rental, and provision
-of the software to third parties as a hosted service are prohibited
-without prior written permission from Blasto Inc. Customers may make
-reasonable backup copies. Customers may not circumvent license checks or
-remove proprietary notices. All rights remain with Blasto Inc and its
-licensors except those expressly granted here.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-Upon expiration or termination, use must stop except as necessary to
-renew or retrieve customer data. Customers retain ownership of their data.
-Third-party components remain subject to their respective licenses.
-This license does not revoke rights granted under earlier releases.
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
 
-To the extent permitted by law, this software is provided as is, without
-warranty of any kind. Blasto Inc disclaims liability for indirect,
-incidental, special, or consequential damages.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

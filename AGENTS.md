@@ -85,7 +85,7 @@ Blasto Core is free. Never add a license key, plan, trial, plan cap, check-in, a
 - Keep the rate limits, the usage budgets an owner sets, Trust & Guardrails and context limits.
 - Read [Self-hosting](docs/self-hosting.md) before changing packaging or worker pairing. Compose must start with no settings except the secret key that `install.sh` creates. Keep worker credentials out of task processes.
 - Publish `ghcr.io/blastoinc/core` and `ghcr.io/blastoinc/core-worker` only with the manual `release-image.yml` workflow. Downloads and new versions come from GitHub. Bugs and feature requests go to https://github.com/blastoinc/bugs.
-- Say "free" in copy and name no license. Where cost comes up, say once that model providers, Cloudflare or a MySQL host may still charge.
+- Say "free" in copy. The code uses the MIT license in [LICENSE](LICENSE). Where cost comes up, say once that model providers, Cloudflare or a MySQL host may still charge.
 
 ## Compiled-only distribution
 
