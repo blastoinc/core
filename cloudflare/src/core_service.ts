@@ -204,8 +204,8 @@ export class CoreService {
       const mfaToken = request.headers.get("X-Blasto-MFA") || request.headers.get("X-Foreman-MFA")
         || cookie(request, MFA_COOKIE) || cookie(request, "foreman_mfa")
       const verified = mfaToken ? await hash(mfaToken) : ""
-      const app = path === AI_ROUTE && post && !token
-        ? await idp.clientCaller({ fleet: this.host.fleet, access: this.host.access, env: this.host.env }, request) : null
+      const app = !token && request.headers.has("X-Blasto-Session") ? await idp.clientCaller(
+        { fleet: this.host.fleet, access: this.host.access, env: this.host.env }, request.method + " " + path, request) : null
       const caller = this.host.access.identify(token && digest, bearer, signed) ?? local ?? app?.caller ?? null
       let current = validateUserId(caller?.kind === "service" && request.headers.has("X-Blasto-User-Id")
         ? request.headers.get("X-Blasto-User-Id") : caller?.user.id ?? "owner")

@@ -1,7 +1,7 @@
 // Sign-in, first setup and Cloudflare Access rules. src/auth.ts compares secrets in constant time,
 // hashes passwords and verifies signatures.
 import {
-    parsed, text, yes, given, isText, isNumber, amount, isList, listHas, nonEmpty, madeOf, lowerNumeric, isAlnum,
+    parsed, text, yes, given, filled, isText, isNumber, amount, isList, listHas, nonEmpty, madeOf, lowerNumeric, isAlnum,
     methodOf, pathOf, isRecord, within
 } from "./facts.blasto";
 import { appSurface } from "./identity.blasto";
@@ -108,6 +108,52 @@ export function forgeToken(value: string): boolean {
     const m = parsed(value);
     return forgeRoute(text(m, "/route")) && text(m, "/client") === "quick-desktop" && yes(m, "/valid") &&
         yes(m, "/builtin") && yes(m, "/active") && yes(m, "/match");
+}
+
+/// The requests Blasto Vibe sends to Core for its Coding page, as method and path. A star is one ID.
+/// Keep in sync with _VIBE_ROUTES in blasto_node/idp.py.
+export function vibeRoutes(): string {
+    return "GET projects|POST projects|PUT projects/*|GET state|POST control|POST tasks/submit|GET jobs/*" +
+        "|POST jobs/*/pause|POST jobs/*/resume|POST jobs/*/stop|POST jobs/*/delete|POST jobs/*/answer|POST jobs/*/append" +
+        "|POST review|GET connections|GET ai/models|GET profile/chat" +
+        "|GET github/repos|POST github/repos|GET github/files|GET github/pulls|POST github/pulls/link|POST github/pulls/merge" +
+        "|POST nodes/tokens|POST nodes/model-server|POST nodes/container|POST nodes/*/revoke|POST nodes/*/pause" +
+        "|POST nodes/*/resume|POST nodes/*/delete|DELETE nodes/*|POST workers/*/recover" +
+        "|GET browser/sessions|GET browser/sessions/*/stream|POST browser/sessions/*/control|POST browser/sessions/*/action" +
+        "|GET workspaces|DELETE workspaces/*" +
+        "|GET v1/schedules|POST v1/schedules|PATCH v1/schedules/*|DELETE v1/schedules/*|GET v1/schedules/*/runs" +
+        "|POST v1/schedules/*/pause|POST v1/schedules/*/resume|POST v1/schedules/*/run" +
+        "|GET trust/kill-switch|POST trust/kill-switch/pause|POST trust/kill-switch/resume" +
+        "|POST trust/approvals/*/approve|POST trust/approvals/*/deny";
+}
+
+export function routeMatches(pattern: string, route: string): boolean {
+    const wanted: string[] = pattern.split("/");
+    const actual: string[] = route.split("/");
+    if (wanted.length !== actual.length) { return false; }
+    for (let i: i64 = 0; i < i64(wanted.length); i++) {
+        const want = wanted.at(i) ?? "";
+        const got = actual.at(i) ?? "";
+        if (want === "*" ? got === "" : got !== want) { return false; }
+    }
+    return true;
+}
+
+export function vibeRoute(value: string): boolean {
+    const path = pathOf(value);
+    if (path.slice(0, 1000) !== path || !path.startsWith("/api/")) { return false; }
+    const route = methodOf(value) + " " + path.slice(5, path.chars());
+    const patterns: string[] = vibeRoutes().split("|");
+    return patterns.some(pattern => routeMatches(pattern, route));
+}
+
+/// Whether an app may ask for a person: it proved its client secret, named a live session that may use it, and asks for
+/// one of its own routes. The AI route decides itself which app asks for what. The person's permissions still apply.
+export function clientCaller(value: string): boolean {
+    const m = parsed(value);
+    if (!yes(m, "/proven") || !yes(m, "/session") || !filled(m, "/app")) { return false; }
+    const route = text(m, "/route");
+    return route === "POST /api/v1/ai/route" || (text(m, "/app") === "vibe" && vibeRoute(route));
 }
 
 /// Whether a QR create request may proceed. The host sends the mode and whether a session is present.

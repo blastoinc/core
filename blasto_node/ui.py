@@ -315,10 +315,13 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 self.current = "owner"
                 authorization = self.headers.get("Authorization", "")
                 assertion = self.headers.get("Cf-Access-Jwt-Assertion", "")
-                if not path.startswith("/api/help/") and (
-                        authorization.startswith("Bearer ") or auth.session_cookie(cookies).startswith("sso.")
+                app_session = self.headers.get("X-Blasto-Session", "")
+                # An app that proved its client secret is no browser, so it needs no origin either.
+                machine = authorization.startswith("Bearer ") or bool(app_session and not cookies and idp.client_caller(
+                    fleet.peek(), self.command, path, authorization, app_session))
+                if not path.startswith("/api/help/") and (machine or auth.session_cookie(cookies).startswith("sso.")
                         or auth.session_cookie(cookies).count(".") == 2):
-                    caller = fleet.identify(fleet.peek(), authorization, cookies, assertion, self.command, path)
+                    caller = fleet.identify(fleet.peek(), authorization, cookies, assertion, self.command, path, app_session)
                     self.current = current_user(caller, uid)
                 # These dispatchers live outside Fleet.handle. Apply identical RBAC, origin and policy gates.
                 from urllib.parse import parse_qsl
@@ -328,11 +331,11 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                                 or path in ("/api/update", STACK_PATH, STACK_PATH + "/settings", "/api/updates/rollback")
                                 or path == "/api/updates/rollout" and not any(
                                     k in data for k in ("scope", "worker_ids", "force", "dry_run"))):
-                    caller = fleet.identify(fleet.peek(), authorization, cookies, assertion)
+                    caller = fleet.identify(fleet.peek(), authorization, cookies, assertion, self.command, path, app_session)
                     current = fleet.authorize(authorization, cookies, assertion, self.command, path,
-                                              auth.mfa_header(self.headers), uid)
+                                              auth.mfa_header(self.headers), uid, app_session)
                     origin = self.headers.get("Origin")
-                    if not authorization.startswith("Bearer ") and (origin != base if path != "/api/update" else (origin is not None and origin != base)):
+                    if not machine and (origin != base if path != "/api/update" else (origin is not None and origin != base)):
                         raise trust.Reject("forbidden")
                     bound = caller.user.get("token_surface") if caller.kind == "token" else None
                     if bound:
@@ -398,7 +401,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     code, body = browser_api(
                         fleet, sessions, self.command, self.path, data or {}, authorization,
                         base, cookies, assertion, origin,
-                        auth.mfa_header(self.headers), uid,
+                        auth.mfa_header(self.headers), uid, app_session,
                     )
                     if isinstance(body, dict):
                         self.send(body, code=code)
@@ -408,8 +411,9 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 if path == "/api/workspaces" or path.startswith("/api/workspaces/"):
                     current = fleet.authorize(
                         authorization, cookies, assertion, self.command, path, auth.mfa_header(self.headers), uid,
+                        app_session,
                     )
-                    if self.command != "GET" and not authorization.startswith("Bearer ") and origin != base:
+                    if self.command != "GET" and not machine and origin != base:
                         self.send({}, code=403)
                         return True
                     code, body = workspace_request(workspaces, self.command, self.path, data or {}, current)
@@ -438,7 +442,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                         lang=lang, surface=self.headers.get("X-Blasto-Surface", ""),
                         ip=self.client_address[0], license=license_snapshot,
                         poll_token=self.headers.get("X-QR-Poll-Token", ""),
-                        app_session=self.headers.get("X-Blasto-Session", ""),
+                        app_session=app_session,
                     )
                     if not isinstance(result, LocalJob):
                         return result
