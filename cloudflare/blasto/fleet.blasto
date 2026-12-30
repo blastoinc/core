@@ -126,6 +126,21 @@ export function jobDependencyStatuses(value: string): string {
     return value === "" ? "review completed" : "";
 }
 
+/// What follows when the AI provider of a worker refuses its sign-in. The worker then yields to others for ten
+/// minutes, and the job may start on another one. A worker that already yields ends the job, so that a person hears
+/// about it. blasto_node/fleet.py has the same rule.
+export function signInFailure(value: string): string {
+    const d = parsed(value);
+    const until = amount(d, "/now", 0.0) + 600.0;
+    const again = yes(d, "/others") && !yes(d, "/yields");
+    return "{\"until\":" + until.toString() + ",\"again\":" + again.toString() + "}";
+}
+
+export function signedOut(value: string): boolean {
+    const d = parsed(value);
+    return isNumber(d, "/until") && amount(d, "/until", 0.0) > amount(d, "/now", 0.0);
+}
+
 /// How many milliseconds a reader waits for a job to change, or 0 to answer at once. The reader names the revision
 /// it already has and 1 to 25 seconds. Core holds 20 waits per person and 200 in total. blasto_node/job_waits.py
 /// has the same rule.

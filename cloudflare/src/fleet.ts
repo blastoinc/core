@@ -271,6 +271,9 @@ const resolved = (c: Data, j: Data) => {
     return null
   }
 }
+// Installed workers report a refused sign-in only with one of these messages, in the job owner's language.
+const SIGNED_OUT = (["en", "es"] as const).flatMap(l => [t("cli_session_expired", l), t("cli_not_signed_in", l)])
+const signedOut = (n: Data, now: number) => !!n.signed_out_until && allows("signedOut", { until: n.signed_out_until, now })
 function release(j: Data) {
   delete j.lease_id
   delete j.lease_expires_at
@@ -2308,8 +2311,8 @@ export class Fleet {
           if (!canRun(n, j, current)) continue
           const homes = s.workspaceHomes ??= {} // workspace -> the worker that last ran it
           const routed = isRouted(j)
-          // Healthy workers first, then those already in a checkout of the job's repo.
-          const tier = (n: Data) => (n.health === "healthy" ? 0 : 2) + (j.repo && n.repo !== j.repo ? 1 : 0)
+          // Healthy workers that are signed in first, then those already in a checkout of the job's repo.
+          const tier = (n: Data) => (n.health === "healthy" && !signedOut(n, now) ? 0 : 2) + (j.repo && n.repo !== j.repo ? 1 : 0)
           if (routed || tier(n)) {
             // Leave the job to a better worker, but not for long in case it is not claiming.
             const readyIds = claimableIds(nodes)
@@ -2355,6 +2358,16 @@ export class Fleet {
     }
     if ("pr_url" in d)
       valid(typeof d.pr_url === "string" && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(d.pr_url))
+    // Only the owner's jobs use the sign-in of the worker.
+    if (d.status === "blocked" && SIGNED_OUT.includes(d.error) && (job.owner_user_id ?? "owner") === "owner") {
+      const ids = claimableIds(nodes)
+      const others = Object.values<Data>(nodes).some(other => other !== n && ids.has(other.node_id) &&
+        other.providers.includes(d.provider) && nodeStatus(other, now, ttl) === "online" &&
+        !updates.blocked(s, other.node_id) && !signedOut(other, now))
+      const { until, again } = verdict<{ until: number, again: boolean }>("signInFailure", { now, others, yields: signedOut(n, now) })
+      n.signed_out_until = until
+      if (again) Object.assign(d, { status: "waiting", error: null })
+    }
     const policy = new Trust(s, job.owner_user_id ?? "owner", now, "worker")
     policy.reportTools(job, d.events, job.events)
     for (const k of "status patch pr_url branch pr_error report tasks human_question error events attempts duration_s routing_reason".split(

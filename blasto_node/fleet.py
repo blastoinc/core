@@ -1013,6 +1013,9 @@ BROWSERS = ("chromium", "chromium-browser", "google-chrome", "google-chrome-stab
 METRICS = ("disk_total_bytes", "disk_used_bytes", "disk_free_bytes", "disk_free_pct", "mem_total_bytes",
            "mem_free_bytes", "cpu_count", "uptime_seconds", "active_workspaces", "active_browser_sessions")
 _DEFER_S = 30  # how long a job waits for a better worker to claim it
+_SIGNED_OUT_S = 600  # how long a worker whose AI provider refused its sign-in yields to others
+# Installed workers report a refused sign-in only with one of these messages, in the job owner's language.
+_SIGNED_OUT = [t(key, lang) for key in ("cli_session_expired", "cli_not_signed_in") for lang in ("en", "es")]
 
 
 @functools.cache
@@ -1127,6 +1130,11 @@ def meets(node, needs):
         and all(name in tools and _version(tools[name]) >= _version(least) for name, least in minimums.items())
         and (node.get("telemetry", {}).get("disk_free_bytes") or 0) >= (needs.get("min_disk_free_bytes") or 0)
     )
+
+
+def signed_out(node, now):
+    """Tell whether a worker still yields after its AI provider refused its sign-in."""
+    return node.get("signed_out_until", 0) > now
 
 
 def select_worker(nodes, needs, loads, home=None):
@@ -2604,8 +2612,8 @@ class Fleet:
                     routed = any(j.get(k) for k in REQUIREMENTS)
 
                     def tier(n):
-                        """Healthy workers first, then those already in a checkout of the job's repo."""
-                        return n["health"] != "healthy", bool(j["repo"]) and n.get("repo") != j["repo"]
+                        """Healthy workers that are signed in first, then those already in a checkout of the job's repo."""
+                        return n["health"] != "healthy" or signed_out(n, now), bool(j["repo"]) and n.get("repo") != j["repo"]
 
                     if routed or any(tier(node)):
                         # Leave the job to a better worker, but not for long in case it is not claiming.
@@ -2667,6 +2675,14 @@ class Fleet:
         if "pr_url" in data:
             check_pr_url(data["pr_url"])
         uid = j.get("owner_user_id", "owner")
+        # Only the owner's jobs use the sign-in of the worker. Keep in sync with cloudflare/blasto/fleet.blasto.
+        if data["status"] == "blocked" and data.get("error") in _SIGNED_OUT and uid == "owner":
+            others = any(n is not node and claimable(n) and data.get("provider") in n["providers"]
+                         and node_status(n, now, self.ttl) == "online" and not worker_updates.blocked(s, n["node_id"])
+                         and not signed_out(n, now) for n in nodes.values())
+            if others and not signed_out(node, now):  # otherwise a person hears about it
+                data.update(status="waiting", error=None)
+            node["signed_out_until"] = now + _SIGNED_OUT_S
         policy = trust.Trust(s, uid, now, "worker")
         policy.report_tools(j, data.get("events"), j["events"])
         j.update(
