@@ -6,8 +6,9 @@ import type { Fleet } from "./fleet"
 import { tenantRoute } from "./tenants"
 import * as mfa from "./mfa"
 import {
-  APP_ROLES, OWNER_ID, PERMISSIONS, PROJECT_ROLES, Refused, appAccess, appGrants, backfillOwnerApps, check,
-  deleteUser, hasPermission, permissions, requirePermission, saveUser, usersOf, type User, type Users,
+  APP_ROLES, OWNER_ID, PERMISSIONS, PROJECT_ROLES, Refused, appAccess, appGrants, backfillOwnerApps,
+  changeNewUserDefaults, check, deleteUser, hasPermission, newUserData, newUserDefaults, permissions, requirePermission, saveUser,
+  usersOf, type User, type Users,
 } from "./rbac"
 
 type Data = Record<string, any>
@@ -169,6 +170,13 @@ export class Access {
       return json({ allowed: hasPermission(target, permission, project), user_id, permission, project,
         permissions: permissions(target, project) })
     }
+    if (path === "/api/rbac/defaults" && ["GET", "PUT"].includes(method)) {
+      const saved = this.fleet.get("new_user_defaults"), projects = this.fleet.projects()
+      if (method === "GET") return json(newUserDefaults(saved, projects))
+      const next = changeNewUserDefaults(saved, d, projects)
+      this.fleet.put("new_user_defaults", next)
+      return json(next)
+    }
     if (path === "/api/mfa/policy" && ["GET", "PUT"].includes(method)) {
       if (method === "PUT") this.fleet.put("mfa_policy", mfa.resolvePolicy({ ...this.policy(), ...d }))
       return json({ policy: this.policy(), status: this.status(user, verified) })
@@ -203,9 +211,8 @@ export class Access {
       throw new Refused("Only an owner can change an owner")
     if (!parts.length) {
       if (target) throw new Refused("That user ID is taken", 409)
-      const vibe_role = decide("newVibeRole", { core_role: d.core_role ?? d.apps?.core?.role ?? "member",
-        given: d.vibe_role !== undefined || d.apps?.vibe !== undefined })
-      const user = saveUser(users, id, vibe_role ? { ...d, vibe_role } : d, this.fleet.projects(), timestamp())
+      const projects = this.fleet.projects()
+      const user = saveUser(users, id, newUserData(d, newUserDefaults(this.fleet.get("new_user_defaults"), projects)), projects, timestamp())
       guard(caller.user, undefined, user)
       this.save({ ...users, [id]: { ...user, ...secret } })
       return json(publicUser({ ...user, ...secret }))

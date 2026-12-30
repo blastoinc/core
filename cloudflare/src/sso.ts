@@ -4,7 +4,7 @@ import { allows, ask, textKinds, verdict } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import { clearSession, cookie, SESSION_COOKIE, sessionCookie, setCookie } from "./auth"
 import type { Fleet } from "./fleet"
-import { saveUser } from "./rbac"
+import { newUserData, newUserDefaults, saveUser } from "./rbac"
 import { digest, issuer, random, verifyJWT } from "../sso-broker/src/keys"
 import { check, now, required, type Data } from "../sso-broker/src/store"
 import { validatePolicy } from "../sso-broker/src/validate"
@@ -99,7 +99,9 @@ export function match(fleet: Fleet, access: Access, c: Data, p: Data, explicit?:
   if (action === "link") uid = only
   if (action === "create") {
     uid = "sso-"+crypto.randomUUID()
-    saveUser(users,uid,{ username:uid, email:authoritative ? email : null, core_role:"viewer" },{},new Date().toISOString())
+    const projects = fleet.projects(), defaults = newUserDefaults(fleet.get("new_user_defaults"),projects)
+    saveUser(users,uid,newUserData({ username:uid, email:authoritative ? email : null, core_role:defaults.sso_role },defaults),
+      projects,new Date().toISOString())
     tenants.provision({ user_id:uid, ...(automatic && {email}) })
     fleet.put("users",users)
   }

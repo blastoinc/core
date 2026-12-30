@@ -179,6 +179,38 @@ class UserApiTests(RepoTestCase):
         self.assertEqual(self.api("users/kim", {"display_name": "Kim"}, method="PATCH")["vibe_role"], "none")
         self.assertEqual(role("one", self.api("users/ada/token", {})["token"]), "developer")
 
+    def test_new_user_defaults(self):
+        self.assertEqual(self.api("rbac/defaults"), {"projects": {}, "sso_role": "viewer"})
+        self.api("projects", {"id": "site", "name": "Site", "repos": ["org/site"]})
+        saved = {"projects": {"default": "contributor", "site": "viewer"}, "sso_role": "viewer"}
+        self.assertEqual(self.api("rbac/defaults", {"projects": saved["projects"]}, method="PUT"), saved)
+        self.assertEqual(self.api("rbac/defaults", {"sso_role": "member"}, method="PUT"), {**saved, "sso_role": "member"})
+        for bad in ({"sso_role": "admin"}, {"sso_role": "owner"}, {"projects": {"missing": "viewer"}},
+                    {"projects": {"site": "king"}}, {"projects": []}, {"core_role": "member"}):
+            with self.subTest(bad=bad):
+                self.rejected(400, "rbac/defaults", bad, method="PUT")
+
+        def projects(name, **fields):
+            return self.api("users", {"id": name, "username": name, **fields})["projects"]
+
+        self.assertEqual(projects("sam"), saved["projects"])
+        self.assertEqual(projects("vic", core_role="viewer"), saved["projects"])
+        # The request's own choice wins, and someone without a role in Core gets no project.
+        self.assertEqual(projects("kim", projects={}), {})
+        self.assertEqual(projects("nia", core_role="none"), {})
+        self.api("users/kim", {"display_name": "Kim"}, method="PATCH")
+        self.assertEqual(self.api("users/kim")["projects"], {})
+        # Whoever manages users sees the defaults. Only an owner changes them.
+        projects("ada", core_role="admin")
+        ada, sam = (self.api(f"users/{name}/token", {})["token"] for name in ("ada", "sam"))
+        self.assertEqual(self.api("rbac/defaults", token=ada)["sso_role"], "member")
+        self.rejected(403, "rbac/defaults", {"sso_role": "viewer"}, ada, "PUT")
+        self.rejected(403, "rbac/defaults", None, sam)
+
+    def test_defaults_skip_deleted_projects(self):
+        saved = {"projects": {"default": "viewer", "gone": "contributor"}, "sso_role": "member"}
+        self.assertEqual(rbac.new_user_defaults(saved, {"default": {}}), {"projects": {"default": "viewer"}, "sso_role": "member"})
+
     def test_owner_guard(self):
         self.rejected(409, "users/owner", None, "offline-test", "DELETE")
         for change in ({"core_role": "member"}, {"active": False}):

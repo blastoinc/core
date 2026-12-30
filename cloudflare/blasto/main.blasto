@@ -4,7 +4,7 @@ import { archiveJob, archiveAudit, archiveDue, cleanupRule, nodeRoute, nodeActio
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 import { assetCache, assetSeen, authorize, accessHandles, chatSetting, theme, themeCookie } from "./access.blasto";
-import { roleCatalog, appAccess, permissions, accessChange, credentialChange, keepsOwner, appId, userId, appGrant, userRecord, newVibeRole, nodeAccess, projectRoles } from "./rbac.blasto";
+import { roleCatalog, appAccess, permissions, accessChange, credentialChange, keepsOwner, appId, userId, appGrant, userRecord, newVibeRole, newUserProjects, currentUserDefaults, newUserDefaults, nodeAccess, projectRoles } from "./rbac.blasto";
 import { mfaPolicy, mfaDecision, mfaFlags, mfaCounter, mfaAttempt } from "./mfa.blasto";
 import { licenseAnswer, licenseClear, licenseFailure, licenseTime, licenseRoute, licenseInput, licenseReady, licenseCache, licenseManifest } from "./licensing.blasto";
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
@@ -552,6 +552,25 @@ test(newVibeRole("{\"\":\"o2\",\"/core_role\":\"s6:member\",\"/given\":\"t\"}") 
 test(newVibeRole("{\"\":\"o2\",\"/core_role\":\"s6:viewer\",\"/given\":\"f\"}") === "");
 test(newVibeRole("{\"\":\"o2\",\"/core_role\":\"s4:none\",\"/given\":\"f\"}") === "");
 test(newVibeRole("{\"\":\"o2\",\"/core_role\":\"s5:owner\",\"/given\":\"f\"}") === "");
+test(newUserProjects("{\"\":\"o2\",\"/core_role\":\"s6:member\",\"/given\":\"f\"}") === true);
+test(newUserProjects("{\"\":\"o2\",\"/core_role\":\"s6:viewer\",\"/given\":\"f\"}") === true);
+test(newUserProjects("{\"\":\"o2\",\"/core_role\":\"s4:none\",\"/given\":\"f\"}") === false);
+test(newUserProjects("{\"\":\"o2\",\"/core_role\":\"s6:member\",\"/given\":\"t\"}") === false);
+test(currentUserDefaults("\n") === "{\"sso_role\":\"viewer\",\"keep\":[]}");
+test(currentUserDefaults("member\n101") === "{\"sso_role\":\"member\",\"keep\":[0,2]}");
+test(currentUserDefaults("viewer\n0") === "{\"sso_role\":\"viewer\",\"keep\":[]}");
+test(currentUserDefaults("owner\n1") === "{\"sso_role\":\"viewer\",\"keep\":[0]}");
+test(newUserDefaults("{\"\":\"o4\",\"/fields\":\"a2\",\"/fields/0\":\"s8:projects\",\"/fields/1\":\"s8:sso_role\",\"/sso_role\":\"s6:member\",\"/roles\":\"a1\",\"/roles/0\":\"s11:contributor\",\"/projects\":\"t\"}") === "");
+test(newUserDefaults("{\"\":\"o4\",\"/fields\":\"a0\",\"/sso_role\":\"s6:viewer\",\"/roles\":\"a0\",\"/projects\":\"t\"}") === "");
+test(newUserDefaults("{\"\":\"o4\",\"/fields\":\"a2\",\"/fields/0\":\"s8:projects\",\"/fields/1\":\"s8:sso_role\",\"/sso_role\":\"s5:admin\",\"/roles\":\"a1\",\"/roles/0\":\"s11:contributor\",\"/projects\":\"t\"}") === "Invalid role");
+test(newUserDefaults("{\"\":\"o4\",\"/fields\":\"a2\",\"/fields/0\":\"s8:projects\",\"/fields/1\":\"s8:sso_role\",\"/sso_role\":\"s5:owner\",\"/roles\":\"a1\",\"/roles/0\":\"s11:contributor\",\"/projects\":\"t\"}") === "Invalid role");
+test(newUserDefaults("{\"\":\"o4\",\"/fields\":\"a1\",\"/fields/0\":\"s9:core_role\",\"/sso_role\":\"s6:member\",\"/roles\":\"a1\",\"/roles/0\":\"s11:contributor\",\"/projects\":\"t\"}") === "Invalid field");
+test(newUserDefaults("{\"\":\"o4\",\"/fields\":\"a2\",\"/fields/0\":\"s8:projects\",\"/fields/1\":\"s8:sso_role\",\"/sso_role\":\"s6:member\",\"/roles\":\"a1\",\"/roles/0\":\"s4:king\",\"/projects\":\"t\"}") === "Invalid project role");
+test(newUserDefaults("{\"\":\"o4\",\"/fields\":\"a2\",\"/fields/0\":\"s8:projects\",\"/fields/1\":\"s8:sso_role\",\"/sso_role\":\"s6:member\",\"/roles\":\"a1\",\"/roles/0\":\"s11:contributor\",\"/projects\":\"f\"}") === "Invalid project role");
+test(accessHandles("/api/rbac/defaults") === true);
+test(authorize("{\"\":\"o10\",\"/method\":\"s3:GET\",\"/path\":\"s18:/api/rbac/defaults\",\"/project\":\"s7:default\",\"/user\":\"s3:sam\",\"/service\":\"f\",\"/app\":\"f\",\"/permitted\":\"t\",\"/verified\":\"f\",\"/enrolled\":\"f\",\"/owner\":\"f\"}") === "{\"decision\":\"check\",\"project\":\"default\",\"permissions\":[\"users:manage\"]}");
+test(authorize("{\"\":\"o10\",\"/method\":\"s3:PUT\",\"/path\":\"s18:/api/rbac/defaults\",\"/project\":\"s7:default\",\"/user\":\"s3:sam\",\"/service\":\"f\",\"/app\":\"f\",\"/permitted\":\"t\",\"/verified\":\"f\",\"/enrolled\":\"f\",\"/owner\":\"f\"}") === "{\"decision\":\"owner\",\"permissions\":[]}");
+test(authorize("{\"\":\"o10\",\"/method\":\"s3:PUT\",\"/path\":\"s18:/api/rbac/defaults\",\"/project\":\"s7:default\",\"/user\":\"s3:sam\",\"/service\":\"f\",\"/app\":\"f\",\"/permitted\":\"t\",\"/verified\":\"f\",\"/enrolled\":\"f\",\"/owner\":\"t\"}") === "{\"decision\":\"check\",\"permissions\":[]}");
 test(nodeAccess("{\"/grant\":\"s4:none\",\"/node\":\"s1:a\"}") === false);
 test(nodeAccess("{\"/grant\":\"a1\",\"/grant/0\":\"s1:a\",\"/node\":\"s1:a\"}") === true);
 test(nodeAccess("{\"/grant\":\"a1\",\"/grant/0\":\"s1:a\",\"/node\":\"s1:b\"}") === false);
@@ -2657,6 +2676,9 @@ function main(op: string, value: string): void {
     if (op === "appGrant") { console.log(appGrant(value)); }
     if (op === "userRecord") { console.log(userRecord(value)); }
     if (op === "newVibeRole") { console.log(newVibeRole(value)); }
+    if (op === "newUserProjects") { console.log(newUserProjects(value)); }
+    if (op === "currentUserDefaults") { console.log(currentUserDefaults(value)); }
+    if (op === "newUserDefaults") { console.log(newUserDefaults(value)); }
     if (op === "nodeAccess") { console.log(nodeAccess(value)); }
     if (op === "projectRoles") { console.log(projectRoles(value)); }
     if (op === "mfaPolicy") { console.log(mfaPolicy(value)); }
