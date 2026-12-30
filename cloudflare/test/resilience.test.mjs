@@ -182,7 +182,7 @@ test("Worker endpoint envelopes and authorization", async () => {
   await api("health/fleet")
   async function register(node_id, labels) {
     const { token } = await api("nodes/tokens", {})
-    const post = (path, data = {}) => api(path, data, 200, "POST", token)
+    const post = (path, data = {}, status = 200, method = "POST") => api(path, method === "GET" ? undefined : data, status, method, token)
     await post("nodes/register", { node_id, labels, providers: ["codex"] })
     return post
   }
@@ -204,7 +204,7 @@ test("Worker endpoint envelopes and authorization", async () => {
     await api("tasks/submit", { id, prompt: "work", ...fields })
     const { lease_id, task } = await b("nodes/b/claim")
     assert.equal(task.task_id, id)
-    return { task, end: async () => {
+    return { task, lease_id, end: async () => {
       await b("state/checkpoints", { scope_id: "default:" + id, lease_id, diff: "+" + id })
       await b("nodes/b/complete", { lease_id, status })
     } }
@@ -214,6 +214,13 @@ test("Worker endpoint envelopes and authorization", async () => {
   await first.end()
   const second = await run("second", "review", { continue_from: "first" })
   assert.equal(second.task.checkpoint_scope, "default:first")
+  // It may read that work, but writes only its own, and only with its own lease.
+  assert.equal((await b("state/checkpoints/default:first/latest", undefined, 200, "GET")).diff, "+first")
+  await b("state/checkpoints/default:other/latest", undefined, 401, "GET")
+  await c("state/checkpoints/default:first/latest", undefined, 401, "GET")
+  for (const [scope_id, lease_id] of [["first", undefined], ["first", second.lease_id], ["second", undefined], ["second", "wrong"]])
+    await b("state/checkpoints", { scope_id: "default:" + scope_id, lease_id, diff: "overwritten" }, 401)
+  assert.equal((await api("state/checkpoints/default:first/latest")).diff, "+first")
   await second.end()
   for (const [id, fields] of [["third", { continue_from: "second" }], ["fourth", { continue_from: "absent" }]]) {
     const later = await run(id, "review", fields)
