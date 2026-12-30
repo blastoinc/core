@@ -5,7 +5,7 @@ import { t } from "./i18n"
 type Data = Record<string, any>
 
 // The state document says what is in the archive, so the two never disagree. A job whose only event is a notice has
-// its patch and activity there. An audit log that starts with a notice has its first `rows` rows there. Anything else
+// its patch, activity and reply there. An audit log that starts with a notice has its first `rows` rows there. Anything else
 // in the archive is a leftover, which the next move replaces or removes. A Worker from before the archive shows the
 // notices as they are, so it never hides that something is missing.
 const NOTICE = "archived"
@@ -15,13 +15,13 @@ const movedJob = (job?: Data) => job?.events?.[0]?.[NOTICE] === true
 /** How many of a user's audit rows are in the archive. */
 export const movedRows = (audit?: Data[]): number => audit?.[0]?.id === NOTICE ? audit[0].outputs.rows : 0
 
-/** A job with its patch and activity. Its fields keep their order. */
+/** A job with its patch, activity and reply. Its fields keep their order. */
 export function wholeJob(state: FleetState, project: string, job: Data): Data {
   const saved = movedJob(job) && state.archivedJob(project, job.task_id)
   return saved ? { ...job, ...JSON.parse(saved) } : job
 }
 
-/** Put the patch and activity back into the stored job, before anything changes it. */
+/** Put the patch, activity and reply back into the stored job, before anything changes it. */
 export function reopenJob(state: FleetState, project: string, job: Data) {
   Object.assign(job, wholeJob(state, project, job))
 }
@@ -43,13 +43,14 @@ export function moveBatch(state: FleetState, s: Data) {
   for (const [project, queue] of Object.entries<Data>(s.queues))
     for (const [id, job] of Object.entries<Data>(queue)) {
       if (movedJob(job) || job.task_id !== id || !Array.isArray(job.events)) continue
-      const { patch, events } = job
-      const text = JSON.stringify({ patch, events })
+      const { patch, events, report } = job
+      const text = JSON.stringify({ patch, events, report })
       const choice = decide("archiveJob", { status: job.status, late: !!job.lost_lease, size: text.length, moved })
       more ||= choice === "later"
       if (choice !== "move") continue
       state.archiveJob(project, id, text)
       if (patch !== undefined) job.patch = ""
+      if (report !== undefined) job.report = ""
       job.events = [{ ...events.at(-1)?.timestamp !== undefined && { timestamp: events.at(-1).timestamp },
         type: "status", summary: notice("archived_job"), [NOTICE]: true }]
       moved += text.length

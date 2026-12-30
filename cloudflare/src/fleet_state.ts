@@ -21,7 +21,7 @@ export interface FleetState {
   saveSyncedJob(id: string, data: string): void
   /** Make room for the archive. The other archive calls need it, except when the document refers to something in it. */
   createArchive(): void
-  /** The saved patch and activity of a job as JSON text, or "" when there is none. */
+  /** The saved patch, activity and reply of a job as JSON text, or "" when there is none. */
   archivedJob(project: string, id: string): string
   archivedJobs(): { project: string, id: string }[]
   archiveJob(project: string, id: string, text: string): void

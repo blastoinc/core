@@ -505,7 +505,7 @@ class QueueRunner:
             record.status = "waiting"
             cancel.set()
             return ProviderResult(ok=False, error="cancelled")
-        from .fleet import Fleet
+        from .fleet import REPLY_LIMIT, Fleet, bound_text
         from .trust import Reject
         # Leased runs are charged and audited in the control plane under the live owner.
         fleet = None if secrets.lease_id else Fleet(self.state.root)
@@ -592,6 +592,11 @@ class QueueRunner:
                 if turn and (asked == "chat" or not isinstance(provider, ChatProvider)):
                     (job_dir / "report.md").write_text(output, encoding="utf-8")
                     record.report_path = str(job_dir / "report.md")
+                elif task.kind == "code" and not turn and provider.config.options.get("stream_json"):
+                    # The output of other agents is a log. Events hold only the start of a long reply.
+                    if reply := secrets.clean(events.final_message(result.stdout)).strip():
+                        (job_dir / "report.md").write_text(bound_text(reply, REPLY_LIMIT), encoding="utf-8")
+                        record.report_path = str(job_dir / "report.md")
                 if task.kind == "research":
                     src, dst = worktree / "report.md", job_dir / "report.md"
                     if not chat and src.is_file() and not src.is_symlink():

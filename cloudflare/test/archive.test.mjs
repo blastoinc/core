@@ -128,6 +128,7 @@ test("moved patches, activity and audit rows read exactly as before", async t =>
   // An earlier Worker shows these notices in place of what moved.
   assert.match(s.queues.default.a.events[0].summary, /archive.*archivo/)
   assert.equal(s.queues.default.a.patch, "")
+  assert.equal(s.queues.default.a.report, "")
   assert.match(s.trust["u:owner"].audit[0].inputs, /archive.*archivo/)
 })
 
