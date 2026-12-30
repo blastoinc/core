@@ -54,7 +54,7 @@ _AUTH_EXPIRED = re.compile(
     re.IGNORECASE,
 )
 _AUTH_MISSING = re.compile(
-    r"Not logged in|CODEX_API_KEY|not signed in|please (?:log|sign) in",
+    r"Not logged in|CODEX_API_KEY|not signed in|please (?:log|sign) in|please run /login",
     re.IGNORECASE,
 )
 _JSONISH = re.compile(r'^\s*[\[{]|["\']\w+["\']\s*:|[{}\[\]]|","')
@@ -243,36 +243,59 @@ class CodingProvider(ABC):
                 provider=self.config.type,
                 allow_host_login=allow_host_login,
             ) as home:
-                borrowed = None
+                borrowed, renew = None, None
                 if allow_host_login and self.config.type == "claude":
-                    self._use_host_claude_login(env, home)
+                    renew = self._use_host_claude_login(env, home)
                 elif allow_host_login and self.config.type == "codex":
                     borrowed = self._use_host_codex_login(env, home)
                 env.update(isolated_cli_env(home))
                 try:
-                    return self._run(prompt, cwd, timeout, cancel, event_sink, env)
+                    result = self._run(prompt, cwd, timeout, cancel, event_sink, env)
+                    if renew and self._refused_sign_in(result) and (token := renew()):
+                        env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+                        result = self._run(prompt, cwd, timeout, cancel, event_sink, env)
+                    return result
                 finally:
                     if borrowed:  # never saved on the host, which keeps the complete login
                         borrowed.unlink(missing_ok=True)
         return self._run(prompt, cwd, timeout, cancel, event_sink, env)
 
     def _use_host_claude_login(self, env, home):
-        """Sign in to Claude with the worker's token, or on macOS with the login in the Keychain."""
+        """Sign in to Claude with the worker's token, or on macOS with the login in the Keychain.
+
+        For a login from the Keychain, return a function that gets another token after a refusal.
+        """
         if any(env.get(key) for key in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")):
-            return
+            return None
+        host_env = {**env, "PWD": str(home)}  # still has the host's HOME
 
         def refresh():
-            # env still has the host's HOME here. Any request makes Claude Code renew an expired login.
+            # Any request makes Claude Code renew an expired login.
             subprocess.run(
                 [*(self.config.command or ["claude"]), "-p", "--model", "haiku", "--tools", "", "--", "Reply with OK."],
-                cwd=home, env={**env, "PWD": str(home)}, timeout=REFRESH_S,
+                cwd=home, env=host_env, timeout=REFRESH_S,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
 
-        token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") or keychain_claude_token(refresh)
-        if token:
-            self.secrets.hide(token)
-            env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+        def borrow(refused=None):
+            token = keychain_claude_token(refresh, refused)
+            if token:
+                self.secrets.hide(token)
+            return token
+
+        own = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
+        if own:
+            self.secrets.hide(own)
+        token = own or borrow()
+        if not token:
+            return None
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+        return None if own else lambda: borrow(token)
+
+    def _refused_sign_in(self, result):
+        """Tell whether the provider refused the login before the agent used a tool, so that nothing runs twice."""
+        return (not result.ok and self.config.options.get("stream_json") and '"tool_use"' not in result.stdout
+                and _AUTH_EXPIRED.search(result.stdout[-_TAIL_CHARS:]) is not None)
 
     def _use_host_codex_login(self, env, home):
         """Sign in to Codex when the host has no login file to copy. Return the file that must not be saved back."""

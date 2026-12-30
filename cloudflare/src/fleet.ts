@@ -79,10 +79,12 @@ function userConfig(s: Data, current: string): Data {
 }
 
 function workerConfig(c: Data, supportsModes: boolean) {
-  if (supportsModes) return c
-  const legacy = structuredClone(c)
-  for (const p of Object.values<Data>(legacy.providers)) delete p.options?.speed_mode
-  return legacy
+  const config = structuredClone(c), slots = Number(decide("providerSlots", { max_jobs: c.max_jobs }))
+  for (const p of Object.values<Data>(config.providers)) {
+    p.max_concurrency ??= slots
+    if (!supportsModes) delete p.options?.speed_mode
+  }
+  return config
 }
 
 const safe = (x: unknown) =>
@@ -271,6 +273,9 @@ const resolved = (c: Data, j: Data) => {
     return null
   }
 }
+// Workers report a failed agent only as one of these messages, in the job owner's language.
+const cliMessage = (error: unknown) => (["cli_session_expired", "cli_not_signed_in", "cli_run_failed"] as const)
+  .find(key => error === t(key, "en") || error === t(key, "es"))
 function release(j: Data) {
   delete j.lease_id
   delete j.lease_expires_at
@@ -1902,7 +1907,9 @@ export class Fleet {
       const extra: Data = admin ? { model_catalog: modelSettings() } :
         config === rest && voice_models ? { voice_models } : {} // for tasks that select a model on their own
       return visible({ config: admin ? config : workerConfig(config, url.searchParams.get("speed_modes") === "1"),
-        config_version: s.config_version, workers_ai_connected: !!this.aiCredentials(current), ...extra })
+        config_version: s.config_version, workers_ai_connected: !!this.aiCredentials(current), ...extra,
+        // A worker with more slots than max_jobs raises only these.
+        ...(admin ? {} : { unlimited_providers: Object.keys(config.providers).filter(p => config.providers[p].max_concurrency == null) }) })
     }
     if (method === "GET" && ["/api/state", "/api/nodes", "/api/workers", "/api/toolchains"].includes(path))
       return this.dashboardView(s, url, { pid, current, legacy, readable, allowed, scoped, running,
@@ -2246,12 +2253,26 @@ export class Fleet {
     }
     if (worker[2] === "claim") {
       const users = this.get("users") ?? {}
-      const models = new Map<string, ReturnType<typeof modelPool>>()
+      const models = new Map<string, ReturnType<typeof modelPool>>(), tiers = new Map<string, number>()
       if (updates.blocked(s, name)) return json({ task: null })
       const full = new Set(Object.values<Data>(projects).filter((p) => p.max_active_tasks &&
         running.filter((j) => (j.project ?? "default") === p.id).length >= p.max_active_tasks).map((p) => p.id))
-      const loads = new Map<string, number>()
-      for (const j of running) loads.set(j.node_id, (loads.get(j.node_id) ?? 0) + 1)
+      const loads = new Map<string, number>(), others = new Map<string, number>(), open = new Map<string, boolean>()
+      const ranks = new Map<string, number>()
+      const rank = ({ work_type }: Data) => {
+        const type = String(work_type ?? "")
+        if (!ranks.has(type)) ranks.set(type, Number(ask("dispatchRank", type)))
+        return ranks.get(type)!
+      }
+      const isChat = (j: Data) => rank(j) === 0
+      for (const j of running) {
+        loads.set(j.node_id, (loads.get(j.node_id) ?? 0) + 1)
+        if (!isChat(j)) others.set(j.node_id, (others.get(j.node_id) ?? 0) + 1)
+      }
+      const takesOthers = ({ node_id: id, max_concurrency: slots = 1 }: Data) => {
+        if (!open.has(id)) open.set(id, allows("otherWorkSlot", { slots, running: others.get(id) ?? 0 }))
+        return open.get(id)!
+      }
       // Use token bindings even for workers registered before tenant-scoped scheduling.
       const issuers = new Map<string, string>()
       for (const token of Object.values<Data>(tokens))
@@ -2259,6 +2280,7 @@ export class Fleet {
       const configs = new Map<string, Data>([[current, c]])
       const canRun = (n: Data, j: Data, issuer = issuers.get(n.node_id) ?? n.owner_user_id ?? "owner") => {
         if (issuer !== "owner" && issuer !== (j.owner_user_id ?? "owner")) return false
+        if (!isChat(j) && !takesOthers(n)) return false
         if (!j.labels.every((l: string) => n.labels.includes(l)) || !meets(n, j)) return false
         // A worker without a repo is not bound to one checkout and clones what a job selects.
         if (j.repo && n.repo && j.repo !== n.repo) return false
@@ -2297,9 +2319,9 @@ export class Fleet {
         })
       }
       if (mayClaim(s, n) && own.length < n.max_concurrency)
-        for (const j of all) {
+        for (const j of all.filter(j => j.status === "waiting").sort((a, b) => rank(a) - rank(b))) {
           const project = j.project ?? "default"
-          if (full.has(project) || j.status !== "waiting") continue
+          if (full.has(project)) continue
           const queue = queues[project]
           if (j.depends_on?.length) {
             const ready = dependencyStatuses ??= ask("jobDependencyStatuses", "").split(" ").filter(Boolean)
@@ -2308,8 +2330,12 @@ export class Fleet {
           if (!canRun(n, j, current)) continue
           const homes = s.workspaceHomes ??= {} // workspace -> the worker that last ran it
           const routed = isRouted(j)
-          // Healthy workers first, then those already in a checkout of the job's repo.
-          const tier = (n: Data) => (n.health === "healthy" ? 0 : 2) + (j.repo && n.repo !== j.repo ? 1 : 0)
+          const tier = (n: Data) => {
+            const other_repo = !!j.repo && n.repo !== j.repo, key = n.node_id + " " + other_repo
+            if (!tiers.has(key))
+              tiers.set(key, Number(decide("workerTier", { health: n.health, until: n.signed_out_until, now, other_repo })))
+            return tiers.get(key)!
+          }
           if (routed || tier(n)) {
             // Leave the job to a better worker, but not for long in case it is not claiming.
             const readyIds = claimableIds(nodes)
@@ -2355,6 +2381,23 @@ export class Fleet {
     }
     if ("pr_url" in d)
       valid(typeof d.pr_url === "string" && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(d.pr_url))
+    const message = cliMessage(d.error)
+    if (message) {
+      const ids = claimableIds(nodes), events: Data[] = Array.isArray(d.events) ? d.events : []
+      const next = decide("signInFailure", {
+        status: d.status, owner: job.owner_user_id ?? "owner", message, now, until: n.signed_out_until,
+        events: events.map(e => e?.type), first: events[0]?.summary,
+        others: Object.values<Data>(nodes).filter(other => other !== n).map(other => ({
+          offers: other.providers.includes(d.provider), online: nodeStatus(other, now, ttl) === "online",
+          claimable: ids.has(other.node_id), updating: updates.blocked(s, other.node_id), until: other.signed_out_until,
+        })),
+      })
+      if (next) {
+        const { until, again } = JSON.parse(next)
+        n.signed_out_until = until
+        if (again) Object.assign(d, { status: "waiting", error: null })
+      }
+    }
     const policy = new Trust(s, job.owner_user_id ?? "owner", now, "worker")
     policy.reportTools(job, d.events, job.events)
     for (const k of "status patch pr_url branch pr_error report tasks human_question error events attempts duration_s routing_reason".split(

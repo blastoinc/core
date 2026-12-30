@@ -50,7 +50,7 @@ class ModelServerTests(RepoTestCase):
                 self.api(path, data, token)
         self.api("tasks/submit", {"tasks": [dict(id=k, kind=k, prompt="Do work")
                                              for k in ("code", "research", "plan")]})
-        other = self.register("cpu", providers=["codex"], max_concurrency=3)
+        other = self.register("cpu", providers=["codex"], max_concurrency=4)
         for kind in ("code", "research", "plan"):
             self.assertIsNone(self.api("nodes/gpu/claim", {}, token)["task"])
             self.assertEqual(self.api("nodes/cpu/claim", {}, other)["task"]["kind"], kind)

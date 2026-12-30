@@ -126,6 +126,73 @@ export function jobDependencyStatuses(value: string): string {
     return value === "" ? "review completed" : "";
 }
 
+/// Whether a worker still yields after its AI provider refused its sign-in.
+export function signedOut(d: Map<string,string>, key: string): boolean {
+    return isNumber(d, key) && amount(d, key, 0.0) > amount(d, "/now", 0.0);
+}
+
+/// Which workers get a job first: healthy ones that are signed in, then those already in a checkout of its repo.
+export function workerTier(value: string): i64 {
+    const d = parsed(value);
+    const ready: i64 = text(d, "/health") === "healthy" && !signedOut(d, "/until") ? 0 : 2;
+    return ready + (yes(d, "/other_repo") ? 1 : 0);
+}
+
+/// Whether the events of a run prove that no tool ran. They start with the run, so none are missing, and the result
+/// shows that the agent reports each step.
+export function untouched(d: Map<string,string>): boolean {
+    if (!isList(d, "/events") || text(d, item("/events", 0)) !== "status" || text(d, "/first") !== "running") { return false; }
+    let result = false;
+    for (let i: i64 = 0; i < units(d, "/events"); i++) {
+        const key = item("/events", i);
+        if (!choice(d, key, "status message thinking result error stderr")) { return false; }
+        if (text(d, key) === "result") { result = true; }
+    }
+    return result;
+}
+
+export function anotherWorker(d: Map<string,string>): boolean {
+    if (!isList(d, "/others")) { return false; }
+    for (let i: i64 = 0; i < units(d, "/others"); i++) {
+        const key = item("/others", i);
+        if (yes(d, key + "/offers") && yes(d, key + "/online") && yes(d, key + "/claimable") && !yes(d, key + "/updating")
+            && !signedOut(d, key + "/until")) { return true; }
+    }
+    return false;
+}
+
+/// What follows when the AI provider of a worker refused its sign-in, or nothing for any other end of a job. Only the
+/// owner's jobs use that sign-in. The worker yields to others for ten minutes. The job starts again on another one if
+/// no tool ran, so that nothing happens twice. When a worker that already yields fails again, a person hears about it.
+/// blasto_node/fleet.py has the same rules.
+export function signInFailure(value: string): string {
+    const d = parsed(value);
+    if (text(d, "/status") !== "blocked" || text(d, "/owner") !== "owner"
+        || !choice(d, "/message", "cli_session_expired cli_not_signed_in")) { return ""; }
+    const until = amount(d, "/now", 0.0) + 600.0;
+    const again = !signedOut(d, "/until") && untouched(d) && anotherWorker(d);
+    return "{\"until\":" + until.toString() + ",\"again\":" + again.toString() + "}";
+}
+
+/// The place of a kind of work in the queue. Lower numbers start first, and equal ones keep their order. A person
+/// waits for a chat, which is 0. blasto_node/fleet.py has the same rules for chats and slots.
+export function dispatchRank(workType: string): i64 {
+    return workType === "chat" || workType === "voice" ? 0 : 1;
+}
+
+/// Whether a worker may start work that is not a chat. The last of three or more slots stays free for chats.
+export function otherWorkSlot(value: string): boolean {
+    const d = parsed(value);
+    const slots = whole(d, "/slots", 1);
+    return slots < 3 || whole(d, "/running", slots) < slots - 1;
+}
+
+/// How many jobs a provider without a limit of its own runs at once on a worker. A lower number would leave claimed
+/// jobs waiting behind each other on that worker while others are idle.
+export function providerSlots(value: string): i64 {
+    return whole(parsed(value), "/max_jobs", 4);
+}
+
 /// How many milliseconds a reader waits for a job to change, or 0 to answer at once. The reader names the revision
 /// it already has and 1 to 25 seconds. Core holds 20 waits per person and 200 in total. blasto_node/job_waits.py
 /// has the same rule.
