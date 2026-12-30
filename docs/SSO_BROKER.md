@@ -138,6 +138,8 @@ Open **Team & Permissions**, expand **Advanced** and find **App Access**. Give e
 
 Core owners have every Blasto app. Fresh setup stores the first owner with those roles, and an existing owner missing an app entry is backfilled. Secondary Core owners receive those defaults as derived grants. Demoting a Core owner withdraws the derived grants immediately, including Admin, Command Center and Bots, unless that app was granted explicitly. Everyone else has only the apps they have a role in. **Admin is for operators**: only owners have it, and only an owner can grant it. Managers cannot grant Core permissions they do not have.
 
+Under **New people** in **Team & Permissions**, an owner chooses the project roles that everyone added later starts with, and whether people who join through Blasto single sign-on become a `viewer` or a `member` in Core. A member can also use Blasto Vibe as a developer. Until an owner saves a choice, new people have no project roles and join as viewers. People who already have an account do not change. The same settings are at GET and PUT `/api/rbac/defaults`.
+
 For Command Center, set `tenant_id`, `store_ids`, `team_ids`, `product_scopes`, `surface` or `manifest` in the `scopes` of `apps.command_center` through the users API. Its `manager` role is sent as `store_manager`. Command Center currently refuses `*` as a store or team ID, so list the IDs for managers, operators and viewers. Owners and administrators need none.
 
 ### Session length

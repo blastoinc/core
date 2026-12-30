@@ -189,6 +189,7 @@
         "/api/openrouter/disconnect",
         "/api/openrouter/status",
         "/api/rbac/check",
+        "/api/rbac/defaults",
         "/api/rbac/roles",
         "/api/users",
         "/api/users/{id}",

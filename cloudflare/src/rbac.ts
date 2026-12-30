@@ -1,5 +1,5 @@
 // Users, roles and permissions. Keep in sync with blasto_node/rbac.py.
-import { allows, decide, verdict } from "./blasto-policy"
+import { allows, ask, decide, verdict } from "./blasto-policy"
 import { invoke } from "./blasto-runtime"
 import type { Owner } from "./auth"
 import type { Fleet } from "./fleet"
@@ -253,6 +253,33 @@ export function saveUser(users: Users, id: unknown, data: Data, projects: Data, 
   }
   keepOwner(users, id, user)
   return users[id] = user
+}
+
+export type NewUserDefaults = { projects: Record<string, string>; sso_role: string }
+
+/** What the owner chose for new users, without the projects deleted since. */
+export function newUserDefaults(saved: Partial<NewUserDefaults> | undefined, projects: Data): NewUserDefaults {
+  const grants = Object.entries(saved?.projects ?? {})
+  const { sso_role, keep }: { sso_role: string; keep: number[] } = JSON.parse(ask("currentUserDefaults",
+    (saved?.sso_role ?? "") + "\n" + grants.map(([id]) => Object.hasOwn(projects, id) ? "1" : "0").join("")))
+  return { projects: Object.fromEntries(keep.map(i => grants[i])), sso_role }
+}
+
+export function changeNewUserDefaults(saved: Partial<NewUserDefaults> | undefined, data: Data, projects: Data): NewUserDefaults {
+  const next = { ...newUserDefaults(saved, projects), ...data }
+  check(isMap(next.projects), "Invalid project role")
+  const refused = decide("newUserDefaults", { fields: Object.keys(data), sso_role: next.sso_role,
+    roles: [...new Set(Object.values(next.projects))], projects: Object.keys(next.projects).every((p) => Object.hasOwn(projects, p)) })
+  check(!refused, refused)
+  return next
+}
+
+/** Fill in the Vibe role and the projects that the request for a new user leaves out. */
+export function newUserData(data: Data, defaults: NewUserDefaults): Data {
+  const core_role = data.core_role ?? data.apps?.core?.role ?? "member"
+  const vibe_role = decide("newVibeRole", { core_role, given: data.vibe_role !== undefined || data.apps?.vibe !== undefined })
+  return { ...data, ...(vibe_role && { vibe_role }),
+    ...(allows("newUserProjects", { core_role, given: data.projects !== undefined }) && { projects: defaults.projects }) }
 }
 
 export function deleteUser(users: Users, id: string) {

@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa
 
 from . import access, auth, tenants
 from .human import now as timestamp
-from .rbac import save_user
+from .rbac import new_user_data, new_user_defaults, save_user
 
 ISSUER = "https://auth.blasto.dev"
 PREFIX = "/api/auth/sso/"
@@ -141,7 +141,10 @@ def match(s, c, p, explicit=None):
         check(invited and idp not in ("x", "instagram", "tiktok"))
         uid = "sso-" + secrets.token_hex(16)
         # Only an authoritative address may bind existing project invitations.
-        save_user(users, uid, dict(username=uid, email=email if authoritative else None, core_role="viewer"), {}, timestamp())
+        projects = s.get("projects") or {"default": {}}
+        defaults = new_user_defaults(s.get("new_user_defaults"), projects)
+        save_user(users, uid, new_user_data(dict(username=uid, email=email if authoritative else None,
+                                                 core_role=defaults["sso_role"]), defaults), projects, timestamp())
         tenants.route(s, "POST", "/api/tenants/provision", dict(user_id=uid, **({"email": email} if auto else {})), uid)
         s.setdefault("users", {})[uid] = users[uid]
     check(users[uid]["active"])
