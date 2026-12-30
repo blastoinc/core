@@ -1,4 +1,4 @@
-import { aiCaller, aiRoute, aiFailure, aiChatSpeed, aiChatReply, aiOpportunity, aiTurn } from "./ai_route.blasto";
+import { aiRoute, aiFailure, aiChatSpeed, aiChatReply, aiOpportunity, aiTurn } from "./ai_route.blasto";
 import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryEdge } from "./intake.blasto";
 import { archiveJob, archiveAudit, archiveDue, cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobWait, partialText, jobTombstone, tombstoneLive, jobDependencyStatuses, lateCompletion, lostLease, recoveryMode, submissionIdAvailable, continuesTask, continueId, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
@@ -13,7 +13,7 @@ import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.
 import { storageTarget, taskIdWidth, storagePolicy, storageConfig, objectKey, plainScope, replicaCount, storeSyncCommand } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileAttempt, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
-import { accountGate, githubBrowser, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
+import { accountGate, githubBrowser, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, clientCaller, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
 import { signupReply, offlineInvite } from "./signup.blasto";
 import { scheduleRoute, scheduleDue, scheduleTrigger, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
 import { contextScrub, importLimits, importFile, importZip, importFormat, importAuthor, importCandidate, importCommit, importChoice, contextRoute, contextEntry, contextMerge, globalContextAdmin, contextPlan, contextEpoch, contextWrite, contextVisible, contextPeer, contextCard, contextMemory, contextBudget, peerUrl, learnsFromJob } from "./context.blasto";
@@ -130,11 +130,48 @@ test(aiRoute("{\"\": \"o10\", \"/service\": \"f\", \"/app\": \"s14:command_cente
 test(aiRoute("{\"\": \"o10\", \"/service\": \"f\", \"/app\": \"s14:command_center\", \"/task\": \"s19:command_center.turn\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:es\", \"/model_id\": \"s15:astra-6.3-ultra\", \"/max_output_tokens\": \"i0\", \"/input\": \"f\", \"/prompt\": \"t\", \"/size\": \"i900\"}") === "{\"status\":400}");
 test(aiRoute("{\"\": \"o10\", \"/service\": \"f\", \"/app\": \"s14:command_center\", \"/task\": \"s19:command_center.turn\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:es\", \"/model_id\": \"s15:astra-6.3-ultra\", \"/max_output_tokens\": \"i4097\", \"/input\": \"f\", \"/prompt\": \"t\", \"/size\": \"i900\"}") === "{\"status\":400}");
 test(aiRoute("{\"\": \"o10\", \"/service\": \"f\", \"/app\": \"s14:command_center\", \"/task\": \"s19:command_center.turn\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:es\", \"/model_id\": \"s15:astra-6.3-ultra\", \"/max_output_tokens\": \"i640\", \"/input\": \"f\", \"/prompt\": \"f\", \"/size\": \"i900\"}") === "{\"status\":400}");
-test(aiCaller("{\"\": \"o3\", \"/proven\": \"t\", \"/app\": \"s14:command_center\", \"/session\": \"t\"}") === true);
-test(aiCaller("{\"\": \"o3\", \"/proven\": \"f\", \"/app\": \"s14:command_center\", \"/session\": \"t\"}") === false);
-test(aiCaller("{\"\": \"o3\", \"/proven\": \"t\", \"/app\": \"s14:command_center\", \"/session\": \"f\"}") === false);
-test(aiCaller("{\"\": \"o3\", \"/proven\": \"t\", \"/app\": \"s0:\", \"/session\": \"t\"}") === false);
-test(aiCaller("{\"\": \"o2\", \"/proven\": \"t\", \"/session\": \"t\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s14:command_center\",\"/session\":\"t\",\"/route\":\"s21:POST /api/v1/ai/route\"}") === true);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"f\",\"/app\":\"s14:command_center\",\"/session\":\"t\",\"/route\":\"s21:POST /api/v1/ai/route\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s14:command_center\",\"/session\":\"f\",\"/route\":\"s21:POST /api/v1/ai/route\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s0:\",\"/session\":\"t\",\"/route\":\"s21:POST /api/v1/ai/route\"}") === false);
+test(clientCaller("{\"\":\"o3\",\"/proven\":\"t\",\"/session\":\"t\",\"/route\":\"s21:POST /api/v1/ai/route\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s14:GET /api/state\"}") === true);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"f\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s14:GET /api/state\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"f\",\"/route\":\"s14:GET /api/state\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s14:command_center\",\"/session\":\"t\",\"/route\":\"s14:GET /api/state\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:core\",\"/session\":\"t\",\"/route\":\"s14:GET /api/state\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s14:GET /api/users\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s17:GET /api/projects\"}") === true);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s22:PUT /api/projects/site\"}") === true);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s25:DELETE /api/projects/site\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s30:POST /api/projects/site/shares\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s19:GET /api/jobs/job-1\"}") === true);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s14:GET /api/jobs/\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s13:GET /api/jobs\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s27:POST /api/jobs/job-1/append\"}") === true);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s22:POST /api/jobs//append\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s29:POST /api/jobs/job-1/append/x\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s26:GET /api/jobs/job-1/append\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s22:POST /api/tasks/submit\"}") === true);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s20:GET /api/connections\"}") === true);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s21:POST /api/connections\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s39:GET /api/connections/oauth/github/start\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s21:GET /api/github/files\"}") === true);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s28:POST /api/github/pulls/merge\"}") === true);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s25:POST /api/nodes/n1/revoke\"}") === true);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s24:POST /api/nodes/n1/claim\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s20:DELETE /api/nodes/n1\"}") === true);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s35:GET /api/browser/sessions/b1/stream\"}") === true);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s31:DELETE /api/browser/sessions/b1\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s26:PATCH /api/v1/schedules/s1\"}") === true);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s29:GET /api/v1/schedules/s1/runs\"}") === true);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s36:POST /api/trust/approvals/a1/approve\"}") === true);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s22:POST /api/trust/leases\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s16:GET /api/secrets\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s15:PUT /api/config\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s18:GET /api/admin/sso\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s13:GET /projects\"}") === false);
+test(clientCaller("{\"\":\"o4\",\"/proven\":\"t\",\"/app\":\"s4:vibe\",\"/session\":\"t\",\"/route\":\"s0:\"}") === false);
 test(aiFailure("") === "503");
 test(aiFailure("429") === "429");
 test(aiFailure("401") === "502");
@@ -2832,7 +2869,7 @@ function main(op: string, value: string): void {
     if (op === "voiceChoice") { console.log(voiceChoice(value)); }
     if (op === "jobLanguage") { console.log(jobLanguage(value)); }
     if (op === "cleanupRule") { console.log(cleanupRule(value)); }
-    if (op === "aiCaller") { console.log(aiCaller(value)); }
+    if (op === "clientCaller") { console.log(clientCaller(value)); }
     if (op === "aiRoute") { console.log(aiRoute(value)); }
     if (op === "aiFailure") { console.log(aiFailure(value)); }
     if (op === "aiChatSpeed") { console.log(aiChatSpeed(value)); }
