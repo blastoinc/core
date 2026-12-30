@@ -205,7 +205,8 @@ export function continuesTask(value: string): boolean {
 }
 
 /// Whether a job lets its worker use a checkpoint. The job must run on that worker with a live lease. It reads its
-/// own checkpoint and the one of the task it continues, and writes only its own, with its current lease.
+/// own checkpoint and the one of the task it continues, and writes only its own, with its current lease. The
+/// Worker compares the lease and sends only whether it matched.
 export function checkpointAccess(value: string): boolean {
     const d = parsed(value);
     const scope = text(d, "/scope");
@@ -213,7 +214,7 @@ export function checkpointAccess(value: string): boolean {
     if (text(d, "/job/status") !== "running" || text(d, "/job/node") !== text(d, "/node")) { return false; }
     if (amount(d, "/job/expires", 0.0) <= amount(d, "/now", 0.0)) { return false; }
     const own = text(d, "/job/scope") === scope;
-    if (yes(d, "/write")) { return own && text(d, "/lease") !== "" && text(d, "/lease") === text(d, "/job/lease"); }
+    if (yes(d, "/write")) { return own && yes(d, "/job/leased"); }
     return own || text(d, "/job/earlier") === scope;
 }
 

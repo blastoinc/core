@@ -1377,10 +1377,10 @@ export class Fleet {
     this.restore(s)
     const entry = s.tokens[token.split(".")[0]]
     if (!entry?.node_id || ["model_server", "file_server"].includes(entry.role) || !equal(digest, entry.hash) || s.nodes[entry.node_id]?.revoked) return
-    const request = { write: lease !== undefined, scope, lease, node: entry.node_id, now: Date.now() / 1000 }
+    const request = { write: lease !== undefined, scope, node: entry.node_id, now: Date.now() / 1000 }
     const job = Object.values<Data>(s.queues).flatMap(queue => Object.values<Data>(queue)).find(j =>
       j.status === "running" && j.node_id === entry.node_id && allows("checkpointAccess", { ...request, job: {
-        status: j.status, node: j.node_id, expires: j.lease_expires_at, lease: j.lease_id, scope: scopeId(j),
+        status: j.status, node: j.node_id, expires: j.lease_expires_at, leased: !!lease && lease === j.lease_id, scope: scopeId(j),
         earlier: earlierScope(s.queues[j.project ?? "default"], j),
       } }))
     if (job) return job.owner_user_id ?? "owner"
