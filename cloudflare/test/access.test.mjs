@@ -185,6 +185,27 @@ test("Users, tokens and permissions over the API", async t => {
   await api("/api/users/sam", undefined, { status: 404 })
 })
 
+test("New members and admins can use Vibe unless the request says otherwise", async t => {
+  const { api } = server(t)
+  const role = async (id, fields = {}, options = {}) => {
+    const user = await api("/api/users", { id, username: id, ...fields }, options)
+    assert.equal(user.apps.vibe.role, user.vibe_role)
+    return user.vibe_role
+  }
+  assert.equal(await role("sam"), "developer")
+  for (const [permission, allowed] of [["vibe:code", true], ["vibe:admin", false]])
+    assert.equal((await api("/api/rbac/check", { user_id: "sam", app: "vibe", permission })).allowed, allowed)
+  assert.equal(await role("ada", { core_role: "admin" }), "developer")
+  assert.equal(await role("vic", { core_role: "viewer" }), "none")
+  assert.equal(await role("val", { apps: { core: { role: "viewer" } } }), "none")
+  assert.equal(await role("nia", { core_role: "none" }), "none")
+  // The request's own choice wins, and a later change does not bring the default back.
+  assert.equal(await role("kim", { vibe_role: "none" }), "none")
+  assert.equal(await role("pat", { apps: { vibe: { role: "viewer" } } }), "viewer")
+  assert.equal((await api("/api/users/kim", { display_name: "Kim" }, { method: "PATCH" })).vibe_role, "none")
+  assert.equal(await role("one", {}, bearer((await api("/api/users/ada/token", {})).token)), "developer")
+})
+
 test("Members manage only their own connections", async t => {
   const { api } = server(t)
   const user = async (id, core_role) => {

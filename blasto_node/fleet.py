@@ -38,7 +38,7 @@ from .auto import describe, detect_work, infer_provider, model_catalog, offered,
 from .presets import MODEL_ALIASES, SPEED_MODES, canonical_pick, migrate_config
 from .contract import DATABASE_OPTIONS, metadata
 from .health import claimable, heartbeat, recover_leases, recover_offline_workers, worker_metrics
-from .state_sync import latest_checkpoint, save_checkpoint, scope_id
+from .state_sync import earlier_scope, latest_checkpoint, save_checkpoint, scope_id
 from .storage import Storage
 from .storage_policy import check_worker_storage_policy
 from .human import now as timestamp
@@ -2020,8 +2020,9 @@ class Fleet:
                 if (linked and not visible(linked)) or (not linked and current != "owner"):
                     raise Denied()
             if not privileged and not any(
-                j.get("node_id") == node_id and scope_id(j) == scope
-                and (latest or j["lease_id"] == data.get("lease_id")) for j in running
+                j.get("node_id") == node_id and (
+                    scope == earlier_scope(queues[j.get("project", "default")], j) or scope_id(j) == scope if latest
+                    else scope_id(j) == scope and j["lease_id"] == data.get("lease_id")) for j in running
             ):
                 raise Denied()
             if latest:
@@ -2278,6 +2279,9 @@ class Fleet:
             strings(data.get("labels", []))
             if data.get("provider") and data["provider"] not in configured:
                 raise ValueError()
+            continue_from = data.get("continue_from")
+            if continue_from is not None:
+                _check_name("task", continue_from)
             config = queue_config(s, current)
             for item in (data, *(data.get("tasks") or [])):
                 context_limit.bound_attachments(item)
@@ -2354,6 +2358,8 @@ class Fleet:
                 )
                 if task.speed_mode is None:
                     del queues[pid][task.id]["speed_mode"]
+                if continue_from and "tasks" not in data:
+                    queues[pid][task.id]["continue_from"] = continue_from
             policy.queued(pid, [queues[pid][task.id] for task in tasks], data)
             from .free_premium import free_premium
             if free_premium(license):
@@ -2639,8 +2645,10 @@ class Fleet:
                     claimed = j | {"prompt_snippet": snippet} if snippet else j
                     if uid != "owner":
                         claimed = claimed | {"job_config": worker_config(user_config(s, uid), node.get("speed_modes") is True)}
-                    if scope_id(j) in s.get("checkpoints", {}):
-                        claimed = claimed | {"checkpoint_scope": scope_id(j)}
+                    for scope in (scope_id(j), earlier_scope(queues[project_id], j)):
+                        if scope in s.get("checkpoints", {}):
+                            claimed = claimed | {"checkpoint_scope": scope}
+                            break
                     return dict(task=claimed, **{k: j[k] for k in ("lease_id", "node_id", "lease_expires_at")})
             return {"task": None}
         j = (next((j for j in own if j["lease_id"] == data["lease_id"]), None)
@@ -3243,7 +3251,8 @@ class Worker(NodeClient):
             if previous.get("context_summary"):
                 task.prompt += "\nPrevious run context:\n" + str(previous["context_summary"])
             if previous.get("diff"):
-                task.prompt += "\nPrevious workspace diff:\n" + previous["diff"]
+                task.prompt += ("\nUnfinished changes from the previous run. They are not in this workspace yet. "
+                                "Apply the ones you still need:\n" + previous["diff"])
         job["git_ref"] = sha
         record = runner.run_task(task, sha, cancel, secrets=credentials)
         directory = runner.state.job_dir(task.id)
@@ -3260,6 +3269,9 @@ class Worker(NodeClient):
             **artifacts(directory),
             events=events.recent(directory),
         )
+
+        if sha and record.status == "review":
+            result.setdefault("patch", "")  # replaces the unfinished changes of an earlier run
 
         if (not job.get("bot_id") and (job.get("pr_only") or runner.config.coordinator.auto_pr)
                 and task.kind == "code" and record.status == "review"

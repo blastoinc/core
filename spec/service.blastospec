@@ -331,6 +331,16 @@
       "severity": "must"
     },
     {
+      "id": "unfinished-work",
+      "rule": "When a code task in a git checkout reaches the time limit, the worker saves its changes as the job patch and in its last checkpoint. The job stays blocked and no pull request is opened. A patch that contains a known secret is not saved. Submitting a task with continue_from gives it that checkpoint. A continuing task can read the earlier checkpoint while it runs but never write it. A later provider that also fails keeps the patch unless it saves its own changes. A later run that finishes replaces it, also when it changed nothing.",
+      "severity": "must"
+    },
+    {
+      "id": "new-user-vibe-role",
+      "rule": "A new Core member or admin gets vibe_role developer when the request names no Vibe role in vibe_role or apps.vibe. Core viewers, users with Core role none and users created by single sign-on start with none. The default applies only at creation and never changes an existing user. The dashboard form suggests the same role.",
+      "severity": "must"
+    },
+    {
       "id": "member-connections",
       "rule": "Core members, admins and owners hold connections:manage. It covers only the caller's own connections, custom secrets and Connectors accounts, under /api/connections, /api/secrets and /api/connectors. Core viewers do not hold it. It never grants settings:write. Granting a shared connection, 1Password, remote sessions and Core vault items stay owner only, and the dashboard shows them only to owners.",
       "severity": "must"
@@ -804,6 +814,11 @@
             "serial": {
               "type": "boolean",
               "required": false
+            },
+            "continue_from": {
+              "type": "string",
+              "required": false,
+              "description": "ID of an earlier task in the same project. If that task is blocked and belongs to the same user and bot, the new task gets its last checkpoint, with any unfinished changes. Otherwise it is ignored. Applies to a single task, not to a tasks array."
             },
             "depends_on": {
               "type": "array",
@@ -1564,7 +1579,7 @@
           "method": "POST",
           "path": "/api/users",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Creates a user with core_role, vibe_role, projects, optional apps (role, allow, deny and scopes by app) and optional password. Optional node_access is all (default), none or an array of 1 to 256 node IDs. It limits the node list, eligible workers and model servers without granting fleet administration. Responses report has_password and never include a password or salt. Requires users:manage."
+          "notes": "Implemented. Creates a user with core_role (default member), vibe_role, projects, optional apps (role, allow, deny and scopes by app) and optional password. Optional node_access is all (default), none or an array of 1 to 256 node IDs. It limits the node list, eligible workers and model servers without granting fleet administration. Responses report has_password and never include a password or salt. Requires users:manage."
         },
         {
           "method": "GET",
@@ -2281,7 +2296,7 @@
           "method": "GET",
           "path": "/api/state/checkpoints/{id}/latest",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Returns the latest checkpoint for a scope."
+          "notes": "Implemented. Returns the latest checkpoint for a scope. A node may read the scope of its running task and of the blocked task that it continues."
         },
         {
           "method": "GET",

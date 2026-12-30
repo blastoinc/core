@@ -13,6 +13,14 @@ def scope_id(job):
     return job.get("project", "default") + ":" + job["task_id"]
 
 
+def earlier_scope(queue, job):
+    """Return the checkpoint scope of the failed task that this one continues, if it may read it."""
+    earlier = queue.get(job.get("continue_from"))
+    if (earlier and earlier["status"] == "blocked" and earlier.get("bot_id") == job.get("bot_id")
+            and earlier.get("owner_user_id", "owner") == job.get("owner_user_id", "owner")):
+        return scope_id(earlier)
+
+
 def save_checkpoint(state, root, data: Checkpoint, now: float):
     scope = data.get("scope_id")
     if not isinstance(scope, str) or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,256}", scope) or scope in ("__proto__", "constructor", "prototype"):
