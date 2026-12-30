@@ -480,13 +480,27 @@ def user_config(state, uid):
 
 
 def worker_config(cfg, speed_modes):
-    """Older workers reject unknown provider options, even when they are unused."""
-    if speed_modes:
-        return cfg
-    legacy = copy.deepcopy(cfg)
-    for spec in legacy.get("providers", {}).values():
-        spec.get("options", {}).pop("speed_mode", None)
-    return legacy
+    """Let a provider without a limit of its own fill every slot, or claimed jobs wait behind each other.
+
+    Older workers reject unknown provider options, even when they are unused.
+    """
+    cfg = copy.deepcopy(cfg)
+    for spec in cfg.get("providers", {}).values():
+        spec.setdefault("max_concurrency", cfg.get("max_jobs", 4))
+        if not speed_modes:
+            spec.get("options", {}).pop("speed_mode", None)
+    return cfg
+
+
+def is_chat(job):
+    """Tell whether a person waits for this job in a conversation. Keep in sync with cloudflare/blasto/fleet.blasto."""
+    return job.get("work_type") in ("chat", "voice")
+
+
+def takes_other_work(node, running):
+    """Tell whether a worker may start work that is not a chat. The last of three or more slots stays free for chats."""
+    slots = node.get("max_concurrency", 1)
+    return slots < 3 or running < slots - 1
 
 
 def user_language(state, uid):
@@ -2069,6 +2083,7 @@ class Fleet:
                     s["user_configs"][current] = cfg
                 s["config_version"] += 1
             if not privileged:
+                unlimited = [name for name, spec in cfg["providers"].items() if spec.get("max_concurrency") is None]
                 cfg = worker_config(cfg, parse_qs(query).get("speed_modes") == ["1"])
             if not privileged and not cfg.get("router", {}).get("auto_model_selection"):
                 # Only automatic routing uses voice models, and older workers reject settings they do not know.
@@ -2076,8 +2091,10 @@ class Fleet:
             result = {"config": cfg, "config_version": s["config_version"], "workers_ai_connected": connected}
             if privileged:
                 result["model_catalog"] = catalog_response()
-            elif settings := user_config(s, current).get("voice_models"):
-                result["voice_models"] = settings  # for tasks that select a model automatically on their own
+            else:
+                result["unlimited_providers"] = unlimited  # a worker with more slots than max_jobs raises only these
+                if settings := user_config(s, current).get("voice_models"):
+                    result["voice_models"] = settings  # for tasks that select a model automatically on their own
             return result
 
         if path.startswith("/api/vcs/"):
@@ -2563,6 +2580,7 @@ class Fleet:
                     if p.get("max_active_tasks") and active[key] >= p["max_active_tasks"]
                 }
                 loads = Counter(j["node_id"] for j in running)
+                others = Counter(j["node_id"] for j in running if not is_chat(j))
                 homes = s.setdefault("workspaces", {})  # workspace -> the worker that last ran it
                 issuers = {t["node_id"]: t.get("owner_user_id", "owner") for t in tokens.values() if t.get("node_id")}
 
@@ -2575,6 +2593,8 @@ class Fleet:
                     return bool(spec.model) or (not needed and (own or spec.type not in HTTP_TYPES))
 
                 def can_run(worker_node, j):
+                    if not is_chat(j) and not takes_other_work(worker_node, others[worker_node["node_id"]]):
+                        return False
                     if not set(j["labels"]) <= set(worker_node.get("labels", [])) or not meets(worker_node, j):
                         return False
                     if j.get("required_toolchains"):
@@ -2606,7 +2626,7 @@ class Fleet:
                         for p in pool
                     )
 
-                for j in all_jobs:
+                for j in sorted(all_jobs, key=is_chat, reverse=True):
                     project_id = j.get("project", "default")
                     if current != "owner" and j.get("owner_user_id", "owner") != current:
                         continue
@@ -3092,7 +3112,13 @@ class Worker(NodeClient):
         if doc.get("voice_models"):
             doc["config"].setdefault("voice_models", doc["voice_models"])
         validate(doc["config"])
-        cfg = QueueConfig.from_dict(merge_config(doc["config"], local))
+        merged = merge_config(doc["config"], local)
+        for name, spec in merged["providers"].items():
+            # Core sent its own number of slots for these. This worker may have more.
+            if name in doc.get("unlimited_providers", []) and "max_concurrency" not in local.get("providers", {}).get(name, {}):
+                spec.pop("max_concurrency", None)
+            spec.setdefault("max_concurrency", merged.get("max_jobs", 4))
+        cfg = QueueConfig.from_dict(merged)
         if self.args.auto_pr:
             cfg.coordinator.auto_pr = True
         runner = QueueRunner(cfg)

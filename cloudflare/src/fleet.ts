@@ -79,10 +79,12 @@ function userConfig(s: Data, current: string): Data {
 }
 
 function workerConfig(c: Data, supportsModes: boolean) {
-  if (supportsModes) return c
-  const legacy = structuredClone(c)
-  for (const p of Object.values<Data>(legacy.providers)) delete p.options?.speed_mode
-  return legacy
+  const config = structuredClone(c), slots = Number(decide("providerSlots", { max_jobs: c.max_jobs }))
+  for (const p of Object.values<Data>(config.providers)) {
+    p.max_concurrency ??= slots
+    if (!supportsModes) delete p.options?.speed_mode
+  }
+  return config
 }
 
 const safe = (x: unknown) =>
@@ -1905,7 +1907,9 @@ export class Fleet {
       const extra: Data = admin ? { model_catalog: modelSettings() } :
         config === rest && voice_models ? { voice_models } : {} // for tasks that select a model on their own
       return visible({ config: admin ? config : workerConfig(config, url.searchParams.get("speed_modes") === "1"),
-        config_version: s.config_version, workers_ai_connected: !!this.aiCredentials(current), ...extra })
+        config_version: s.config_version, workers_ai_connected: !!this.aiCredentials(current), ...extra,
+        // A worker with more slots than max_jobs raises only these.
+        ...(admin ? {} : { unlimited_providers: Object.keys(config.providers).filter(p => config.providers[p].max_concurrency == null) }) })
     }
     if (method === "GET" && ["/api/state", "/api/nodes", "/api/workers", "/api/toolchains"].includes(path))
       return this.dashboardView(s, url, { pid, current, legacy, readable, allowed, scoped, running,
@@ -2253,8 +2257,22 @@ export class Fleet {
       if (updates.blocked(s, name)) return json({ task: null })
       const full = new Set(Object.values<Data>(projects).filter((p) => p.max_active_tasks &&
         running.filter((j) => (j.project ?? "default") === p.id).length >= p.max_active_tasks).map((p) => p.id))
-      const loads = new Map<string, number>()
-      for (const j of running) loads.set(j.node_id, (loads.get(j.node_id) ?? 0) + 1)
+      const loads = new Map<string, number>(), others = new Map<string, number>(), open = new Map<string, boolean>()
+      const ranks = new Map<string, number>()
+      const rank = ({ work_type }: Data) => {
+        const type = String(work_type ?? "")
+        if (!ranks.has(type)) ranks.set(type, Number(ask("dispatchRank", type)))
+        return ranks.get(type)!
+      }
+      const isChat = (j: Data) => rank(j) === 0
+      for (const j of running) {
+        loads.set(j.node_id, (loads.get(j.node_id) ?? 0) + 1)
+        if (!isChat(j)) others.set(j.node_id, (others.get(j.node_id) ?? 0) + 1)
+      }
+      const takesOthers = ({ node_id: id, max_concurrency: slots = 1 }: Data) => {
+        if (!open.has(id)) open.set(id, allows("otherWorkSlot", { slots, running: others.get(id) ?? 0 }))
+        return open.get(id)!
+      }
       // Use token bindings even for workers registered before tenant-scoped scheduling.
       const issuers = new Map<string, string>()
       for (const token of Object.values<Data>(tokens))
@@ -2262,6 +2280,7 @@ export class Fleet {
       const configs = new Map<string, Data>([[current, c]])
       const canRun = (n: Data, j: Data, issuer = issuers.get(n.node_id) ?? n.owner_user_id ?? "owner") => {
         if (issuer !== "owner" && issuer !== (j.owner_user_id ?? "owner")) return false
+        if (!isChat(j) && !takesOthers(n)) return false
         if (!j.labels.every((l: string) => n.labels.includes(l)) || !meets(n, j)) return false
         // A worker without a repo is not bound to one checkout and clones what a job selects.
         if (j.repo && n.repo && j.repo !== n.repo) return false
@@ -2300,9 +2319,9 @@ export class Fleet {
         })
       }
       if (mayClaim(s, n) && own.length < n.max_concurrency)
-        for (const j of all) {
+        for (const j of all.filter(j => j.status === "waiting").sort((a, b) => rank(a) - rank(b))) {
           const project = j.project ?? "default"
-          if (full.has(project) || j.status !== "waiting") continue
+          if (full.has(project)) continue
           const queue = queues[project]
           if (j.depends_on?.length) {
             const ready = dependencyStatuses ??= ask("jobDependencyStatuses", "").split(" ").filter(Boolean)
