@@ -7,6 +7,7 @@ import test_smart_routing
 from test_runner import RepoTestCase, agent
 from test_ui import serve
 
+from blasto_node.fleet import untouched
 from blasto_node.i18n import t
 from blasto_node.ui import server
 
@@ -30,11 +31,13 @@ class SignInTests(RepoTestCase):
     def claim(self, name):
         return self.api(f"nodes/{name}/claim", {}, self.tokens[name])
 
-    def end(self, name, error):
+    def end(self, name, error, *steps):
         """Let a worker claim the next job and end it with this error. Return the job."""
         claimed = self.claim(name)
+        events = [{"type": kind, "summary": kind, "data": {}} for kind in (*steps, "message", "result", "error")]
+        events.insert(0, {"type": "status", "summary": "running", "data": {}})
         self.api(f"nodes/{name}/complete", {"lease_id": claimed["lease_id"], "status": "blocked",
-                                            "provider": "claude", "error": error}, self.tokens[name])
+                                            "provider": "claude", "error": error, "events": events}, self.tokens[name])
         return self.api("jobs/" + claimed["task"]["id"])
 
     def test_a_job_moves_on_until_no_worker_is_signed_in(self):
@@ -66,3 +69,18 @@ class SignInTests(RepoTestCase):
         self.worker("two")
         self.ask("b")
         self.assertEqual(self.end("two", t("cli_run_failed"))["status"], "blocked")
+
+    def test_a_job_that_used_a_tool_never_starts_again(self):
+        self.worker("one")
+        self.worker("two")
+        for job, step in (("a", "tool_call"), ("b", "stdout")):  # plain output may hide a tool
+            self.ask(job)
+            self.assertEqual(self.end("one", t("cli_session_expired"), step)["status"], "blocked")
+            self.api("nodes/register", {"node_id": "one", "providers": ["claude"], "max_concurrency": 4}, self.tokens["one"])
+
+    def test_only_a_complete_log_of_steps_proves_that_no_tool_ran(self):
+        start, result = {"type": "status", "summary": "running"}, {"type": "result", "summary": "x"}
+        self.assertTrue(untouched([start, {"type": "stderr"}, result]))
+        for events in (None, [], [start], [result], [start, "x", result], [{"type": "status", "summary": "init"}, result]):
+            with self.subTest(events=events):
+                self.assertFalse(untouched(events))

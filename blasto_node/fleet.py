@@ -1132,6 +1132,16 @@ def meets(node, needs):
     )
 
 
+def untouched(events):
+    """Tell whether the events of a run prove that no tool ran. They start with the run, so none are missing, and the
+    result shows that the agent reports each step."""
+    if not isinstance(events, list) or not all(isinstance(e, dict) for e in events):
+        return False
+    kinds = [e.get("type") for e in events]
+    return (kinds[:1] == ["status"] and events[0].get("summary") == "running" and "result" in kinds
+            and set(kinds) <= {"status", "message", "thinking", "result", "error", "stderr"})
+
+
 def signed_out(node, now):
     """Tell whether a worker still yields after its AI provider refused its sign-in."""
     return node.get("signed_out_until", 0) > now
@@ -2680,7 +2690,8 @@ class Fleet:
             others = any(n is not node and claimable(n) and data.get("provider") in n["providers"]
                          and node_status(n, now, self.ttl) == "online" and not worker_updates.blocked(s, n["node_id"])
                          and not signed_out(n, now) for n in nodes.values())
-            if others and not signed_out(node, now):  # otherwise a person hears about it
+            # Start again only when nothing can happen twice. Otherwise a person hears about it.
+            if others and untouched(data.get("events")) and not signed_out(node, now):
                 data.update(status="waiting", error=None)
             node["signed_out_until"] = now + _SIGNED_OUT_S
         policy = trust.Trust(s, uid, now, "worker")

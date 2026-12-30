@@ -54,7 +54,7 @@ _AUTH_EXPIRED = re.compile(
     re.IGNORECASE,
 )
 _AUTH_MISSING = re.compile(
-    r"Not logged in|CODEX_API_KEY|not signed in|please (?:log|sign) in",
+    r"Not logged in|CODEX_API_KEY|not signed in|please (?:log|sign) in|please run /login",
     re.IGNORECASE,
 )
 _JSONISH = re.compile(r'^\s*[\[{]|["\']\w+["\']\s*:|[{}\[\]]|","')

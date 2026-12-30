@@ -34,9 +34,10 @@ function server(t) {
   const ask = id => api("tasks/submit", { id, prompt: "Hello", kind: "research", work_type: "chat" })
   const claim = name => api(`nodes/${name}/claim`, {}, tokens[name])
   // Let a worker claim the next job and end it with this error. Return the job.
-  const fail = async (name, error) => {
+  const fail = async (name, error, ...steps) => {
     const { lease_id, task } = await claim(name)
-    await api(`nodes/${name}/complete`, { lease_id, status: "blocked", provider: "claude", error }, tokens[name])
+    const events = [{ type: "status", summary: "running" }, ...[...steps, "message", "result", "error"].map(type => ({ type, summary: type }))]
+    await api(`nodes/${name}/complete`, { lease_id, status: "blocked", provider: "claude", error, events }, tokens[name])
     return api("jobs/" + task.id)
   }
   return { worker, ask, claim, fail }
@@ -73,4 +74,12 @@ test("other errors and a single worker end the job", async t => {
   await worker("two")
   await ask("b")
   assert.equal((await fail("two", en.cli_run_failed)).status, "blocked")
+})
+
+test("a job that used a tool never starts again", async t => {
+  const { worker, ask, fail } = server(t)
+  await worker("one")
+  await worker("two")
+  await ask("a")
+  assert.equal((await fail("one", en.cli_session_expired, "tool_call")).status, "blocked")
 })

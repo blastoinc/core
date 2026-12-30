@@ -271,9 +271,9 @@ const resolved = (c: Data, j: Data) => {
     return null
   }
 }
-// Installed workers report a refused sign-in only with one of these messages, in the job owner's language.
-const SIGNED_OUT = (["en", "es"] as const).flatMap(l => [t("cli_session_expired", l), t("cli_not_signed_in", l)])
-const signedOut = (n: Data, now: number) => !!n.signed_out_until && allows("signedOut", { until: n.signed_out_until, now })
+// Workers report a failed agent only as one of these messages, in the job owner's language.
+const cliMessage = (error: unknown) => (["cli_session_expired", "cli_not_signed_in", "cli_run_failed"] as const)
+  .find(key => error === t(key, "en") || error === t(key, "es"))
 function release(j: Data) {
   delete j.lease_id
   delete j.lease_expires_at
@@ -2249,7 +2249,7 @@ export class Fleet {
     }
     if (worker[2] === "claim") {
       const users = this.get("users") ?? {}
-      const models = new Map<string, ReturnType<typeof modelPool>>()
+      const models = new Map<string, ReturnType<typeof modelPool>>(), tiers = new Map<string, number>()
       if (updates.blocked(s, name)) return json({ task: null })
       const full = new Set(Object.values<Data>(projects).filter((p) => p.max_active_tasks &&
         running.filter((j) => (j.project ?? "default") === p.id).length >= p.max_active_tasks).map((p) => p.id))
@@ -2311,8 +2311,12 @@ export class Fleet {
           if (!canRun(n, j, current)) continue
           const homes = s.workspaceHomes ??= {} // workspace -> the worker that last ran it
           const routed = isRouted(j)
-          // Healthy workers that are signed in first, then those already in a checkout of the job's repo.
-          const tier = (n: Data) => (n.health === "healthy" && !signedOut(n, now) ? 0 : 2) + (j.repo && n.repo !== j.repo ? 1 : 0)
+          const tier = (n: Data) => {
+            const other_repo = !!j.repo && n.repo !== j.repo, key = n.node_id + " " + other_repo
+            if (!tiers.has(key))
+              tiers.set(key, Number(decide("workerTier", { health: n.health, until: n.signed_out_until, now, other_repo })))
+            return tiers.get(key)!
+          }
           if (routed || tier(n)) {
             // Leave the job to a better worker, but not for long in case it is not claiming.
             const readyIds = claimableIds(nodes)
@@ -2358,15 +2362,22 @@ export class Fleet {
     }
     if ("pr_url" in d)
       valid(typeof d.pr_url === "string" && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(d.pr_url))
-    // Only the owner's jobs use the sign-in of the worker.
-    if (d.status === "blocked" && SIGNED_OUT.includes(d.error) && (job.owner_user_id ?? "owner") === "owner") {
-      const ids = claimableIds(nodes)
-      const others = Object.values<Data>(nodes).some(other => other !== n && ids.has(other.node_id) &&
-        other.providers.includes(d.provider) && nodeStatus(other, now, ttl) === "online" &&
-        !updates.blocked(s, other.node_id) && !signedOut(other, now))
-      const { until, again } = verdict<{ until: number, again: boolean }>("signInFailure", { now, others, yields: signedOut(n, now) })
-      n.signed_out_until = until
-      if (again) Object.assign(d, { status: "waiting", error: null })
+    const message = cliMessage(d.error)
+    if (message) {
+      const ids = claimableIds(nodes), events: Data[] = Array.isArray(d.events) ? d.events : []
+      const next = decide("signInFailure", {
+        status: d.status, owner: job.owner_user_id ?? "owner", message, now, until: n.signed_out_until,
+        events: events.map(e => e?.type), first: events[0]?.summary,
+        others: Object.values<Data>(nodes).filter(other => other !== n).map(other => ({
+          offers: other.providers.includes(d.provider), online: nodeStatus(other, now, ttl) === "online",
+          claimable: ids.has(other.node_id), updating: updates.blocked(s, other.node_id), until: other.signed_out_until,
+        })),
+      })
+      if (next) {
+        const { until, again } = JSON.parse(next)
+        n.signed_out_until = until
+        if (again) Object.assign(d, { status: "waiting", error: null })
+      }
     }
     const policy = new Trust(s, job.owner_user_id ?? "owner", now, "worker")
     policy.reportTools(job, d.events, job.events)

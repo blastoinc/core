@@ -112,7 +112,7 @@
     },
     {
       "id": "signed-out-worker",
-      "rule": "In both runtimes, when a worker ends a job of owner as blocked because its AI provider refused the sign-in, that worker yields to healthy workers for ten minutes or until it registers again. The job returns to waiting without an error when the worker did not already yield and another online worker that does not yield offers the same provider. Otherwise it stays blocked with the error. Core recognizes the cli_session_expired and cli_not_signed_in messages in English and Spanish, so installed workers need no update. On macOS a worker renews a refused Keychain login and runs the agent once more, only when the refusal came before any tool call.",
+      "rule": "In both runtimes, when a worker ends a job of owner as blocked because its AI provider refused the sign-in, that worker yields to healthy workers for ten minutes or until it registers again. The job returns to waiting without an error when its reported events start with the run, include a result of the agent and show no tool, command, file change or plain output, so nothing can happen twice, and when the worker did not already yield and another online worker that does not yield offers the same provider. Otherwise it stays blocked with the error. Core recognizes the cli_session_expired and cli_not_signed_in messages in English and Spanish, so installed workers need no update. On macOS a worker renews a refused Keychain login and runs the agent once more, only when the refusal came before any tool call.",
       "severity": "must"
     },
     {

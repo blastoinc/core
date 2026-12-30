@@ -126,19 +126,52 @@ export function jobDependencyStatuses(value: string): string {
     return value === "" ? "review completed" : "";
 }
 
-/// What follows when the AI provider of a worker refuses its sign-in. The worker then yields to others for ten
-/// minutes, and the job may start on another one. A worker that already yields ends the job, so that a person hears
-/// about it. blasto_node/fleet.py has the same rule.
-export function signInFailure(value: string): string {
-    const d = parsed(value);
-    const until = amount(d, "/now", 0.0) + 600.0;
-    const again = yes(d, "/others") && !yes(d, "/yields");
-    return "{\"until\":" + until.toString() + ",\"again\":" + again.toString() + "}";
+/// Whether a worker still yields after its AI provider refused its sign-in.
+export function signedOut(d: Map<string,string>, key: string): boolean {
+    return isNumber(d, key) && amount(d, key, 0.0) > amount(d, "/now", 0.0);
 }
 
-export function signedOut(value: string): boolean {
+/// Which workers get a job first: healthy ones that are signed in, then those already in a checkout of its repo.
+export function workerTier(value: string): i64 {
     const d = parsed(value);
-    return isNumber(d, "/until") && amount(d, "/until", 0.0) > amount(d, "/now", 0.0);
+    const ready: i64 = text(d, "/health") === "healthy" && !signedOut(d, "/until") ? 0 : 2;
+    return ready + (yes(d, "/other_repo") ? 1 : 0);
+}
+
+/// Whether the events of a run prove that no tool ran. They start with the run, so none are missing, and the result
+/// shows that the agent reports each step.
+export function untouched(d: Map<string,string>): boolean {
+    if (!isList(d, "/events") || text(d, item("/events", 0)) !== "status" || text(d, "/first") !== "running") { return false; }
+    let result = false;
+    for (let i: i64 = 0; i < units(d, "/events"); i++) {
+        const key = item("/events", i);
+        if (!choice(d, key, "status message thinking result error stderr")) { return false; }
+        if (text(d, key) === "result") { result = true; }
+    }
+    return result;
+}
+
+export function anotherWorker(d: Map<string,string>): boolean {
+    if (!isList(d, "/others")) { return false; }
+    for (let i: i64 = 0; i < units(d, "/others"); i++) {
+        const key = item("/others", i);
+        if (yes(d, key + "/offers") && yes(d, key + "/online") && yes(d, key + "/claimable") && !yes(d, key + "/updating")
+            && !signedOut(d, key + "/until")) { return true; }
+    }
+    return false;
+}
+
+/// What follows when the AI provider of a worker refused its sign-in, or nothing for any other end of a job. Only the
+/// owner's jobs use that sign-in. The worker yields to others for ten minutes. The job starts again on another one if
+/// no tool ran, so that nothing happens twice. When a worker that already yields fails again, a person hears about it.
+/// blasto_node/fleet.py has the same rules.
+export function signInFailure(value: string): string {
+    const d = parsed(value);
+    if (text(d, "/status") !== "blocked" || text(d, "/owner") !== "owner"
+        || !choice(d, "/message", "cli_session_expired cli_not_signed_in")) { return ""; }
+    const until = amount(d, "/now", 0.0) + 600.0;
+    const again = !signedOut(d, "/until") && untouched(d) && anotherWorker(d);
+    return "{\"until\":" + until.toString() + ",\"again\":" + again.toString() + "}";
 }
 
 /// How many milliseconds a reader waits for a job to change, or 0 to answer at once. The reader names the revision
