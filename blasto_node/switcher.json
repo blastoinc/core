@@ -33,12 +33,5 @@
     "icon_key": "bots",
     "uri_scheme": "blasto-bots://",
     "sso_handoff": true
-  },
-  {
-    "id": "admin",
-    "name": "Blasto Admin",
-    "icon_key": "admin",
-    "uri_scheme": null,
-    "sso_handoff": true
   }
 ]

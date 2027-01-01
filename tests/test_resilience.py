@@ -42,6 +42,8 @@ class ResilienceTests(unittest.TestCase):
     def test_contract(self):
         meta = self.api("capabilities", token="")
         self.assertEqual(meta["service"], "core")
+        # Only discovery reports this one, because it depends on the address people use.
+        self.assertIs(meta["capabilities"].pop("setup_code_required"), True)
         self.assertEqual(meta["capabilities"]["db_backends"], ["durable_object", "d1", "hyperdrive"])
         self.assertEqual(meta["capabilities"]["object_backends"], ["local", "r2", "s3", "azure_blob", "gcs", "node"])
         for response in [self.api("storage/config"), self.api("storage/config", {"objects": "local"}, method="PUT"),

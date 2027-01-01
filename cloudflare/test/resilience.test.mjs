@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { licenseEnv } from "./licensed.mjs"
+import "./harness.mjs"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { alias } from "./fixtures/sql.mjs"
@@ -139,7 +139,7 @@ function fleetApi(env = {}) {
     if (query.startsWith("SELECT data FROM fleet")) return { toArray: () => parts }
     return { toArray: () => query.startsWith("SELECT data FROM credentials") && rows.has(id) ? [{ data: rows.get(id) }] : [] }
   } }
-  const handler = new ForemanState({ storage: { ...local(), sql, transactionSync: fn => fn() } }, { CORE_API_TOKEN: "admin-token", ...licenseEnv, ...env })
+  const handler = new ForemanState({ storage: { ...local(), sql, transactionSync: fn => fn() } }, { CORE_API_TOKEN: "admin-token", ...env })
   async function api(path, body, status = 200, method = body ? "POST" : "GET", token = "admin-token", user) {
     const res = await handler.fetch(new Request("https://example.test/api/" + path, { method,
       body: JSON.stringify(body), headers: { Authorization: "Bearer " + token, ...(user && { "X-Blasto-User-Id": user }) } }))
@@ -148,7 +148,8 @@ function fleetApi(env = {}) {
     if (["config", "control"].includes(path) || /^(nodes|projects|tasks|trust|updates)\//.test(path)) return result
     assert.equal(result.ok, status === 200)
     assert.equal(result.api_version, metadata.api_version)
-    assert.deepEqual(result.capabilities, metadata.capabilities)
+    // Only discovery reports setup_code_required, because it depends on the address people use.
+    assert.deepEqual(result.capabilities, { ...metadata.capabilities, ...(path === "capabilities" && { setup_code_required: true }) })
     return result
   }
   return { api, handler, state: () => JSON.parse(parts.map(p => p.data).join("")) }

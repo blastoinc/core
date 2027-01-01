@@ -28,7 +28,7 @@ CLOUDFLARE = Path(__file__).parents[1] / "cloudflare/src"
 class SelfUpdateTests(ServerTestCase):
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.dict(os.environ, BLASTO_INVITE_CODES="TEST", CORE_API_TOKEN="offline-test", GITHUB_TOKEN=SECRET))
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="offline-test", GITHUB_TOKEN=SECRET))
         self.enterContext(patch.object(updater, "API", self.url))
         self.enterContext(patch.object(updater, "repository", return_value="team/project"))
         # Nothing here may reach the real pip or git.
@@ -87,7 +87,7 @@ class SelfUpdateTests(ServerTestCase):
         self.install.assert_called_once()
 
     def owner_cookie(self):
-        data = dict(username="owner", password="owner-password", invite_code="TEST", setup_token="offline-test")
+        data = dict(username="owner", password="owner-password", setup_code="offline-test")
         headers = {"Content-Type": "application/json", "Origin": self.dashboard}
         with urlopen(Request(self.dashboard + "/auth/setup", json.dumps(data).encode(), headers), timeout=5) as r:
             return r.headers["Set-Cookie"].split(";")[0]

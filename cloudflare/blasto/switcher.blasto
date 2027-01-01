@@ -1,5 +1,5 @@
 // App-switcher catalog, destination and menu policy. The TypeScript host
-// authenticates the caller, reads license and grant state, and returns the
+// authenticates the caller, reads settings and grants, and returns the
 // JSON this module builds. Client data never selects a different catalog.
 
 export interface SwitchLimit { ok: boolean; values: string[]; }
@@ -7,11 +7,10 @@ export interface Dest {
     id: string; public_url: string; public_set: boolean;
     blasto_url: string; blasto_set: boolean; foreman_url: string; foreman_set: boolean;
     app_url: string; app_set: boolean; sso_url: string; sso_set: boolean;
-    instance_url: string; overridden: boolean;
 }
 export interface SwitchIn {
-    valid: boolean; status: string; active: boolean; operator: boolean; local: boolean; host: string;
-    products: SwitchLimit; core_limit: SwitchLimit; command_limit: SwitchLimit; dests: Dest[];
+    active: boolean; local: boolean; host: string;
+    core_limit: SwitchLimit; command_limit: SwitchLimit; dests: Dest[];
 }
 export interface OriginIn { value: string; given: boolean; local: boolean; }
 export interface SiblingIn { host: string; id: string; }
@@ -21,12 +20,12 @@ export interface App {
 }
 
 export function catalog(): string {
-    return "[{\"id\":\"command-center\",\"name\":\"Command Center\",\"icon_key\":\"command-center\",\"uri_scheme\":\"blasto-command-center://\",\"has_scheme\":true,\"sso_handoff\":true},{\"id\":\"core\",\"name\":\"Blasto Core\",\"icon_key\":\"core\",\"uri_scheme\":\"\",\"has_scheme\":false,\"sso_handoff\":true},{\"id\":\"vibe\",\"name\":\"Blasto Vibe\",\"icon_key\":\"vibe\",\"uri_scheme\":\"blasto-vibe://\",\"has_scheme\":true,\"sso_handoff\":true},{\"id\":\"pulse\",\"name\":\"Blasto Pulse\",\"icon_key\":\"pulse\",\"uri_scheme\":\"blasto-pulse://\",\"has_scheme\":true,\"sso_handoff\":true},{\"id\":\"bots\",\"name\":\"Blasto Bots\",\"icon_key\":\"bots\",\"uri_scheme\":\"blasto-bots://\",\"has_scheme\":true,\"sso_handoff\":true},{\"id\":\"admin\",\"name\":\"Blasto Admin\",\"icon_key\":\"admin\",\"uri_scheme\":\"\",\"has_scheme\":false,\"sso_handoff\":true}]";
+    return "[{\"id\":\"command-center\",\"name\":\"Command Center\",\"icon_key\":\"command-center\",\"uri_scheme\":\"blasto-command-center://\",\"has_scheme\":true,\"sso_handoff\":true},{\"id\":\"core\",\"name\":\"Blasto Core\",\"icon_key\":\"core\",\"uri_scheme\":\"\",\"has_scheme\":false,\"sso_handoff\":true},{\"id\":\"vibe\",\"name\":\"Blasto Vibe\",\"icon_key\":\"vibe\",\"uri_scheme\":\"blasto-vibe://\",\"has_scheme\":true,\"sso_handoff\":true},{\"id\":\"pulse\",\"name\":\"Blasto Pulse\",\"icon_key\":\"pulse\",\"uri_scheme\":\"blasto-pulse://\",\"has_scheme\":true,\"sso_handoff\":true},{\"id\":\"bots\",\"name\":\"Blasto Bots\",\"icon_key\":\"bots\",\"uri_scheme\":\"blasto-bots://\",\"has_scheme\":true,\"sso_handoff\":true}]";
 }
 
 export function siblingHost(id: string): string {
     if (id === "command-center") { return "command"; }
-    if (["core", "vibe", "pulse", "bots", "admin"].includes(id)) { return id; }
+    if (["core", "vibe", "pulse", "bots"].includes(id)) { return id; }
     return "";
 }
 
@@ -165,21 +164,15 @@ export function destination(app: App, dest: Dest, local: boolean, host: string):
         value = pick(value, present(value, set), dest.foreman_url, dest.foreman_set);
         set = present(value, set) || dest.foreman_set;
     }
-    if (app.id !== "admin") {
-        value = pick(value, present(value, set), dest.app_url, dest.app_set);
-        set = present(value, set) || dest.app_set;
-    }
+    value = pick(value, present(value, set), dest.app_url, dest.app_set);
+    set = present(value, set) || dest.app_set;
     if (app.id === "core") {
         value = pick(value, present(value, set), dest.sso_url, dest.sso_set);
         set = present(value, set) || dest.sso_set;
     }
-    if (dest.overridden) {
-        value = dest.instance_url;
-        set = true;
-    }
     const web = originOf(value, local);
     if (web !== "") { return web; }
-    if (!dest.overridden && (!set || value === "")) { return siblingOf(host, app.id); }
+    if (!set || value === "") { return siblingOf(host, app.id); }
     return "";
 }
 
@@ -220,21 +213,16 @@ export function destFor(dests: Dest[], id: string): Dest {
     return {
         id: id, public_url: "", public_set: false, blasto_url: "", blasto_set: false,
         foreman_url: "", foreman_set: false, app_url: "", app_set: false, sso_url: "", sso_set: false,
-        instance_url: "", overridden: false,
     };
 }
 
 export function switcherBuild(value: string): string {
     const d: SwitchIn = JSON.parse(value);
     let rows: string[] = [];
-    if (d.valid && (d.status === "active" || d.status === "grace") && d.active) {
+    if (d.active) {
         const apps: App[] = JSON.parse(catalog());
         for (const app of apps) {
-            if (app.id === "admin") {
-                if (!d.operator) { continue; }
-            } else if (!allowed(d.products, app.id) || !allowed(d.core_limit, app.id) || !allowed(d.command_limit, app.id)) {
-                continue;
-            }
+            if (!allowed(d.core_limit, app.id) || !allowed(d.command_limit, app.id)) { continue; }
             const web = destination(app, destFor(d.dests, app.id), d.local, d.host);
             if (web !== "") { rows.push(rowJson(app, web)); }
         }
@@ -260,7 +248,7 @@ export function switcherMenu(value: string): string {
     let ids: string[] = [];
     for (const id of d.ids) { ids.push(id); }
     // Signed out, or no list from the server: show every app instead of Core alone.
-    if (ids.length === 0) { ids = ["command-center", "core", "vibe", "pulse", "bots", "admin"]; }
+    if (ids.length === 0) { ids = ["command-center", "core", "vibe", "pulse", "bots"]; }
     if (!ids.includes("core")) {
         let next: string[] = ["core"];
         for (const id of ids) { next.push(id); }

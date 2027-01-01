@@ -1,26 +1,18 @@
 import { invoke, isBlastoRuntimeError, logBlastoRuntimeError } from "./blasto-runtime"
 import { publicAsset } from "./assets"
 import { TelemetryEdge } from "./intake-bridge"
-import type { SignupEnv } from "./signup"
 import type { TurnstileEnv } from "./turnstile"
 import type { MailEnv } from "./email"
 import { DurableObject } from "cloudflare:workers"
 import { ForemanState } from "./core_do"
-import { metadata } from "./contract"
+import { discovery } from "./contract"
 export { ForemanState }
 
-export interface Env extends MailEnv, SignupEnv, TurnstileEnv {
+export interface Env extends MailEnv, TurnstileEnv {
   BLASTO_INTAKE_DEV?: string
-  BLASTO_LICENSE_KEY?: string
-  LICENSE_ED25519_PUBLIC_KEY?: string
-  LICENSE_TENANT_ID?: string
-  ADMIN?: { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> }
-  ADMIN_PUBLIC_URL?: string
   [name: `${string}_URL`]: string | undefined
-  LICENSE_OFFLINE_GRACE_HOURS?: string
   BLASTO_LOCAL_MODE?: string
   BLASTO_DATABASE?: string
-  BLASTO_LICENSE_GRACE_HOURS?: string
   DB?: D1Database
   HYPERDRIVE?: Hyperdrive
   STORAGE_BUCKET?: R2Bucket
@@ -94,7 +86,7 @@ const worker = {
     const route = invoke("route", request.method + " " + url.pathname)
     if (route === "capabilities" &&
         !request.headers.has("X-Blasto-User-Id"))
-      return Response.json(metadata)
+      return Response.json(discovery(env, url.hostname))
     const namespace = env.CORE_STATE ?? env.FOREMAN_STATE
     const state = namespace.get(namespace.idFromName("default"))
     const answer = async (request: Request) => await publicAsset(request) ?? await state.fetch(request)

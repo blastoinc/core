@@ -1,4 +1,4 @@
-"""Project verified license state and live app grants into public destinations."""
+"""List the apps this person may open, with the addresses set for this deployment."""
 import ipaddress
 import json
 import re
@@ -12,7 +12,7 @@ APPS = json.loads((ROOT / "switcher.json").read_text())
 ICONS = {"/repo-icons/" + app["id"] + ".svg": (ROOT / "repo-icons" / (app["id"] + ".svg")).read_bytes().decode()
          for app in APPS}
 SIBLING_HOST = {"command-center": "command", "core": "core", "vibe": "vibe",
-                "pulse": "pulse", "bots": "bots", "admin": "admin"}
+                "pulse": "pulse", "bots": "bots"}
 
 
 def origin(value, local):
@@ -55,36 +55,24 @@ def sibling_origin(host, key):
     return None
 
 
-def switcher(state, user, env, host=None):
+def switcher(user, env, host=None):
     apps = []
-    if state.get("valid") and state.get("status") in ("active", "grace") and user and user["active"]:
-        ent = state["entitlements"]
-        urls = ent.get("instance_urls")
+    if user and user["active"]:
         scopes = [app_access(user, key)["scopes"] for key in ("core", "command_center")]
-        limits = [ent.get("products"), *(s["product_scopes"] for s in scopes if "product_scopes" in s)]
-        admin = app_access(user, "admin")
-        operator = admin["role"] in ("admin", "operator") or any(
-            p in admin["permissions"] for p in ("admin:read", "admin:operate", "admin:admin"))
+        limits = [s["product_scopes"] for s in scopes if "product_scopes" in s]
         for app in APPS:
             key = app["id"]
-            if key == "admin":
-                if not operator:
-                    continue
-            elif not all(isinstance(items, list) and ("*" in items or key in items) for items in limits):
+            if not all(isinstance(items, list) and ("*" in items or key in items) for items in limits):
                 continue
             prefix = key.upper().replace("-", "_")
             value = env.get(prefix + "_PUBLIC_URL")
             if key == "core":
                 value = value or env.get("BLASTO_PUBLIC_URL") or env.get("FOREMAN_PUBLIC_URL")
-            if key != "admin":
-                value = value or env.get(prefix + "_URL")
+            value = value or env.get(prefix + "_URL")
             if key == "core":
                 value = value or env.get("CORE_SSO_URL")
-            overridden = isinstance(urls, dict) and key in urls
-            if overridden:
-                value = urls.get(key)
             url = origin(value, env.get("BLASTO_LOCAL_MODE") == "true")
-            if not url and not overridden and value in (None, ""):
+            if not url and value in (None, ""):
                 url = sibling_origin(host, key)
             if url:
                 apps.append(dict(app, web_url=url))

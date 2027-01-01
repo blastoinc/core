@@ -11,7 +11,7 @@ usage() {
   cat <<'HELP'
 Blasto Core
 ./install.sh [--local-https | --local-ports | --domain HOST]
-             [--host-worker | --docker-worker | --no-worker] [--login]
+             [--host-worker | --docker-worker | --no-worker]
              [--database hyperdrive_mysql|d1]
 ./install.sh --trust
 ./install.sh --help
@@ -24,7 +24,6 @@ mode=local-https
 domain=${BLASTO_DOMAIN:-localhost}
 worker=auto
 mount_cli=false
-login=false
 database=
 if [[ $# == 0 && -t 0 ]]; then
   read -rp "$(message install_mode) " answer
@@ -44,7 +43,7 @@ while (( $# )); do
     --no-worker) worker=none ;;
     --host-worker) worker=host ;;
     --docker-worker) worker=docker; mount_cli=true ;;
-    --login) login=true ;;
+    --login) ;; # Not needed any more. The images are public.
     --database) database=${2:?--database hyperdrive_mysql or d1}; shift ;;
     --trust)
       ca=$(mktemp)
@@ -102,7 +101,7 @@ use_mysql() {
     # The bundled server is reachable only inside the Compose network. Each driver names plain connections differently.
     case $service in
       core) options= ;;
-      admin|vibe) options='?allowPublicKeyRetrieval=true' ;;
+      vibe) options='?allowPublicKeyRetrieval=true' ;;
       bots) options='?ssl=false' ;;
       *) options='?sslmode=disable' ;;
     esac
@@ -122,7 +121,7 @@ if [[ -z $database && -t 0 ]] && ! grep -q '^COMPOSE_FILE=' .env; then
 fi
 case "$database" in
   '') ;;
-  hyperdrive_mysql) use_mysql core admin bots pulse command_center vibe ;;
+  hyperdrive_mysql) use_mysql core bots pulse command_center vibe ;;
   d1)
     for key in CF_ACCOUNT_ID CORE_D1_DATABASE_ID CF_API_TOKEN; do
       value=$(get_setting "$key")
@@ -137,7 +136,7 @@ case "$database" in
       put_setting "$key" "$value"
     done
     # Only Core can use D1 outside Cloudflare. In an existing install, services without a URL keep their data in /data.
-    for service in admin bots pulse command_center vibe; do
+    for service in bots pulse command_center vibe; do
       key=$(printf %s "$service" | tr a-z A-Z)_MYSQL_URL
       if ! grep -q '^COMPOSE_FILE=' .env || [[ -n $(get_setting "$key") ]]; then use_mysql "$service"; fi
     done ;;
@@ -149,14 +148,6 @@ for key in CORE_SECRET_KEY BLASTO_NODE_TOKEN POSTGRES_PASSWORD MINIO_ROOT_PASSWO
   if [[ -z $value ]]; then
     value=$(openssl rand -hex 32)
     if [[ $key == BLASTO_NODE_TOKEN ]]; then value=local.$value; fi
-  fi
-  put_setting "$key" "$value"
-done
-for key in LICENSE_ED25519_PUBLIC_KEY BLASTO_LICENSE_KEY; do
-  value=$(get_setting "$key")
-  if [[ -z $value && -t 0 ]]; then
-    read -rsp "$key " value
-    echo
   fi
   put_setting "$key" "$value"
 done
@@ -172,8 +163,10 @@ port=$(get_setting BLASTO_PORT)
 port=${port:-8765}
 [[ $port =~ ^[0-9]+$ ]] || exit 2
 if [[ $mode == public ]]; then
-  value=$(get_setting CORE_API_TOKEN)
-  put_setting CORE_API_TOKEN "${value:-$(openssl rand -hex 32)}"
+  for key in CORE_API_TOKEN BLASTO_SETUP_CODE; do
+    value=$(get_setting "$key")
+    put_setting "$key" "${value:-$(openssl rand -hex 32)}"
+  done
 fi
 put_setting BLASTO_PORT "$port"
 put_setting BLASTO_DOMAIN "$domain"
@@ -207,12 +200,7 @@ if [[ $worker == docker ]] && $mount_cli; then
   done
 fi
 put_setting COMPOSE_FILE "$compose"
-if $login; then docker login; fi
-if ! docker compose pull; then
-  [[ -t 0 ]] || exit 1
-  docker login
-  docker compose pull
-fi
+docker compose pull
 docker compose --profile worker --profile public stop worker caddy
 docker compose up -d
 if [[ -f .blasto-worker.pid ]]; then
@@ -229,8 +217,8 @@ if [[ $worker == host ]]; then
     .venv/bin/python -m pip install .
     export PATH="$PWD/.venv/bin:$PATH"
   fi
-  unset BLASTO_LICENSE_KEY CORE_API_TOKEN CORE_SECRET_KEY FOREMAN_API_TOKEN FOREMAN_SECRET_KEY POSTGRES_PASSWORD MINIO_ROOT_PASSWORD
-  unset CF_API_TOKEN MYSQL_PASSWORD CORE_MYSQL_URL ADMIN_MYSQL_URL BOTS_MYSQL_URL PULSE_MYSQL_URL COMMAND_CENTER_MYSQL_URL VIBE_MYSQL_URL
+  unset BLASTO_SETUP_CODE CORE_API_TOKEN CORE_SECRET_KEY FOREMAN_API_TOKEN FOREMAN_SECRET_KEY POSTGRES_PASSWORD MINIO_ROOT_PASSWORD
+  unset CF_API_TOKEN MYSQL_PASSWORD CORE_MYSQL_URL BOTS_MYSQL_URL PULSE_MYSQL_URL COMMAND_CENTER_MYSQL_URL VIBE_MYSQL_URL
   checkout=${BLASTO_WORKER_REPO:-$HOME/.blasto/checkout}
   if [[ ! -d $checkout/.git ]]; then
     mkdir -p "$checkout"
@@ -247,6 +235,7 @@ if [[ $worker == host ]]; then
 fi
 if [[ $mode == local-https ]]; then echo './install.sh --trust'; fi
 echo "$url"
+if [[ $mode == public ]]; then message install_setup_code; fi
 if [[ $mode != public ]]; then
   for _ in {1..30}; do
     if curl -fsS "http://127.0.0.1:$port/api/capabilities" >/dev/null 2>&1; then break; fi

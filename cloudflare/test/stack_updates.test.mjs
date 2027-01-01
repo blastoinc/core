@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { buildSync } from "esbuild"
-import { Miniflare, Response } from "./licensed.mjs"
+import { Miniflare, Response } from "./harness.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
 const script = buildSync({
@@ -13,7 +13,7 @@ const origin = "https://dashboard.test"
 function worker(t) {
   const mf = new Miniflare({
     script, modules: true, compatibilityDate: "2026-01-01",
-    bindings: { BLASTO_INVITE_CODES: "TEST", CORE_API_TOKEN: "service" },
+    bindings: { CORE_API_TOKEN: "service" },
     durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } },
     outboundService: () => Response.error(),
   })

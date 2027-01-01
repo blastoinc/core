@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlencode
 
 from . import environment
 from .connections import CATALOG, broker_url, OAUTH_REASON, account_options, oauth_client, oauth_tokens
+from .i18n import t
 from .models import _check_name
 
 
@@ -223,10 +224,27 @@ def providers(data, owner):
     return dict(github=github, access=access)
 
 
-def account(s, method, path, data, signed, privileged, lang="en", current=None):
+def setup_mode(local=False):
+    """Whether claiming this instance is open, needs a code or waits for the operator to set one."""
+    if environment.setup_codes():
+        return "code"
+    return "open" if local and not legacy_github() else "missing"
+
+
+def setup_failure(status, error, lang):
+    return status, dict(ok=False, api_version="1", error=error, message=t(error.lower(), lang), locale=lang), ""
+
+
+def setup_code_matches(data):
+    """Apps from before setup codes send the code as setup_token or as an invite code."""
+    given = [data.get(name) for name in ("setup_code", "setup_token", "invite_code", "inviteCode")]
+    given = [code.strip().encode() for code in given if isinstance(code, str) and code.strip()]
+    return any([hmac.compare_digest(code.encode(), entry) for code in environment.setup_codes() for entry in given])
+
+
+def account(s, method, path, data, signed, privileged, lang="en", current=None, local=False):
     from .fleet import Denied, digest
     from .email_service import address, issue, queue
-    from .signup import failure as signup_failure, redeem
 
     owner = s.get("owner")
     if method == "GET" and path == "/api/auth/settings" and signed:
@@ -242,15 +260,11 @@ def account(s, method, path, data, signed, privileged, lang="en", current=None):
     if path == "/auth/setup":
         if owner:
             return 409, {}, ""
-        admin = environment.api_token()
-        if not admin and legacy_github():
-            raise Denied()  # previously GitHub-protected deployment: set CORE_API_TOKEN to claim it
-        if admin and not hmac.compare_digest(admin.encode(), str(data.get("setup_token", "")).encode()):
-            raise Denied()
-        raw = data.get("invite_code") or data.get("inviteCode")
-        code = raw.strip().upper() if isinstance(raw, str) else ""
-        if not code:
-            return (*signup_failure(400, "INVITE_REQUIRED", lang, "signup_required"), "")
+        mode = setup_mode(local)
+        if mode == "missing":
+            return setup_failure(503, "SETUP_CODE_NOT_CONFIGURED", lang)
+        if mode == "code" and not setup_code_matches(data):
+            return setup_failure(403, "SETUP_CODE_INVALID", lang)
         owner = providers(data, {})
     elif path == "/auth/login":
         user = authenticate(s, data.get("username") or data.get("email"), data.get("password"))
@@ -279,8 +293,6 @@ def account(s, method, path, data, signed, privileged, lang="en", current=None):
     owner.update(username=username, salt=salt, password=password_hash(data["password"], salt), key=secrets.token_hex(32))
     if path == "/auth/setup":
         email = address(data.get("email")) or address(username) or address((owner["access"] or {}).get("email"))
-        if error := redeem(code, username, email, lang):
-            return (*error, "")
         s["owner"] = owner
         from .access import backfill_owner_apps
         backfill_owner_apps(s)
@@ -351,13 +363,13 @@ def finish(s, flow, query, cookies):
     return pending, None if params.get("error") or not code else code
 
 
-def browser(s, method, path, query, base, cookies, privileged, signed, data, lang="en", current=None):
+def browser(s, method, path, query, base, cookies, privileged, signed, data, lang="en", current=None, local=False):
     from .fleet import Denied, request_json
 
     get = method == "GET"
     base = base.rstrip("/")
     if path.startswith("/api/auth/") or path in ("/auth/setup", "/auth/login", "/auth/logout"):
-        return account(s, method, path, data, signed, privileged, lang, current)
+        return account(s, method, path, data, signed, privileged, lang, current, local)
     client = s.get("owner", {}).get("github")
     github = path.startswith("/auth/github/")
     prefix = "/auth/github/" if github else "/api/openrouter/oauth/"

@@ -419,7 +419,7 @@ class WorkerResilienceTests(unittest.TestCase):
         self.ticks(worker, 1, down, leases=())
         self.assertEqual(worker.pending_completes, {})
 
-    def test_a_license_problem_keeps_the_full_result(self):
+    def test_an_older_core_that_asks_for_payment_keeps_the_full_result(self):
         def unpaid(url):
             raise http_error(402, {"code": "LICENSE_UNAVAILABLE"}, url)
 

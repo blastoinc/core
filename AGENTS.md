@@ -76,12 +76,16 @@ Encrypt credentials, redact errors and responses, validate destinations at confi
 
 Keep the six article IDs and both translations in the shared catalogs in sync with the shipped features. Match the Worker help version to the Python package on release. Keep retrieval, validation and dashboard behavior aligned. Use only the authenticated help scope for provider lookup and session history. Never mix product corpora or fall back to fleet credentials.
 
-## Commercial deployments
+## Free and private
 
-Read [Self-hosting](docs/self-hosting.md) before changing packaging, worker
-pairing, or licensing. Keep Ed25519 verification, Admin check-ins, suspension
-and recovery consistent across runtimes. Never grant access based on deployment
-mode. Keep signing keys outside Core and worker credentials out of task processes.
+Blasto Core is free. Never add a license key, plan, trial, plan cap, check-in, analytics or tracking to either runtime, and never contact a server that Blasto runs, except the hosted OAuth or SSO broker when the operator turns it on. Settings from earlier versions (`BLASTO_LICENSE_KEY`, `LICENSE_*`, `BLASTO_ADMIN_URL`, `ADMIN_*` and `BLASTO_INVITE_*`) are ignored and never cause an error. Leave stored license records alone.
+
+- Keep `/api/license/status`, `/api/license/activate` and `/api/license/redeem` as one constant answer for older apps in both runtimes. Never read, store or log the request body.
+- Never collect anything that identifies a computer. Ignore a `machine_hash` from an older worker.
+- Keep the rate limits, the usage budgets an owner sets, Trust & Guardrails and context limits.
+- Read [Self-hosting](docs/self-hosting.md) before changing packaging or worker pairing. Compose must start with no settings except the secret key that `install.sh` creates. Keep worker credentials out of task processes.
+- Publish `ghcr.io/blastoinc/core` and `ghcr.io/blastoinc/core-worker` only with the manual `release-image.yml` workflow. Downloads and new versions come from GitHub. Bugs and feature requests go to https://github.com/blastoinc/bugs.
+- Say "free" in copy. The code uses the MIT license in [LICENSE](LICENSE). Where cost comes up, say once that model providers, Cloudflare or a MySQL host may still charge.
 
 ## Compiled-only distribution
 
@@ -123,11 +127,14 @@ Follow [the v5 trust contract](spec/trust-guardrails.blasto.blastospec) and keep
 - Apply emergency stops at admission and claim time. Revoke grants and live claims, including on automatic stops.
 - Keep previews free of side effects. Process Pulse and Blasto Vibe signals in rolling windows. Require breaker reset and explicit resume before admitting new work.
 
-## Invite-only signup
+## Setup code
 
-Keep first-owner setup and the no-owner password route synchronized across runtimes. Preserve origin and setup token checks. Require successful Admin redemption before saving an owner. Use BLASTO_INVITE_CODES only for reusable offline fixtures. Keep login and existing password changes invite-free. The waitlist belongs to Blasto Admin. Never add waitlist routes, storage, pages or emails to Core. The setup page only links to https://blasto.dev/#waitlist. Installs from before this rule may still hold a `waitlist` record in Core state. Leave it in place until the owner decides to remove it.
+Creating the first owner needs the operator's `CORE_API_TOKEN` or `BLASTO_SETUP_CODE`, except on a loopback host with `BLASTO_LOCAL_MODE=true` and no code set. Never weaken this. Keep `/auth/setup` and the password route without an owner synchronized across runtimes, with their origin checks and the limit of 10 attempts in 15 minutes.
 
-Send BLASTO_INVITE_SERVICE_SECRET only to Admin invite redemption as X-Blasto-Service-Secret. Omit browser Origin and Sec-Fetch-Mode. Missing credentials or Admin 401/503 must return 503 INVITE_SERVICE_UNAVAILABLE. Preserve 429 RATE_LIMITED. Warn once per process or isolate when using BLASTO_INVITE_CODES for offline tests or CI.
+- Without a configured code, answer 503 `SETUP_CODE_NOT_CONFIGURED`. A wrong or missing code is 403 `SETUP_CODE_INVALID`. Localize both.
+- Accept `setup_code`, and `setup_token`, `invite_code` and `inviteCode` from older apps. Compare in constant time. Never log, store or return the code, and pass only facts about it to the Blasto program.
+- Keep `invite_only_signup`, `invite_codes`, `waitlist` and `waitlist_enabled` false in discovery, and `setup_code_required` a boolean.
+- Core has no other registration and no waitlist. Never add waitlist routes, storage, pages or emails. Installs from earlier versions may still hold a `waitlist` record in Core state. Leave it in place until the owner decides to remove it.
 
 ## Language Requirement (Blasto Only)
 All Cloudflare Worker business logic MUST stay in the **Blasto programming language**: `.blasto` source compiled to `program.wasm`, with its SHA-256 recorded in `SHA256SUMS`. This covers the main Worker (`cloudflare/`) and all three sub-workers (`cloudflare/oauth-broker`, `cloudflare/sso-broker` and `cloudflare/telemetry-tail`). It MUST NOT regress to TypeScript or JavaScript.
@@ -138,8 +145,8 @@ All Cloudflare Worker business logic MUST stay in the **Blasto programming langu
 - Send a policy only the evidence it needs, normally through `blasto-policy.ts`. Send the length or presence of a password, key or token, never its value.
 - Fail closed. A Blasto runtime failure must never allow a request. Report it as 503.
 - Give every operation a `test(...)` in `blasto/main.blasto`. The Node tests replay those against the committed `program.wasm`, and fail when an operation has none.
-- After a change, run `npm run test:blasto` and `npm run build:blasto` in that Worker and commit `program.wasm` and `SHA256SUMS` with the source. A program can use at most 32 `.blasto` files, and the main Worker already has 32.
-- The main Worker has a second program in `cloudflare/blasto/services/`. It makes the calls to mail providers, Turnstile and the Blasto Admin license check-in, and `src/services.ts` runs it. Pass a password, key or token to it only in `env`, where the compiled host adds it to the connection. Give every call a `test(...)` in `blasto/services/main.blasto` and commit `generated/blasto/services/` too. The SSO broker has its own in `sso-broker/blasto/services/`. Keep `answers.blasto` and `turnstile.blasto` identical in both.
+- After a change, run `npm run test:blasto` and `npm run build:blasto` in that Worker and commit `program.wasm` and `SHA256SUMS` with the source. A program can use at most 32 `.blasto` files, and the main Worker already has 30.
+- The main Worker has a second program in `cloudflare/blasto/services/`. It makes the calls to mail providers and Turnstile, and `src/services.ts` runs it. Pass a password, key or token to it only in `env`, where the compiled host adds it to the connection. Give every call a `test(...)` in `blasto/services/main.blasto` and commit `generated/blasto/services/` too. The SSO broker has its own in `sso-broker/blasto/services/`. Keep `answers.blasto` and `turnstile.blasto` identical in both.
 - Keep `sso-broker/blasto/facts.blasto` identical to `blasto/facts.blasto`.
 
 The Python runtime keeps files and MySQL records through `blasto-storage`, compiled from `blasto_node/blasto/storage/main.blasto` in `docker/core.Dockerfile`. Python checks the settings and names first and passes keys only in the helper's environment. Pin the compiler by commit in that Dockerfile. Keep the Python packages as the fallback for `BLASTO_NATIVE_STORAGE=0`, and never repeat a failed write with them.

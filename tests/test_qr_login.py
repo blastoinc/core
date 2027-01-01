@@ -38,10 +38,10 @@ class FormParser(HTMLParser):
 
 class QrLoginTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.dict(os.environ, {"BLASTO_INVITE_CODES": "TEST", "CORE_API_TOKEN": "offline-test"}, clear=True))
+        self.enterContext(patch.dict(os.environ, {"CORE_API_TOKEN": "offline-test"}, clear=True))
         self.fleet = Fleet(self.enterContext(tempfile.TemporaryDirectory()))
         self.owner = {"username": "boss", "password": secrets.token_hex()}
-        self.call("/auth/setup", {**self.owner, "invite_code": "TEST", "setup_token": "offline-test"})
+        self.call("/auth/setup", {**self.owner, "setup_code": "offline-test"})
         login = self.call("/auth/login", self.owner)
         self.cookie = login[2].split(";")[0]
 

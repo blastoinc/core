@@ -8,10 +8,10 @@ x-app: &app
     CORE_PUBLIC_URL: ${BLASTO_PUBLIC_URL:-${FOREMAN_PUBLIC_URL:-http://localhost:8765}}
     BLASTO_LOCAL_MODE: ${BLASTO_LOCAL_MODE:-true}
     BLASTO_DOMAIN: ${BLASTO_DOMAIN:-localhost}
-    ADMIN_PUBLIC_URL: ${ADMIN_PUBLIC_URL:-https://admin.blasto.dev}
+    BLASTO_SETUP_CODE: ${BLASTO_SETUP_CODE:-}
 services:
   core:
-    image: blastoinc/core:${BLASTO_TAG:-latest}
+    image: ghcr.io/blastoinc/core:${BLASTO_TAG:-latest}
     restart: unless-stopped
     ports: ["127.0.0.1:${BLASTO_PORT:-8765}:8765"]
     volumes: [core-data:/data]
@@ -28,22 +28,18 @@ services:
       BLASTO_NATIVE_STORAGE: ${BLASTO_NATIVE_STORAGE:-}
       BLASTO_LOCAL_MODE: ${BLASTO_LOCAL_MODE:-true}
       BLASTO_PUBLIC_URL: ${BLASTO_PUBLIC_URL:-${FOREMAN_PUBLIC_URL:-http://localhost:8765}}
+      BLASTO_SETUP_CODE: ${BLASTO_SETUP_CODE:-}
       CORE_API_TOKEN: ${CORE_API_TOKEN:-${FOREMAN_API_TOKEN:-}}
       CORE_SECRET_KEY: ${CORE_SECRET_KEY:-${FOREMAN_SECRET_KEY:?Run install.sh}}
       SSO_APP_CLIENTS: ${SSO_APP_CLIENTS:-}
       BLASTO_NODE_TOKEN: ${BLASTO_NODE_TOKEN:-${FOREMAN_NODE_TOKEN:-${AGENT_FOREMAN_TOKEN:-}}}
       BLASTO_ENABLE_LOCAL_WORKER: ${BLASTO_ENABLE_LOCAL_WORKER:-true}
-      ADMIN_PUBLIC_URL: ${ADMIN_PUBLIC_URL:-}
       COMMAND_CENTER_PUBLIC_URL: ${COMMAND_CENTER_PUBLIC_URL:-}
       VIBE_PUBLIC_URL: ${VIBE_PUBLIC_URL:-}
       PULSE_PUBLIC_URL: ${PULSE_PUBLIC_URL:-}
       BOTS_PUBLIC_URL: ${BOTS_PUBLIC_URL:-}
-      BLASTO_LICENSE_KEY: ${BLASTO_LICENSE_KEY:-}
-      LICENSE_ED25519_PUBLIC_KEY: ${LICENSE_ED25519_PUBLIC_KEY:-}
-      LICENSE_TENANT_ID: ${LICENSE_TENANT_ID:-}
-      LICENSE_OFFLINE_GRACE_HOURS: ${LICENSE_OFFLINE_GRACE_HOURS:-72}
   worker:
-    image: blastoinc/core-worker:${BLASTO_TAG:-latest}
+    image: ghcr.io/blastoinc/core-worker:${BLASTO_TAG:-latest}
     profiles: [worker]
     network_mode: service:core
     depends_on: [core]
@@ -67,18 +63,9 @@ services:
       AWS_BEARER_TOKEN_BEDROCK: ${AWS_BEARER_TOKEN_BEDROCK:-}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
-  admin:
-    <<: *app
-    image: blastoinc/admin:${BLASTO_TAG:-latest}
-    ports: ["127.0.0.1:8081:8080"]
-    volumes: [admin-data:/data]
-    environment:
-      <<: *app-env
-      STORAGE_BACKEND: ${ADMIN_MYSQL_URL:+mysql}
-      DATABASE_URL: ${ADMIN_MYSQL_URL:-}
   bots:
     <<: *app
-    image: blastoinc/bots:${BLASTO_TAG:-latest}
+    image: ghcr.io/blastoinc/bots:${BLASTO_TAG:-latest}
     ports: ["127.0.0.1:8082:8080"]
     volumes: [bots-data:/data]
     environment:
@@ -87,7 +74,7 @@ services:
       DATABASE_URL: ${BOTS_MYSQL_URL:-}
   pulse:
     <<: *app
-    image: blastoinc/pulse:${BLASTO_TAG:-latest}
+    image: ghcr.io/blastoinc/pulse:${BLASTO_TAG:-latest}
     ports: ["127.0.0.1:8083:8080"]
     volumes: [pulse-data:/data]
     environment:
@@ -96,7 +83,7 @@ services:
       DATABASE_URL: ${PULSE_MYSQL_URL:-}
   command-center:
     <<: *app
-    image: blastoinc/command-center:${BLASTO_TAG:-latest}
+    image: ghcr.io/blastoinc/command-center:${BLASTO_TAG:-latest}
     ports: ["127.0.0.1:8084:8080"]
     volumes: [command-center-data:/data]
     environment:
@@ -105,11 +92,12 @@ services:
       DATABASE_URL: ${COMMAND_CENTER_MYSQL_URL:-}
   vibe:
     <<: *app
-    image: blastoinc/vibe:${BLASTO_TAG:-latest}
+    image: ghcr.io/blastoinc/vibe:${BLASTO_TAG:-latest}
     ports: ["127.0.0.1:8085:8080"]
     volumes: [vibe-data:/data]
     environment:
       <<: *app-env
+      VIBE_OWNER_KEY: ${VIBE_OWNER_KEY:-${BLASTO_SETUP_CODE:-}}
       VIBE_DATABASE: ${VIBE_MYSQL_URL:+mysql}
       VIBE_DATABASE_URL: ${VIBE_MYSQL_URL:-}
   caddy:
@@ -149,7 +137,6 @@ services:
 volumes:
   core-data:
   worker-data:
-  admin-data:
   bots-data:
   pulse-data:
   command-center-data:

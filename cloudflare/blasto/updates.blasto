@@ -36,11 +36,13 @@ export function updateRoute(request: string): string {
 export function releaseReply(value: string): string {
     const m = parsed(value);
     const status = whole(m, "/status", 0);
-    if (status === 401 || status === 403) { return "denied"; }
+    // Without a token, GitHub hides a private repository and limits how often an address may ask.
+    const refused = yes(m, "/token") ? "denied" : yes(m, "/spare_token") ? "retry" : "limited";
+    if (status === 401 || status === 403 || status === 429) { return refused; }
     if (status === 404) {
         const repo = whole(m, "/repo_status", 0);
         if (repo === 0) { return "look"; }
-        if (repo === 401 || repo === 403 || repo === 404) { return "denied"; }
+        if (repo === 401 || repo === 403 || repo === 404 || repo === 429) { return refused; }
         return repo >= 200 && repo <= 299 ? "none" : "repo_error";
     }
     return status >= 200 && status <= 299 ? "found" : "error";

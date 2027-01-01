@@ -3,7 +3,7 @@ import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "
 import { readFileSync } from "node:fs"
 import test from "node:test"
 import { buildSync } from "esbuild"
-import { Miniflare } from "./licensed.mjs"
+import { Miniflare } from "./harness.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
 globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
@@ -63,7 +63,7 @@ function authenticator(flags = UP | UV, site = origin) {
 
 function server(t) {
   const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01",
-    bindings: { BLASTO_INVITE_CODES: "TEST", CORE_API_TOKEN: "admin", BLASTO_CONNECTOR_KEY: "test-encryption" },
+    bindings: { CORE_API_TOKEN: "admin", BLASTO_CONNECTOR_KEY: "test-encryption" },
     durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } })
   t.after(() => mf.dispose())
   const request = async (path, data, { status = 200, method = data ? "POST" : "GET", headers = { Authorization: "Bearer admin" } } = {}) => {
@@ -261,7 +261,7 @@ test("Members manage only their own connections", async t => {
 
 test("MFA stays optional until a policy requires it", async t => {
   const { request, api } = server(t)
-  const setup = await request("/auth/setup", { username: "owner", password: randomUUID(), invite_code: "TEST", setup_token: "admin" }, { headers: {} })
+  const setup = await request("/auth/setup", { username: "owner", password: randomUUID(), setup_code: "admin" }, { headers: {} })
   const session = { headers: { Cookie: setup.cookie } }
   assert.equal((await api("/api/mfa/policy", undefined, session)).policy.mode, "optional")
   await api("/api/state", undefined, session)
@@ -271,7 +271,7 @@ test("MFA stays optional until a policy requires it", async t => {
 
 test("A required policy holds until a second factor is verified", async t => {
   const { request, api } = server(t), path = "/api/users/owner/mfa"
-  const setup = await request("/auth/setup", { username: "owner", password: randomUUID(), invite_code: "TEST", setup_token: "admin" }, { headers: {} })
+  const setup = await request("/auth/setup", { username: "owner", password: randomUUID(), setup_code: "admin" }, { headers: {} })
   const session = (proof = "", rest = {}) => ({ headers: { Cookie: setup.cookie + "; " + proof }, ...rest })
   await api("/api/mfa/policy", { mode: "required" }, session("", { method: "PUT" }))
   assert.equal((await api("/api/state", undefined, session("", { status: 403 }))).mfa.reason, "enrollment_required")

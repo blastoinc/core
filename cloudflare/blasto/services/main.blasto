@@ -1,5 +1,4 @@
 import { failed } from "./answers.blasto";
-import { Checkin, checkLicense, checkinBody } from "./license.blasto";
 import { Letter, accountId, cloudflareMessage, deliver, graphMessage, message, sender } from "./mail.blasto";
 import { Challenge, verifyChallenge } from "./turnstile.blasto";
 
@@ -10,9 +9,6 @@ function call(op: string, value: string): string {
     }
     if (op === "turnstile") {
         if (const challenge: Challenge = JSON.parse(value)) { return verifyChallenge(challenge); } else { return failed("the challenge is not valid"); }
-    }
-    if (op === "checkin") {
-        if (const checkin: Checkin = JSON.parse(value)) { return checkLicense(checkin); } else { return failed("the check-in is not valid"); }
     }
     return failed("the call is not known");
 }
@@ -40,19 +36,6 @@ test(call("mail", "{}") === "{\"error\":\"the message is not valid\"}");
 test(call("turnstile", "{\"ip\":\"192.0.2.1\"}") === offline());
 test(call("turnstile", "{\"ip\":\"\"}") === offline());
 test(call("turnstile", "[]") === "{\"error\":\"the challenge is not valid\"}");
-function checkinJson(bound: string): string {
-    return "{\"url\":\"https://admin.example.org\",\"tenant\":\"t1\",\"machine\":\"\",\"bound\":" + bound + "}";
-}
-function checkinOf(json: string): Checkin {
-    const checkin: Checkin = JSON.parse(json);
-    return checkin;
-}
-test(call("checkin", checkinJson("false")) === offline());
-test(call("checkin", checkinJson("true")) === offline());
-test(call("checkin", "{}") === "{\"error\":\"the check-in is not valid\"}");
-test(checkinBody(checkinOf(checkinJson("true"))) === "{\"tenant_id\":\"t1\"}");
-test(checkinBody(checkinOf("{\"url\":\"\",\"tenant\":\"\",\"machine\":\"ab\",\"bound\":true}")) === "{\"machine_hash\":\"ab\"}");
-test(checkinBody(checkinOf("{\"url\":\"\",\"tenant\":\"\",\"machine\":\"\",\"bound\":true}")) === "{}");
 test(call("other", "{}") === "{\"error\":\"the call is not known\"}");
 test(sender(sample("Core")) === "Core <core@example.org>");
 test(sender(sample("")) === "core@example.org");

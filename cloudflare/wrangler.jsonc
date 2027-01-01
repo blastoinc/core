@@ -8,9 +8,8 @@
   "compatibility_flags": ["nodejs_compat"],
   // Optional Turnstile bot protection. Leave unset to disable. Set both keys together.
   // Store TURNSTILE_SECRET_KEY with wrangler secret put. Partial config fails closed.
-  // Control Plane release checks need a GitHub token for private blastoinc/core.
-  // Prefer a dedicated read-only secret: npx wrangler secret put CORE_RELEASES_TOKEN
-  // Grant Contents read on blastoinc/core. A Connections GitHub token is the fallback.
+  // Core asks for this code when you create the owner: npx wrangler secret put BLASTO_SETUP_CODE
+  // Release checks read the public GitHub releases of blastoinc/core. CORE_RELEASES_TOKEN is optional.
   // "vars": {"TURNSTILE_SITE_KEY": "YOUR_TURNSTILE_SITE_KEY"},
   // Optional: run npx wrangler email sending enable blasto.dev and verify DNS before uncommenting.
   // "send_email": [{ "name": "EMAIL" }],

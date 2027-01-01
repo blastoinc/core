@@ -4,7 +4,7 @@ import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import test from "node:test"
 import { buildSync } from "esbuild"
-import { Miniflare } from "./licensed.mjs"
+import { Miniflare } from "./harness.mjs"
 import { faultBlastoOps, watchBlastoOps } from "./fixtures/blasto_fault.mjs"
 import { alias } from "./fixtures/sql.mjs"
 

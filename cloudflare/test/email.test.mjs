@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { licenseEnv, licenseStorage } from "./licensed.mjs"
+import { storage } from "./harness.mjs"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { alias } from "./fixtures/sql.mjs"
@@ -23,8 +23,8 @@ function workspace() {
 test("owner codes expire, are rate limited and single use, and reset signs out old sessions", async () => {
   const { fleet, notify, call } = workspace()
   const email = "owner@example.org"
-  const result = await account(fleet, null, "/auth/setup", "POST", { invite_code: "TEST", username: "owner", password: "initial", email },
-    false, false, undefined, false, notify, { BLASTO_INVITE_CODES: "TEST" })
+  const result = await account(fleet, null, "/auth/setup", "POST", { setup_code: "TEST", username: "owner", password: "initial", email },
+    false, { env: { BLASTO_SETUP_CODE: "TEST" } }, notify)
   const request = new Request("https://core.example.org", { headers: { Cookie: result.headers.get("Set-Cookie") } })
   assert.ok(await signedIn(fleet.get("owner"), request))
   const session = request.headers.get("Cookie").split(";")[0]
@@ -35,7 +35,7 @@ test("owner codes expire, are rate limited and single use, and reset signs out o
   request.headers.set("Cookie", legacy + "; blasto_core=invalid")
   assert.equal(await signedIn(fleet.get("owner"), request), false)
   request.headers.set("Cookie", session)
-  const logout = await account(fleet, fleet.get("owner"), "/auth/logout", "POST", {}, true, true)
+  const logout = await account(fleet, fleet.get("owner"), "/auth/logout", "POST", {}, true)
   assert.deepEqual(logout.headers.getSetCookie().map(value => value.split("=")[0]), ["blasto_core", "foreman"])
   assert.deepEqual(outbox.map(m => m.kind), ["welcome_signup", "email_verification"])
   const verify = "auth/verify-email/confirm", token = outbox.at(-1).text.split(" ").at(-1)
@@ -98,7 +98,7 @@ test("Worker router protects administrative mail operations and permits public r
   const { fleet } = workspace()
   fleet.put("owner", { email: "owner@example.org" })
   const state = Object.assign(Object.create(ForemanState.prototype), {
-    env: { CORE_API_TOKEN: "test-admin", ...licenseEnv }, ctx: { storage: licenseStorage() }, fleet, initialize() {},
+    env: { CORE_API_TOKEN: "test-admin" }, ctx: { storage: storage() }, fleet, initialize() {},
     access: { identify: (digest, bearer) => bearer ? { user: { id: "owner" }, kind: "service" } : null, authorize() {} },
   })
   const call = (path, method, token) => state.fetch(new Request("https://core.example.org/api/" + path, {

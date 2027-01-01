@@ -1,0 +1,79 @@
+# Builds the Core and worker images and publishes them on GitHub. Start it by hand from main. It never runs on pull requests.
+name: Release image
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to publish, such as 1.4.0
+        required: true
+permissions:
+  contents: read
+  packages: write
+concurrency: release-image
+jobs:
+  image:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # The ARM build runs in an emulator and compiles the storage helper there.
+    timeout-minutes: 240
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Check the version
+        run: '[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]'
+      - uses: actions/checkout@v4
+      - name: The version matches the package
+        run: grep -qx "version = \"${VERSION%%-*}\"" pyproject.toml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: The packages contain only compiled output
+        run: node scripts/verify_compiled_distribution.mjs
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build both images
+        run: |
+          for target in core worker; do
+            docker buildx build --load -f docker/core.Dockerfile --target "$target" -t "blasto-$target:release" .
+            docker run --rm --entrypoint sh "blasto-$target:release" -ec '
+              test ! -e /src
+              test ! -e /build
+              cd /usr/local/lib/python3.12/site-packages
+              test -f blasto_node/cli.pyc
+              test -z "$(find blasto_node agent_foreman -name "*.py" -o -name "*.py[ix]" -o -name "*.js" -o -name "*.blasto")"'
+          done
+          docker run --rm blasto-worker:release worker --help
+      - name: Core starts without settings and asks for a setup code
+        run: |
+          docker run -d --name core -p 127.0.0.1:8765:8765 blasto-core:release
+          for attempt in $(seq 30); do
+            curl -fs -o /dev/null http://127.0.0.1:8765/api/capabilities && break
+            sleep 1
+          done
+          docker logs core
+          curl -s -X POST -H "Content-Type: application/json" -H "Origin: http://127.0.0.1:8765" \
+            -d '{"username":"owner","password":"test password"}' http://127.0.0.1:8765/auth/setup | grep -q SETUP_CODE_NOT_CONFIGURED
+      - name: Never replace a published version
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for image in core core-worker; do
+            if docker buildx imagetools inspect "ghcr.io/blastoinc/$image:$VERSION" > /dev/null 2>&1; then
+              echo "ghcr.io/blastoinc/$image:$VERSION already exists" >&2
+              exit 1
+            fi
+          done
+      - name: Publish for Intel and ARM
+        run: |
+          for target in core worker; do
+            image=ghcr.io/blastoinc/core
+            [[ "$target" == core ]] || image+=-worker
+            tags=(-t "$image:$VERSION")
+            # A test version such as 1.4.0-beta.1 must not become latest.
+            [[ "$VERSION" == *-* ]] || tags+=(-t "$image:latest")
+            docker buildx build --platform linux/amd64,linux/arm64 --push -f docker/core.Dockerfile --target "$target" "${tags[@]}" \
+              --label "org.opencontainers.image.source=https://github.com/blastoinc/core" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.version=$VERSION" .
+          done

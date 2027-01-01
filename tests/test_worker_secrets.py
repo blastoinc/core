@@ -135,7 +135,7 @@ assert os.environ["DEPLOY_VALUE"] == "private-" + sys.argv[1].splitlines()[0]
         with patch("blasto_node.providers.http.urllib.request.urlopen") as chat:
             response = chat.return_value.__enter__.return_value
             response.read.return_value = json.dumps({"choices": [{"message": {"content": '{"files":{}}'}}]})
-            worker.licensed_until = float("inf")  # Direct execution skips the Core heartbeat.
+            worker.lease_until = float("inf")  # Direct execution skips the Core heartbeat.
             result = worker.execute(task, worker.runner, threading.Event())
             request = chat.call_args.args[0]
         self.assertEqual(result["status"], "review")

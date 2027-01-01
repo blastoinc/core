@@ -44,7 +44,7 @@ blasto-node ui --host 127.0.0.1 --port 8765
 
 The `blasto` and `agent-foreman` commands still work. On upgrades, existing `FOREMAN_*` and `AGENT_FOREMAN_*` settings remain valid. Set the new names to override them.
 
-Inspect the starter task before executing anything. Open `http://localhost:8765` and keep the terminal running. Use localhost for secure cookies. For remote use, put the server behind HTTPS, set `BLASTO_PUBLIC_URL` to its exact external origin and set a strong `CORE_API_TOKEN` before exposing it. Persist the state directory, including `fleet.json` and the secrets store, on private storage. Back it up separately from any encryption key.
+Inspect the starter task before executing anything. Open `http://localhost:8765` and keep the terminal running. Use localhost for secure cookies. For remote use, put the server behind HTTPS, set `BLASTO_PUBLIC_URL` to its exact external origin and set a long random `BLASTO_SETUP_CODE` before exposing it. Core asks for that code when you create the owner. Persist the state directory, including `fleet.json` and the secrets store, on private storage. Back it up separately from any encryption key.
 
 ### Option B · Hosted dashboard
 
@@ -62,17 +62,15 @@ Use the [Blasto stack installer](https://github.com/blastoinc/stack-installer) t
    ```
 
 2. Visit the development URL printed by Wrangler. Development state stays local. Stop the server with Ctrl+C. Inspect `wrangler.jsonc`. Keep the existing Worker name on upgrades. The `CORE_STATE` binding points to `ForemanState` and the v1 migration creates SQLite storage. Keep deployed migration tags and the namespace intact.
-3. Protect first setup. Use the Cloudflare dashboard to create the Worker with the configured name and add a random secret named `CORE_API_TOKEN` before deploying this code, or restrict access to all routes until setup finishes. For an existing Worker, run `npx wrangler secret put CORE_API_TOKEN` and paste the secret at the prompt. Keep it in a password manager. For Control Plane release checks against private `blastoinc/core`, also run `npx wrangler secret put CORE_RELEASES_TOKEN` with a read-only token that has Contents access to that repository.
+3. Protect first setup. Use the Cloudflare dashboard to create the Worker with the configured name and add a long random secret named `BLASTO_SETUP_CODE`. For an existing Worker, run `npx wrangler secret put BLASTO_SETUP_CODE` and paste the code at the prompt. Keep it in a password manager. An existing `CORE_API_TOKEN` works as the setup code too. Without either, Core refuses to create an owner.
 4. Run `npm run deploy`. In the Worker domain settings add your custom domain. Use HTTPS and protect any remaining workers.dev route as well. Set `BLASTO_PUBLIC_URL` to the public origin if needed. Confirm that the dashboard loads and prompts for protected setup. If it offers unrestricted owner creation, restrict access immediately and check the secret.
 5. Use the same deployment for subsequent updates. The default routing selects one Durable Object named `default`. Creating another domain on the same Worker does not isolate its data.
 
 ## 2. Claim the workspace and choose storage
 
-Before first setup, provision the same `BLASTO_INVITE_SERVICE_SECRET` on Admin and Core. Set it in the Python process environment or use `wrangler secret put BLASTO_INVITE_SERVICE_SECRET` in each Worker deployment. Keep it server-side. If setup returns `503 INVITE_SERVICE_UNAVAILABLE`, check both secrets and Admin availability. For `429 RATE_LIMITED`, wait before retrying. Leave `BLASTO_INVITE_CODES` unset outside offline tests and CI. It bypasses redemption and logs a warning on first use.
-
 Optional bot protection: set both `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` to require Cloudflare Turnstile on browser sign-in, recovery, Core `/authorize` and the SSO broker email form. Leave both unset to keep those forms unchanged. If only one key is set, or `TURNSTILE_REQUIRED=true` with missing keys, Core fails closed. Store the secret with the process environment or `wrangler secret put TURNSTILE_SECRET_KEY`. Login, recovery and authorization password attempts are rate limited even when Turnstile is off.
 
-Create the owner with an invite code, a unique password and a recovery email. Need an invite? [Join the waitlist](https://blasto.dev/#waitlist). Enter the setup secret if prompted. You can also use an email as the username. Existing owners without a recovery address can add one when changing their password at `/security`. Configure GitHub sign-in or Cloudflare Access there if desired. For Access, supply the team domain, application audience and allowed email. Keep a working password while testing in a separate browser.
+Create the owner with your setup code, a unique password and a recovery email. If Core says that no setup code is set, save one as `BLASTO_SETUP_CODE`, restart or redeploy, and open the page again. You can also use an email as the username. Existing owners without a recovery address can add one when changing their password at `/security`. Configure GitHub sign-in or Cloudflare Access there if desired. For Access, supply the team domain, application audience and allowed email. Keep a working password while testing in a separate browser.
 
 **Tenant boundary** - Each deployment has one owner. Projects organize repositories and queues within that trust boundary. Use separate Workers, Durable Object namespaces, credentials and storage for independent tenants, or separate Python processes with distinct private state directories. A programmatic owner token has administrative access. Issue individual machine tokens and revoke unused ones.
 

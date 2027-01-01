@@ -6,7 +6,7 @@
   "authentication": "Authenticated Core session with same-origin writes or bearer. Apply task permissions, project RBAC and MFA. Only installation and service bearers may delegate a validated X-Blasto-User-Id.",
   "discovery": "GET /api/capabilities retains its outer version and reports capabilities.schedules true and capabilities.schedules_api_version v1. capabilities.flexible_schedules true adds Interval and Monthly triggers, weekdays, ends_at and max_runs. Without it, Core accepts one Daily or Weekly trigger and ignores the end fields, so clients must not send them.",
   "capabilities": ["schedules", "schedules_api_version", "flexible_schedules"],
-  "envelope": {"success":["ok","api_version"], "failure":["ok","api_version","code","error"], "fields":"Route fields are top-level. Existing license suspension responses remain unchanged."},
+  "envelope": {"success":["ok","api_version"], "failure":["ok","api_version","code","error"], "fields":"Route fields are top-level."},
   "contracts": {
     "Interval": {"kind":"interval", "every_minutes":"integer 5-525600", "every_seconds":"alternative input, a multiple of 60 from 300, saved as every_minutes. Send one of the two."},
     "Daily": {"kind":"daily", "time":"HH:MM", "timezone":"IANA name, default UTC"},
@@ -31,7 +31,7 @@
   },
   "invariants": [
     "Only the owner or a user with an explicit project grant and matching permission can access a schedule or its history. Viewer grants are read-only. Ignore body ownership fields.",
-    "Submit through POST /api/tasks/submit as the saved owner in the saved project. Apply current license, permission and trust gates. Never persist execution credentials. Source context is provenance only and never grants bot authority.",
+    "Submit through POST /api/tasks/submit as the saved owner in the saved project. Apply current permission and trust gates. Never persist execution credentials. Source context is provenance only and never grants bot authority.",
     "Attach schedule_id, schedule_run_id and source_context to the job. A submitted run records queue admission. Use the ordinary job API to follow execution.",
     "Commit the next deadline, queue admission and history together under the fleet lock or Durable Object transaction. Coalesce missed deadlines into one attempt. A failed attempt advances the deadline too.",
     "Daily, weekly and monthly triggers use local calendar dates. Skip nonexistent wall times and use the first occurrence of repeated times. A search continues past a skipped daylight-saving occurrence to the next valid day. Core has no schedules screen. Clients such as Blasto Bots and Blasto Vibe manage schedules through this API. Paused schedules have null next_run_at.",
@@ -40,5 +40,5 @@
     "Saved event schedules are deleted with their run history the first time Core reads them.",
     "Pausing or deleting a schedule leaves existing jobs unchanged. Core wakes via the shared Durable Object alarm or the self-hosted Core server loop."
   ],
-  "errors": {"400":"invalid_request", "401":"unauthorized", "402":"license suspended", "403":"forbidden | carplay_forbidden", "404":"not_found"}
+  "errors": {"400":"invalid_request", "401":"unauthorized", "403":"forbidden | carplay_forbidden", "404":"not_found"}
 }

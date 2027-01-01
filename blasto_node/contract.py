@@ -1,6 +1,6 @@
 """Additive core API discovery metadata."""
 
-from typing import Literal, Required, TypedDict
+from typing import Literal, NotRequired, Required, TypedDict
 
 from .trust import CAPABILITIES as TRUST
 
@@ -105,6 +105,9 @@ class Capabilities(TypedDict):
     job_wait: bool
     invite_only_signup: bool
     invite_codes: bool
+    waitlist: bool
+    waitlist_enabled: bool
+    setup_code_required: NotRequired[bool]
 
 
 class Metadata(TypedDict):
@@ -121,8 +124,9 @@ def database_choice(config):
     return config.get("database", "durable_object")
 
 
-def metadata() -> Metadata:
-    return dict(api_version="2026-12-22", service="core", ok=True, capabilities=dict(
+def metadata(setup_code_required=None) -> Metadata:
+    """What Core reports about itself, with whether claiming this instance needs the operator's setup code."""
+    result = dict(api_version="2026-12-22", service="core", ok=True, capabilities=dict(
         context_global=True, memory_clear=True, memory_export=True, memory_import=True, clear_epoch=True,
         unified_intake=True, dual_scored_queues=True,
         schedules=True, schedules_api_version="v1", flexible_schedules=True,
@@ -140,6 +144,9 @@ def metadata() -> Metadata:
         shared_spaces=True, vibe_bot_activity=True,
         remote_desktop_control=True, onepassword_connector=True, core_secrets_vault=True,
         remote_credential_fill=True, remote_webauthn_bridge=True,
-        invite_only_signup=True, invite_codes=True,
+        invite_only_signup=False, invite_codes=False, waitlist=False, waitlist_enabled=False,
         sso_broker=True, guided_setup=True, cloudflare_email=True, multi_provider_email=True,
         password_reset=True, email_verification=True, job_wait=True))
+    if setup_code_required is not None:
+        result["capabilities"]["setup_code_required"] = setup_code_required
+    return result

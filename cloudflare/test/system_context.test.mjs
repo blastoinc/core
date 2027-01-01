@@ -3,7 +3,7 @@ import test from "node:test"
 import { crc32, deflateRawSync } from "node:zlib"
 import { buildSync } from "esbuild"
 import { readFileSync, rmSync, writeFileSync } from "node:fs"
-import { Miniflare } from "./licensed.mjs"
+import { Miniflare } from "./harness.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
 const { text } = buildSync({ entryPoints: ["src/system_context.ts"], bundle: true, alias, format: "esm", write: false }).outputFiles[0]

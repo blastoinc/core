@@ -62,7 +62,7 @@ const events = new Map([
 const categories = ["invite", "human_needed", "activity", "worker_health"]
 export const PROVIDERS = ["cloudflare", "gmail", "microsoft", "apple", "smtp"] as const
 const features = { api_version: 1, capabilities: { guided_setup: true, cloudflare_email: true, multi_provider_email: true,
-  invite_only_signup: true, invite_codes: true,
+  invite_only_signup: false, invite_codes: false,
   password_reset: true, email_verification: true } }
 const titles = { owner: "Owner account & auth", storage: "Storage & database", email: "Email delivery",
   worker: "Worker connection", services: "Blasto Bots & Blasto Vibe", mobile: "Mobile app pairing" }
