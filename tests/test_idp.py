@@ -123,13 +123,13 @@ class AuthenticateTests(unittest.TestCase):
 
 class IdentityProviderTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.dict(os.environ, {"BLASTO_INVITE_CODES": "TEST", "CORE_API_TOKEN": "offline-test"}, clear=True))
+        self.enterContext(patch.dict(os.environ, {"CORE_API_TOKEN": "offline-test"}, clear=True))
         self.fleet = Fleet(self.enterContext(tempfile.TemporaryDirectory()))
         self.ended = queue.Queue()
         self.enterContext(patch("blasto_node.idp.notify_logout", side_effect=lambda s, base, ended: self.ended.put(ended)))
         self.owner = {"username": "boss", "password": secrets.token_hex()}
         self.sam = {"username": "sam", "password": secrets.token_hex()}
-        self.call("/auth/setup", {**self.owner, "invite_code": "TEST", "setup_token": "offline-test"})
+        self.call("/auth/setup", {**self.owner, "setup_code": "offline-test"})
         self.api("users", {"id": "sam", "email": "sam@example.org", "vibe_role": "developer", **self.sam})
         self.secrets = {app: self.api("admin/sso/clients", {
             "client_id": app, "app": app, "redirect_uris": [callback(app)],
@@ -618,7 +618,7 @@ class LogoutTokenTests(unittest.TestCase):
 
 class HttpTests(RepoTestCase):
     def test_form_sign_in(self):
-        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="offline-test", BLASTO_INVITE_CODES="TEST"))
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="offline-test"))
         url = serve(self, server(self.runner({"fake": agent("pass")}), port=0))
         boss = {"username": "boss", "password": secrets.token_hex()}
 
@@ -630,7 +630,7 @@ class HttpTests(RepoTestCase):
                 return response.status, response.headers, response.read().decode()
 
         form, service = "application/x-www-form-urlencoded", {"Authorization": "Bearer offline-test"}
-        self.assertEqual(request("POST", "/auth/setup", {**boss, "invite_code": "TEST", "setup_token": "offline-test"})[0], 200)
+        self.assertEqual(request("POST", "/auth/setup", {**boss, "setup_code": "offline-test"})[0], 200)
         client = {"client_id": "vibe", "app": "vibe", "redirect_uris": [callback("vibe")]}
         secret = json.loads(request("POST", "/api/admin/sso/clients", client, **service)[2])["client_secret"]
         verifier = secrets.token_urlsafe(32)

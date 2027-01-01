@@ -1,16 +1,13 @@
 """Exercise admission under the fleet lock and through Core's HTTP handler."""
 import base64
-import io
 import json
 import os
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
-from blasto_node import ui
 from blasto_node.fleet import Fleet
 
 TOKEN = "installation-test"
@@ -40,21 +37,6 @@ class IntakeTests(unittest.TestCase):
 
     def settings(self, **cfg):
         return self.api("settings", cfg, "PUT")["settings"]
-
-    def test_licenses_apply_to_reads_and_writes(self):
-        runner = SimpleNamespace(state=SimpleNamespace(root=self.root), license=Mock())
-        runner.license.status.return_value = dict(valid=False, code="LICENSE_SUSPENDED")
-        with patch.object(ui, "ThreadingHTTPServer") as factory:
-            ui.server(runner)
-            handler = factory.call_args.args[1]
-        for method in ("GET", "POST"):
-            raw = (f"{method} /api/intake/bugs HTTP/1.0\r\nHost: example.test\r\n"
-                   f"Authorization: Bearer {TOKEN}\r\nContent-Length: 0\r\n\r\n").encode()
-            sock = Mock()
-            sock.makefile.return_value = io.BytesIO(raw)
-            handler(sock, ("127.0.0.1", 12), Mock())
-            self.assertIn(b" 402 ", sock.sendall.call_args_list[0].args[0])
-        self.assertFalse((self.root / "fleet.json").exists())
 
     def test_admin_gate_and_personal_ownership(self):
         self.api("bugs", token="bad", status=401)

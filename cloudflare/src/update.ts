@@ -87,38 +87,26 @@ export class Updater {
     return this.fleet.connections().github("default")?.env.GITHUB_TOKEN
   }
 
-  /** Prefer the dedicated read-only releases secret, then the connected GitHub token. */
-  private get releasesToken(): string | undefined {
-    const dedicated = this.env.CORE_RELEASES_TOKEN?.trim()
-    return dedicated || this.token
-  }
-
   private async check(refresh: boolean, lang: Language = "en") {
     if (!refresh && this.cached && this.cached.expires > Date.now()) return this.localize(this.cached.release, lang)
     const release: Release = {
       current_version: VERSION, latest_version: null, update_available: false, release_url: null, method: this.method,
     }
     try {
-      const path = UPSTREAM + "/releases/latest", token = this.releasesToken
-      // blastoinc/core is private. An unauthenticated retry hits GitHub's shared
-      // Worker rate limit (403) or a private-repo 404, so require a usable token.
-      if (!token) release.error = t("release_token_missing")
+      // This asks github.com only and sends no identifier. A token helps when GitHub limits requests
+      // from a shared Cloudflare address: CORE_RELEASES_TOKEN if set, or else the connected account.
+      const dedicated = this.env.CORE_RELEASES_TOKEN?.trim(), spare = dedicated ? undefined : this.token
+      let { res, status, reply } = await this.latest(dedicated, !!spare)
+      if (reply === "retry") ({ res, status, reply } = await this.latest(spare, false))
+      if (reply === "denied") release.error = t("release_token_denied")
+      else if (reply === "limited") release.error = t("release_token_missing")
+      else if (reply === "none") release.message = t("no_releases")
+      else if (reply !== "found") release.error = t("release_error") + " (HTTP " + status + ")"
       else {
-        const res = await github(path, token)
-        let status = res.status, reply = decide("releaseReply", { status })
-        if (reply === "look") {
-          status = (await github(UPSTREAM, token)).status
-          reply = decide("releaseReply", { status: res.status, repo_status: status })
-        }
-        if (reply === "denied") release.error = t("release_token_denied")
-        else if (reply === "none") release.message = t("no_releases")
-        else if (reply !== "found") release.error = t("release_error") + " (HTTP " + status + ")"
-        else {
-          const tag = String((await res.json<Data>()).tag_name)
-          release.latest_version = tag.replace(/^v/, "")
-          release.update_available = allows("releaseNewer", { latest: tag, current: VERSION })
-          release.release_url = "https://github.com/" + UPSTREAM + "/releases/tag/" + encodeURIComponent(tag)
-        }
+        const tag = String((await res.json<Data>()).tag_name)
+        release.latest_version = tag.replace(/^v/, "")
+        release.update_available = allows("releaseNewer", { latest: tag, current: VERSION })
+        release.release_url = "https://github.com/" + UPSTREAM + "/releases/tag/" + encodeURIComponent(tag)
       }
     } catch (e) {
       // A policy runtime failure is a service failure, not a release lookup error.
@@ -128,6 +116,16 @@ export class Updater {
     // Jitter keeps dashboards that started together from checking GitHub together.
     this.cached = { release, expires: Date.now() + (release.error ? 60000 : 3600000) * (1 + Math.random() / 4) }
     return this.localize(release, lang)
+  }
+
+  private async latest(token: string | undefined, spare_token: boolean) {
+    const res = await github(UPSTREAM + "/releases/latest", token), facts = { token: !!token, spare_token }
+    let status = res.status, reply = decide("releaseReply", { status, ...facts })
+    if (reply === "look") {
+      status = (await github(UPSTREAM, token)).status
+      reply = decide("releaseReply", { status: res.status, repo_status: status, ...facts })
+    }
+    return { res, status, reply }
   }
 
   private localize(release: Release, lang: Language) {

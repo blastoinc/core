@@ -27,7 +27,7 @@ class TenantTests(unittest.TestCase):
         with patch.dict(os.environ, CORE_API_TOKEN="", GITHUB_CLIENT_ID=""):
             me = self.api("tenants/me", auth="")
             self.assertEqual(me["claims"]["sub"], "owner")
-            self.assertEqual(me["capabilities"], info["capabilities"])
+            self.assertEqual(me["capabilities"] | dict(setup_code_required=True), info["capabilities"])
             with self.assertRaises(Denied):
                 self.api("tenants/provision", {"user_id": "alice"}, auth="")
 

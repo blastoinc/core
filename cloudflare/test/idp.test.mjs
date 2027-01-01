@@ -3,7 +3,7 @@ import { createHash, createHmac, createPublicKey, randomBytes, randomUUID, verif
 import { readFileSync } from "node:fs"
 import test from "node:test"
 import { buildSync } from "esbuild"
-import { Miniflare, Response } from "./licensed.mjs"
+import { Miniflare, Response } from "./harness.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
 globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
@@ -43,7 +43,7 @@ const service = { Authorization: "Bearer admin" }
 async function start(t, bindings = {}) {
   const logouts = []
   const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01",
-    bindings: { BLASTO_INVITE_CODES: "TEST", CORE_API_TOKEN: "admin", ...bindings },
+    bindings: { CORE_API_TOKEN: "admin", ...bindings },
     outboundService: async request => {
       logouts.push({ url: request.url, token: new URLSearchParams(await request.text()).get("logout_token") })
       return new Response(null, { status: 200 })
@@ -63,7 +63,7 @@ async function start(t, bindings = {}) {
   }
   const api = async (path, data, method, status) => (await request("/api/" + path, { data, method, status, headers: service })).body
   const owner = { username: "boss", password: randomUUID() }, sam = { username: "sam", password: randomUUID() }
-  const setup = await request("/auth/setup", { data: { ...owner, invite_code: "TEST", setup_token: "admin" } })
+  const setup = await request("/auth/setup", { data: { ...owner, setup_code: "admin" } })
   await api("users", { id: "sam", email: "sam@example.org", vibe_role: "developer", ...sam })
   const secrets = {}
   for (const app of ["vibe", "pulse", "admin", "command_center"])

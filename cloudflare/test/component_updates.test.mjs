@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { licenseEnv, licenseStorage } from "./licensed.mjs"
+import { storage } from "./harness.mjs"
 import { createHash } from "node:crypto"
 import test from "node:test"
 import { build, buildSync } from "esbuild"
@@ -172,7 +172,7 @@ test("authenticated HTTP routes through the Worker and Durable Object", async ()
     if (query.startsWith("INSERT OR REPLACE INTO credentials")) rows.set(id,data)
     return {toArray: () => rows.has(id) ? [{data:rows.get(id)}] : []}
   }}
-  const state = new ForemanState({storage:licenseStorage({sql,transactionSync: fn => fn(),getAlarm:async()=>null,setAlarm:async()=>{}}),waitUntil(){}}, {CORE_API_TOKEN:"test", ...licenseEnv})
+  const state = new ForemanState({storage:storage({sql,transactionSync: fn => fn(),getAlarm:async()=>null,setAlarm:async()=>{}}),waitUntil(){}}, {CORE_API_TOKEN:"test"})
   const env = {CORE_STATE:{idFromName:()=>0,get:()=>state}}
   const request = async (path, body, auth = true) => {
     const r = await worker.fetch(new Request("https://dashboard.test/api/" + path, {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { buildSync } from "esbuild"
-import { Miniflare } from "./licensed.mjs"
+import { Miniflare } from "./harness.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
 const script = buildSync({
@@ -305,7 +305,7 @@ test("finished jobs add no rule calls to a request and never hide a running leas
     }
     return asked
   }
-  await ask() // the first round also checks the license
+  await ask() // the first round also fills the caches
   const few = await ask(), { deadline } = await fixture("/deadline")
   assert.ok(few.every(Boolean) && deadline > Date.now() / 1000)
   assert.equal((await fixture("/finished", { id: "job", count: 300 })).jobs, 302)
@@ -322,7 +322,7 @@ test("a request loads the stored state only as often as it needs", async t => {
     assert.ok([200, 204].includes(answer.status), path)
     return answer.loads
   }
-  await loads("state", "GET", "admin") // the first request also checks the license
+  await loads("state", "GET", "admin") // the first request also fills the caches
   assert.deepEqual([await loads("jobs/job", "GET", "admin"), await loads("nodes/one/claim", "POST", token),
     await loads("nodes/one/heartbeat", "POST", token)], [1, 1, 2])
 })

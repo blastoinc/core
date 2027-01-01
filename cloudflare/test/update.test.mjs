@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { buildSync } from "esbuild"
-import { Miniflare, Response } from "./licensed.mjs"
+import { Miniflare, Response } from "./harness.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
 const script = buildSync({
@@ -11,14 +11,14 @@ const script = buildSync({
 const origin = "https://dashboard.test"
 const latest = "https://api.github.com/repos/blastoinc/core/releases/latest"
 const repo = "https://api.github.com/repos/blastoinc/core"
-const missing = "Set CORE_RELEASES_TOKEN with read-only Contents access to blastoinc/core, or connect a GitHub token in Connections & Secrets."
+const missing = "GitHub did not show the releases of blastoinc/core. Try again later, or set CORE_RELEASES_TOKEN with read-only Contents access to blastoinc/core."
 const denied = "The GitHub releases token cannot read blastoinc/core. Grant CORE_RELEASES_TOKEN or the connected GitHub token read-only Contents access."
 
 function worker(t, bindings = {}, github) {
   const calls = []
   const mf = new Miniflare({
     script, modules: true, compatibilityDate: "2026-01-01",
-    bindings: { BLASTO_INVITE_CODES: "TEST", CORE_API_TOKEN: "admin", ...bindings },
+    bindings: { CORE_API_TOKEN: "admin", ...bindings },
     durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } },
     outboundService: async req => {
       if (!req.url.startsWith("https://api.github.com/")) return Response.error()
@@ -59,28 +59,38 @@ test("release check uses CORE_RELEASES_TOKEN before a connected GitHub token", a
   assert.doesNotMatch(JSON.stringify(result), /releases-token|connected-token/)
 })
 
-test("release check falls back to the Connections GitHub token", async t => {
+test("the release check needs no token for a public repository and sends none", async t => {
   const { request, calls } = worker(t, { CORE_RELEASES_TOKEN: "  " }, release("v0.2.5"))
   await request("/api/connections", { provider: "github", env: { GITHUB_TOKEN: "connected-token" } })
   const result = await request("/api/update/check")
   assert.equal(result.latest_version, "0.2.5")
   assert.equal(result.update_available, false)
-  assert.deepEqual(calls.map(call => call.auth), ["Bearer connected-token"])
+  assert.equal(result.error, undefined)
+  assert.deepEqual(calls, [{ url: latest, auth: null }])
 })
 
-test("missing releases token returns a clear error and skips GitHub", async t => {
-  const { request, calls } = worker(t, {}, () => {
-    throw Error("GitHub should not be called without a token")
-  })
-  const result = await request("/api/update/check")
-  assert.equal(result.error, missing)
-  assert.equal(result.update_available, false)
-  assert.equal(result.latest_version, null)
-  assert.equal(calls.length, 0)
-  const spanish = await request("/api/update/check", undefined, { "Accept-Language": "es" })
-  assert.match(spanish.error, /CORE_RELEASES_TOKEN/)
-  assert.match(spanish.error, /blastoinc\/core/)
-  assert.doesNotMatch(spanish.error, /Set CORE_RELEASES_TOKEN/)
+test("a refused anonymous check retries once with the Connections GitHub token", async t => {
+  for (const status of [403, 404, 429]) {
+    const { request, calls } = worker(t, {}, req =>
+      req.headers.get("Authorization") ? release()(req) : new Response("nope", { status }))
+    await request("/api/connections", { provider: "github", env: { GITHUB_TOKEN: "connected-token" } })
+    const result = await request("/api/update/check")
+    assert.equal(result.latest_version, "9.9.9")
+    assert.deepEqual(calls.map(call => call.auth), [...status === 404 ? [null, null] : [null], "Bearer connected-token"])
+  }
+})
+
+test("a refused check without any token explains what to do", async t => {
+  for (const status of [403, 404, 429]) {
+    const { request, calls } = worker(t, {}, () => new Response("nope", { status }))
+    const result = await request("/api/update/check")
+    assert.equal(result.error, missing)
+    assert.equal(result.update_available, false)
+    assert.equal(result.latest_version, null)
+    assert.equal(calls.length, status === 404 ? 2 : 1)
+    const spanish = await request("/api/update/check", undefined, { "Accept-Language": "es" })
+    assert.match(spanish.error, /^GitHub no mostró .*CORE_RELEASES_TOKEN/)
+  }
 })
 
 test("401 and 403 do not retry GitHub anonymously", async t => {

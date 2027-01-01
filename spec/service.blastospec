@@ -4,7 +4,7 @@
   "service": "core",
   "repo": "blastoinc/core",
   "revision": 57,
-  "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
+  "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, updates and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
     "cloudflare-worker"
@@ -22,7 +22,7 @@
   "architecture": {
     "boundaries": [
       "Cloudflare Worker business rules live in Blasto modules compiled to program.wasm, with SHA-256 checksums checked in CI: cloudflare/blasto and cloudflare/blasto/services for Core, and the blasto directories of cloudflare/sso-broker, cloudflare/oauth-broker and cloudflare/telemetry-tail. They must not move back to TypeScript or JavaScript.",
-      "cloudflare/blasto decides routes, access and RBAC, MFA, sign-in, the identity provider and SSO, licensing, tenants, trust, schedules, connections and connectors, invites, updates and rollouts, VCS, workspaces, remote desktop, email, storage, the app switcher and node claims. cloudflare/blasto/services sends mail over HTTPS and SMTP, asks Turnstile about a challenge and makes the license check-in to Admin. cloudflare/sso-broker/blasto/services reads provider settings, public keys and profiles, domain proofs and SAML metadata, sends sign-out notices and asks Turnstile. The compiled host of each adds a password, key or token, so the program never receives one. The SSO broker exchanges sign-in codes for tokens and forwards SAML responses in TypeScript for the same reason. TypeScript hosts the WASI modules and handles Cloudflare bindings, including the send_email binding, persistence, other network I/O, cryptography and page rendering. A policy that cannot run never allows a request.",
+      "cloudflare/blasto decides routes, access and RBAC, MFA, sign-in, the identity provider and SSO, tenants, trust, schedules, connections and connectors, the setup code, updates and rollouts, VCS, workspaces, remote desktop, email, storage, the app switcher and node claims. cloudflare/blasto/services sends mail over HTTPS and SMTP and asks Turnstile about a challenge. cloudflare/sso-broker/blasto/services reads provider settings, public keys and profiles, domain proofs and SAML metadata, sends sign-out notices and asks Turnstile. The compiled host of each adds a password, key or token, so the program never receives one. The SSO broker exchanges sign-in codes for tokens and forwards SAML responses in TypeScript for the same reason. TypeScript hosts the WASI modules and handles Cloudflare bindings, including the send_email binding, persistence, other network I/O, cryptography and page rendering. A policy that cannot run never allows a request.",
       "Core owns job queues, routing, review, workers and access; web and mobile apps use only its HTTP API.",
       "For users, Core's dashboard is overall system configuration. It includes the Machines page, which serves both Blasto Vibe and Blasto Bots. Blasto Vibe owns the project and coding screens.",
       "Core keeps the job engine, worker protocol, scheduler and every existing API for Vibe, Bots, workers, the CLI and un-updated clients.",
@@ -121,13 +121,8 @@
       "severity": "must"
     },
     {
-      "id": "commercial-license",
-      "rule": "Python and Cloudflare, including local installs, POST license_key, optional tenant_id and optional machine_hash to Admin /api/v1/licenses/checkin. Verify the signed manifest with the Ed25519 SPKI public key, require core or * and enforce LICENSE_TENANT_ID when set. Outages allow cached signed access for up to 72 hours by default, bounded by nextCheckInAt plus offlineGraceHours and any non-null expires_at. Allow up to five minutes of future skew on issuedAt and cached check time only. On Cloudflare, cloudflare/blasto/services makes the check-in, the compiled host adds the license key, and licenseAnswer decides what the answer means. Redirects, HTTP 408, 429, 5xx and transport failures preserve cached approval. Requests that arrive during a periodic check-in share it, so a slow Admin never delays them one after another. Without a usable grant during an outage, protected operations return HTTP 503 LICENSE_UNAVAILABLE. Signed HTTP 402 cancels grace. Denial or expiry suspends writes and worker leases with HTTP 402, code LICENSE_SUSPENDED and renewUrl. Admin machine_already_claimed and transfer-cooldown denials return HTTP 402 with MACHINE_ALREADY_CLAIMED or MACHINE_TRANSFER_COOLDOWN and plain-language copy, and they clear the cached signed grant so a later outage cannot restore access. Retain customer data and permit sign-in and renewal. Only explicit local mode permits HTTP session cookies on loopback hosts.",
-      "severity": "must"
-    },
-    {
-      "id": "free-premium-caps",
-      "rule": "When a signed license is plan free or includes entitlements.free_premium_caps, both runtimes enforce daily_jobs, burst_jobs_10m and max_concurrent_jobs when jobs are queued, resumed or answered back into waiting. Missing cap fields default to 50, 10 and 2. Counters live in free_premium_usage keyed by tenant_id and the UTC day, with a 10-minute rolling burst window and a live count of waiting and running jobs. Resume and answer check only the concurrent cap and do not count as a new daily submission. Exceeding a cap returns HTTP 402 with code FREE_PREMIUM_LIMIT and plain-language copy. Paid licenses without free_premium_caps are not capped. Cloudflare evaluates the caps and quota windows in cloudflare/blasto/free_premium.blasto.",
+      "id": "free-and-private",
+      "rule": "Blasto Core is free. Both runtimes run every feature with no license key, plan, trial, cap or check-in, and contact no server that Blasto runs unless the operator turns on a service there, such as the hosted OAuth or SSO broker. BLASTO_LICENSE_KEY, LICENSE_*, BLASTO_ADMIN_URL, ADMIN_* and BLASTO_INVITE_* settings from earlier versions are ignored and never cause an error. LICENSE_TENANT_ID only named the customer in license check-ins and usage counters. Stored work never belonged to it, so ignoring it changes no ownership. License records and counters that earlier versions stored stay untouched, and nothing reads or writes them. GET /api/license/status, POST /api/license/activate and POST /api/license/redeem return one constant for older apps and never read, store or log the request body. In the Worker the constant is in cloudflare/blasto/legacy.blasto. Codes LICENSE_SUSPENDED, LICENSE_UNAVAILABLE, FREE_PREMIUM_LIMIT and MACHINE_ALREADY_CLAIMED are never returned. A machine_hash that an older worker sends is ignored and never stored. Rate limits, the usage budgets an owner sets, Trust and Guardrails and context limits still apply. Only explicit local mode permits HTTP session cookies on loopback hosts.",
       "severity": "must"
     },
     {
@@ -176,8 +171,8 @@
       "rule": "Turnstile stays optional for stack deployments. Disabled when both keys are unset and TURNSTILE_REQUIRED is not true. Enabled fail-closed when both keys are set. Partial keys or TURNSTILE_REQUIRED=true without both keys reject requests. Verify success, hostname and action at siteverify before login, setup, forgot-password, verify-email request, authorize password and SSO email posts. Rate limit /auth/login, /authorize password posts, forgot-password, reset-password and verify-email even when Turnstile is off. Do not require Turnstile on PKCE token exchange, refresh, authenticated API calls, reset-password or verify-email confirm. The Core sign-in page mounts at most one Turnstile widget at a time."
     },
     {
-      "id": "invite-only-signup",
-      "rule": "Before saving the first owner, enforce deployment setup protections and require successful Admin POST /api/v1/invites/redeem with code, email, username and product core. Send BLASTO_INVITE_SERVICE_SECRET as X-Blasto-Service-Secret without browser Origin or Sec-Fetch-Mode. BLASTO_INVITE_CODES bypasses redemption for offline tests and CI with one warning per process or isolate. Existing login and authenticated password changes need no invite.",
+      "id": "owner-setup-code",
+      "rule": "Creating the first owner needs a code that the operator chose: CORE_API_TOKEN (or FOREMAN_API_TOKEN) or BLASTO_SETUP_CODE. Either one works when both are set. Accept it as setup_code, and as setup_token, invite_code or inviteCode from older apps. Trim both sides, then compare the exact text in constant time. Without a configured code, refuse with 503 SETUP_CODE_NOT_CONFIGURED, except with BLASTO_LOCAL_MODE=true on a loopback host, where setup is open unless legacy GitHub sign-in protects the deployment. A configured code counts in local mode too. A wrong or missing code is 403 SETUP_CODE_INVALID. At most 10 attempts in 15 minutes reach the check. Never log, store or return the code, and never pass it into the Blasto program. Core has no other registration, no invite codes and no waitlist. Sign-in and signed-in password changes need no code. A waitlist record that an earlier version stored stays where it is.",
       "severity": "must"
     },
     {
@@ -287,7 +282,7 @@
     },
     {
       "id": "control-plane-release-check",
-      "rule": "Cloudflare Control Plane release checks read blastoinc/core with CORE_RELEASES_TOKEN when set, otherwise a Connections and Secrets GitHub token for project default. They never retry GitHub anonymously after 401 or 403. Missing or unauthorized tokens return a clear error that names the required access. CORE_RELEASES_TOKEN is redacted and never logged.",
+      "rule": "Release checks contact only GitHub and send nothing that identifies the installation, its users or its computer. On Cloudflare they read blastoinc/core with CORE_RELEASES_TOKEN when set. Otherwise they ask GitHub without a token, and only when GitHub refuses that with 401, 403, 404 or 429 do they ask once more with the GitHub token saved in Connections and Secrets for project default. When GitHub still refuses, a clear error says what to do. Tokens are redacted and never logged.",
       "severity": "must"
     },
     {
@@ -433,12 +428,12 @@
     {
       "id": "forge-app-token",
       "severity": "must",
-      "rule": "In both runtimes Core accepts the access token it gave Blasto Forge Desktop (quick-desktop) on GET /api/ai/models, POST /api/tasks/submit, GET /api/jobs/{id}, POST /api/jobs/{id}/append, GET /api/github/repos, POST /api/github/repos, GET /api/github/app and POST /api/connectors/oauth/github/start, and acts as that user. The token must be unexpired, its session must be live, and its user must be active, still allowed in Core and past any required MFA. The user's Core permissions, projects, license and safety policy apply as they do in a browser session. Tokens of every other app, ID tokens and refresh tokens are refused there with 401. Only an owner may start a GitHub connection, and finishing one needs a browser session. Every other job action, connector, setting and user route refuses Forge's token too."
+      "rule": "In both runtimes Core accepts the access token it gave Blasto Forge Desktop (quick-desktop) on GET /api/ai/models, POST /api/tasks/submit, GET /api/jobs/{id}, POST /api/jobs/{id}/append, GET /api/github/repos, POST /api/github/repos, GET /api/github/app and POST /api/connectors/oauth/github/start, and acts as that user. The token must be unexpired, its session must be live, and its user must be active, still allowed in Core and past any required MFA. The user's Core permissions, projects and safety policy apply as they do in a browser session. Tokens of every other app, ID tokens and refresh tokens are refused there with 401. Only an owner may start a GitHub connection, and finishing one needs a browser session. Every other job action, connector, setting and user route refuses Forge's token too."
     },
     {
       "id": "vibe-coding-session",
       "severity": "must",
-      "rule": "In both runtimes Core accepts requests from Blasto Vibe's server for the person signed in to Vibe, on the routes of Vibe's Coding page only: projects, state, control, tasks/submit, jobs, review, connections (GET), ai/models, profile/chat (GET), github repos, files and pulls, nodes, workers/{worker}/recover, browser/sessions, workspaces, v1/schedules, trust/kill-switch and approving or denying a trust approval. The exact list is vibeRoutes in cloudflare/blasto/auth.blasto. Vibe proves the confidential client secret of a client of the vibe app with HTTP Basic and names a live Core session in X-Blasto-Session. The user must be active, still allowed in Vibe and past any required MFA. X-Blasto-User-Id is ignored. The user's Core permissions, projects, license and safety policy apply as they do in a browser session. Other apps, public clients, ended sessions and every other route get 401. Personal tokens keep working."
+      "rule": "In both runtimes Core accepts requests from Blasto Vibe's server for the person signed in to Vibe, on the routes of Vibe's Coding page only: projects, state, control, tasks/submit, jobs, review, connections (GET), ai/models, profile/chat (GET), github repos, files and pulls, nodes, workers/{worker}/recover, browser/sessions, workspaces, v1/schedules, trust/kill-switch and approving or denying a trust approval. The exact list is vibeRoutes in cloudflare/blasto/auth.blasto. Vibe proves the confidential client secret of a client of the vibe app with HTTP Basic and names a live Core session in X-Blasto-Session. The user must be active, still allowed in Vibe and past any required MFA. X-Blasto-User-Id is ignored. The user's Core permissions, projects and safety policy apply as they do in a browser session. Other apps, public clients, ended sessions and every other route get 401. Personal tokens keep working."
     },
     {
       "id": "app-sign-out",
@@ -616,7 +611,7 @@
           "method": "GET",
           "path": "/api/capabilities",
           "auth": "none",
-          "notes": "Implemented. Public discovery returns ok, service, api_version and capabilities, including storage, worker, browser and tenant features, schedules, schedules_api_version, flexible_schedules, the trust_guardrails v1 block, and ai_model_catalog, model_migration, speed_modes, ai_key_overrides, invite_only_signup, invite_codes and job_wait set to true."
+          "notes": "Implemented. Public discovery returns ok, service, api_version and capabilities, including storage, worker, browser and tenant features, schedules, schedules_api_version, flexible_schedules, the trust_guardrails v1 block, and ai_model_catalog, model_migration, speed_modes, ai_key_overrides and job_wait set to true. invite_only_signup, invite_codes, waitlist and waitlist_enabled are always false. setup_code_required is true when creating the first owner on this address needs a setup code or waits for the operator to choose one."
         },
         {
           "method": "GET",
@@ -879,7 +874,7 @@
               "description": "Predicted provider, canonical model, family, speed, speed_mode and work_type per task_id."
             }
           },
-          "notes": "Implemented. Unwrapped response. 409 on duplicate task id. Both runtimes record owner_user_id from the authenticated request. HTTP 413 with code CONTEXT_LIMIT_EXCEEDED, error, model, estimated_tokens, max_input_tokens, context_window and reply_budget when a prompt exceeds the model's input ceiling. Nothing is queued or shortened. A bot_id with a difficulty also marks a Blasto Bots turn. Workers without task_routing ignore the per-task setting. On a Blasto Free license, queueing jobs that would pass daily, 10-minute burst or concurrent caps returns HTTP 402 with code FREE_PREMIUM_LIMIT. Nothing is queued."
+          "notes": "Implemented. Unwrapped response. 409 on duplicate task id. Both runtimes record owner_user_id from the authenticated request. HTTP 413 with code CONTEXT_LIMIT_EXCEEDED, error, model, estimated_tokens, max_input_tokens, context_window and reply_budget when a prompt exceeds the model's input ceiling. Nothing is queued or shortened. A bot_id with a difficulty also marks a Blasto Bots turn. Workers without task_routing ignore the per-task setting."
         },
         {
           "method": "GET",
@@ -1273,7 +1268,7 @@
               "description": "true when Core added text. Absent on an older Core and for jobs of a synced local worker, which ignore text. Send it to /append then."
             }
           },
-          "notes": "Implemented. Unwrapped response. Returns a paused or stopped job to waiting. Used by Blasto Vibe. On a Blasto Free license, resume that would pass the concurrent cap returns HTTP 402 with code FREE_PREMIUM_LIMIT and leaves the job unchanged."
+          "notes": "Implemented. Unwrapped response. Returns a paused or stopped job to waiting. Used by Blasto Vibe."
         },
         {
           "method": "POST",
@@ -1317,7 +1312,7 @@
               "description": "Reply for the agent."
             }
           },
-          "notes": "Implemented. Unwrapped response. Answers a job in needs_human. Used by Blasto Vibe. On a Blasto Free license, an answer that would pass the concurrent cap returns HTTP 402 with code FREE_PREMIUM_LIMIT and leaves the job unchanged."
+          "notes": "Implemented. Unwrapped response. Answers a job in needs_human. Used by Blasto Vibe."
         },
         {
           "method": "POST",
@@ -1634,25 +1629,25 @@
           "method": "GET",
           "path": "/api/app-switcher",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. Cross-App Switcher v1 returns api_version 1 (string) and only current_app (core), revision (non-negative FNV-1a hash of the serialized rows) and entitled_apps inside switcher. Cookie browser sessions and bearer tokens use the same caller. A signed-in Core owner receives every licensed app, including command-center, vibe, pulse, bots and admin. Rows contain only id, name, icon_key, web_url, uri_scheme and boolean sso_handoff. Filter verified license products by Core and Command Center product_scopes. Evaluate admin independently for operators. Order command-center, core, vibe, pulse, bots, admin. Prefer entitlements.instance_urls, then configured HTTPS origins or local-mode HTTP loopback. When the request host is *.blasto.dev or *.dev.blasto.dev and no explicit URL is set, fall back to the sibling origin on that environment, using command.blasto.dev for command-center. The Cloudflare Worker keeps catalog order, origin checks, sibling hosts, entitlement filtering, revision and menu decisions in cloudflare/blasto/switcher.blasto. Return 402 LICENSE_SUSPENDED on invalid licenses. The kit draws the 9-dot menu and the phone sheet from the same rows in canonical order, adds a plain English or Spanish description to each app, describes Blasto Core as Settings and connections, marks Blasto Core with a check and aria-current=page, and supports Escape, outside click, aria-expanded and aria-haspopup=menu. Signed out, on 401 and on an empty list, both show all six apps for the environment of the page (*.blasto.dev or *.dev.blasto.dev) through BlastoUI.getDefaultApps. Another failed request keeps the last list, or all six apps before the first answer. A signed-in user with Core alone and a suspended license hide the button and the lists. Keyboard quick jump appears when two or more rows are present. GET /repo-icons/{id}.svg serves the six public branding assets, with the caching of rule static-file-caching."
+          "notes": "Implemented in both runtimes. Cross-App Switcher v1 returns api_version 1 (string) and only current_app (core), revision (non-negative FNV-1a hash of the serialized rows) and entitled_apps inside switcher. Cookie browser sessions and bearer tokens use the same caller. A signed-in Core owner receives every app that has an address. Rows contain only id, name, icon_key, web_url, uri_scheme and boolean sso_handoff. Core and Command Center product_scopes narrow the list. Order command-center, core, vibe, pulse, bots. The list never holds admin. Addresses come from the *_PUBLIC_URL and *_URL settings: HTTPS origins, or HTTP loopback in local mode. An app without an address is left out. When the request host is *.blasto.dev or *.dev.blasto.dev and no explicit URL is set, fall back to the sibling origin on that environment, using command.blasto.dev for command-center. The Cloudflare Worker keeps catalog order, origin checks, sibling hosts, scope filtering, revision and menu decisions in cloudflare/blasto/switcher.blasto. The kit draws the 9-dot menu and the phone sheet from the same rows in canonical order, adds a plain English or Spanish description to each app, describes Blasto Core as Settings and connections, marks Blasto Core with a check and aria-current=page, and supports Escape, outside click, aria-expanded and aria-haspopup=menu. Signed out, on 401 and on an empty list, both show the five apps for the environment of the page through BlastoUI.getDefaultApps on *.blasto.dev and *.dev.blasto.dev, and only Core on any other host. Another failed request keeps the last list, or that default list before the first answer. A signed-in user with Core alone sees neither the button nor the lists. Keyboard quick jump appears when two or more rows are present. GET /repo-icons/{id}.svg serves the five public branding assets, with the caching of rule static-file-caching."
         },
         {
           "method": "GET",
           "path": "/api/license/status",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Returns license and trial status. An invalid license returns suspended_unpaid with code LICENSE_SUSPENDED and renewUrl. A computer already claimed for Blasto Free returns MACHINE_ALREADY_CLAIMED or MACHINE_TRANSFER_COOLDOWN with plain-language copy. Returns unwrapped license state including mode, valid and status."
+          "notes": "Implemented. Constant answer for older apps. Requires sign-in. Returns unwrapped {ok true, api_version \"1\", mode free, valid true, status active, plan community, is_comped false, is_trial false, trial_days_remaining null, expires_at null, entitlements {products [\"*\"]}, grace_until null}. No lookup."
         },
         {
           "method": "POST",
           "path": "/api/license/activate",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Activates a license_key (alias key) after successful verification. Returns unwrapped license state including mode, valid and status. The dashboard shows license status without a key form. Activation stays available to API clients and Blasto Admin."
+          "notes": "Implemented. Constant answer for older apps, the same as GET /api/license/status. Requires sign-in. The body is never read, stored or logged."
         },
         {
           "method": "POST",
           "path": "/api/license/redeem",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Redeems an invite, trial or comp code through Blasto Admin. Returns unwrapped license state including mode, valid and status. The dashboard shows license status without a redeem form. Redemption stays available to API clients and Blasto Admin."
+          "notes": "Implemented. Constant answer for older apps, the same as GET /api/license/status. Requires sign-in. The body is never read, stored or logged."
         },
         {
           "method": "GET",
@@ -2067,7 +2062,7 @@
           "method": "POST",
           "path": "/api/nodes/register",
           "auth": "worker_token",
-          "notes": "Implemented. Bind a node token and ID. Optional role defaults to worker. Optional machine_hash is a 64-character lowercase hex SHA-256 of the local machine identity. Core stores it on the node record and forwards it on license check-in. The raw hardware UUID is never accepted. Model servers report endpoint_url, backend, models, active_requests and max_concurrency. File servers report endpoint_url and optional labels. Workers advertise speed_modes and ai_proxy support with optional boolean flags, both default false. A null or missing repo means the worker is not bound to one checkout."
+          "notes": "Implemented. Bind a node token and ID. Optional role defaults to worker. Nothing that identifies the hardware is collected. A machine_hash from an older worker is ignored and never stored. Model servers report endpoint_url, backend, models, active_requests and max_concurrency. File servers report endpoint_url and optional labels. Workers advertise speed_modes and ai_proxy support with optional boolean flags, both default false. A null or missing repo means the worker is not bound to one checkout."
         },
         {
           "method": "POST",
@@ -2558,7 +2553,7 @@
           "method": "GET",
           "path": "/api/update/check",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Checks GitHub releases for blastoinc/core. The Cloudflare Worker prefers the CORE_RELEASES_TOKEN secret with read-only Contents access, then a Connections and Secrets GitHub token for project default. It does not retry the GitHub API anonymously. A missing or unauthorized token returns an actionable error instead of an unauthenticated GitHub 403 or 404."
+          "notes": "Implemented. Checks GitHub releases for blastoinc/core. The Cloudflare Worker uses CORE_RELEASES_TOKEN with read-only Contents access when set. Otherwise it asks without a token, and again with the GitHub token from Connections and Secrets for project default only when GitHub refuses. When GitHub still refuses, the answer holds an error that says what to do."
         },
         {
           "method": "GET",
@@ -3104,7 +3099,10 @@
         "architecture_walkthrough",
         "guided_setup",
         "invite_only_signup",
-        "invite_codes"
+        "invite_codes",
+        "waitlist",
+        "waitlist_enabled",
+        "setup_code_required"
       ],
       "envelope": {
         "success_fields": [
@@ -3133,11 +3131,12 @@
             "username": { "type": "string", "required": true },
             "password": { "type": "string", "required": true },
             "email": { "type": "string", "required": false },
-            "setup_token": { "type": "string", "required": false, "description": "Required on protected installations." },
-            "invite_code": { "type": "string", "required": false, "description": "Either invite_code or inviteCode is required." },
-            "inviteCode": { "type": "string", "required": false }
+            "setup_code": { "type": "string", "required": false, "description": "The operator's CORE_API_TOKEN or BLASTO_SETUP_CODE. Needed while setup_code_required is true." },
+            "setup_token": { "type": "string", "required": false, "description": "Alias of setup_code for older apps." },
+            "invite_code": { "type": "string", "required": false, "description": "Alias of setup_code for older apps." },
+            "inviteCode": { "type": "string", "required": false, "description": "Alias of setup_code for older apps." }
           },
-          "notes": "Same-origin JSON or URL-encoded form. Returns a session on success. The first owner is stored with full roles for core, vibe, pulse, bots, command_center and admin. Missing code gives 400 INVITE_REQUIRED, unknown gives 404 INVITE_INVALID and unusable gives 410 INVITE_REVOKED, INVITE_EXPIRED or INVITE_EXHAUSTED. Missing service secret or Admin 401 or 503 gives 503 INVITE_SERVICE_UNAVAILABLE. Admin 429 gives 429 RATE_LIMITED. Optional cf-turnstile-response is required when Turnstile is enabled."
+          "notes": "Same-origin JSON or URL-encoded form. Returns a session on success. The first owner is stored with full roles for core, vibe, pulse, bots, command_center and admin. A wrong or missing code gives 403 SETUP_CODE_INVALID. When the operator has not chosen a code, 503 SETUP_CODE_NOT_CONFIGURED says how to set one. Both answers hold ok, api_version, error, message and locale. Too many attempts give 429. Optional cf-turnstile-response is required when Turnstile is enabled."
         },
         {
           "method": "POST",

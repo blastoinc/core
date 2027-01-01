@@ -8,7 +8,7 @@ version = "0.2.5"
 description = "Route coding tasks across agent CLIs and collect reviewable patches"
 readme = "README.md"
 requires-python = ">=3.11"
-license = "LicenseRef-Blasto-Commercial"
+license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Blasto Inc" }]
 dependencies = ["cryptography>=41"]

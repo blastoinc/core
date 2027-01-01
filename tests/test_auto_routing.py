@@ -425,7 +425,7 @@ class AutoFleetTests(RepoTestCase):
             return ProviderResult(ok=True)
 
         with patch.object(OpenAICompatibleProvider, "run_task", run):
-            worker.licensed_until = float("inf")  # Direct execution skips the Core heartbeat.
+            worker.lease_until = float("inf")  # Direct execution skips the Core heartbeat.
             result = worker.execute(lease["task"], worker.runner, threading.Event())
         worker.api(worker.prefix + "complete", {**result, "lease_id": lease["lease_id"]})
         return lease["task"]["id"], result, models

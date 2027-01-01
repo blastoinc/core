@@ -15,6 +15,7 @@ TOKEN = "cf-turnstile-response"
 WINDOW_S = 900
 LIMITS = {
     "/auth/login": 20,
+    "/auth/setup": 10,
     "/authorize": 20,
     "/api/auth/qr/create": 20,
     "/api/auth/qr/redeem": 20,

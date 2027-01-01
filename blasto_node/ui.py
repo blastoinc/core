@@ -21,20 +21,10 @@ from .i18n import UI_KIT, format_date, format_time, normalize_language, render, 
 from .auto import model_catalog
 from .browser import BrowserSessions
 from .connections import OAUTH_REASON, SecretStore, redact
-from .daemon import license_routes
-
-CLAIM_COPY = {
-    "MACHINE_ALREADY_CLAIMED": "machine_already_claimed",
-    "MACHINE_TRANSFER_COOLDOWN": "machine_transfer_cooldown",
-}
-
-
-def license_denied(state, lang):
-    key = CLAIM_COPY.get(state.get("code"))
-    return dict(state, error=t(key, lang)) if key else state
 from .events import recent
 from .component_updates import API, ComponentUpdates
 from .contract import metadata
+from .legacy import license_status
 from .fleet import Conflict, Denied, FileDownload, Fleet, LocalJob, current_user, deleted_local, user_language, versioned
 from .access import CHAT_PATH, THEME_PATH, users_of
 from .switcher import ICONS, switcher
@@ -154,7 +144,6 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
     from .control_plane import browser_api, component_request, workspace_request  # imports this module
 
     telemetry = intake.TelemetryWindow()
-    license_request = license_routes(runner.state.root, runner.license)
     fleet = Fleet(runner.state.root, lease_ttl)
     waits = JobWaits(runner.state, fleet.partial)
     sessions = BrowserSessions(runner.state.root, browser_driver)
@@ -197,9 +186,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 return origin
 
         def send(self, body, mime="application/json", code=200, cookie="", headers=None):
-            if (code >= 400 and code != 402
-                    and self.path.startswith(("/api/storage/", "/api/health/", "/api/state/checkpoints", "/api/workers/"))
-                    and body.get("code") != "LICENSE_UNAVAILABLE"):
+            if code >= 400 and self.path.startswith(
+                    ("/api/storage/", "/api/health/", "/api/state/checkpoints", "/api/workers/")):
                 body = dict(metadata(), ok=False, error=body.get("error") or t("rejected", self.language()))
             if re.match(r"/api/(workers|capabilities|browser/[^?]*)(\?|$)", self.path):
                 body = versioned(body, code)
@@ -277,21 +265,9 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
 
         def route(self, data=None):
             path = self.path.split("?")[0]
-            # Check for room before the license check-in and the fleet lock, which cost time under load.
+            # Check for room before the fleet lock, which costs time under load.
             if self.command == "POST" and intake.canonical(path) == intake.BASE + "telemetry" and self.telemetry_busy():
                 return True
-            worker_action = re.fullmatch(r"/api/nodes/(?:register|[\w.-]+/(?:claim|heartbeat|complete))", path)
-            license_snapshot = None
-            if (self.command != "GET" or worker_action or intake.handles(path)) and path not in (
-                    "/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
-                    "/api/auth/sso/backchannel-logout", "/authorize", "/logout", "/revoke",
-                    "/api/auth/qr/create", "/api/auth/qr/redeem", "/api/auth/qr/approve"):
-                license_snapshot = license_request("CHECK", path, {})
-                state = license_snapshot
-                if not state["valid"]:
-                    self.send(license_denied(state, self.language(unauthenticated=True)),
-                              code=503 if state.get("status") == "unavailable" else 402)
-                    return True
             cookies = self.headers.get("Cookie", "")
             if self.command != "GET" and cookies and not self.local_origin() and self.headers.get("Sec-Fetch-Site") == "cross-site":
                 if path.startswith(("/api/trust/", intake.BASE, intake.ALIAS, "/api/v1/schedules")):
@@ -363,25 +339,15 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 if self.command == "GET" and path == "/api/app-switcher":
                     current = fleet.authorize(authorization, cookies, assertion, self.command, path,
                                               auth.mfa_header(self.headers), uid)
-                    state = license_request("CHECK", path, {})
-                    if not state["valid"]:
-                        denied = license_denied(state, self.language())
-                        self.send(dict(code=denied.get("code"), error=denied.get("error"), renewUrl=denied.get("renewUrl")),
-                                  code=503 if state["status"] == "unavailable" else 402)
-                    else:
-                        self.send(switcher(state, users_of(fleet.peek()).get(current), os.environ,
-                                          self.headers.get("Host", "")))
+                    self.send(switcher(users_of(fleet.peek()).get(current), os.environ, self.headers.get("Host", "")))
                     return True
                 if path.startswith("/api/license/"):
                     fleet.authorize(authorization, cookies, assertion, self.command, path, auth.mfa_header(self.headers))
                     if self.command != "GET" and not authorization.startswith("Bearer ") and origin != base:
                         self.send({}, code=403)
                         return True
-                    state = license_request(self.command, path, data)
-                    if state and not state.get("valid") and state.get("code") in (
-                            "MACHINE_ALREADY_CLAIMED", "MACHINE_TRANSFER_COOLDOWN"):
-                        state = license_denied(state, self.language())
-                    self.send(state or {}, code=200 if state else 404)
+                    status = license_status(self.command, path)
+                    self.send(status or {}, code=200 if status else 404)
                     return True
                 if path == STACK_PATH or path.startswith(STACK_PATH + "/"):
                     current = fleet.authorize(authorization, cookies, assertion, self.command, path,
@@ -440,7 +406,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                         auth.mfa_header(self.headers),
                         uid,
                         lang=lang, surface=self.headers.get("X-Blasto-Surface", ""),
-                        ip=self.client_address[0], license=license_snapshot,
+                        ip=self.client_address[0], loopback=bool(self.local()),
                         poll_token=self.headers.get("X-QR-Poll-Token", ""),
                         app_session=app_session,
                     )
@@ -565,6 +531,13 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             path = self.path.partition("?")[0]
             try:
                 size = int(self.headers.get("Content-Length", 0))
+                if path.startswith("/api/license/"):
+                    # An older app sends a key here. It is thrown away without parsing. Left on the connection, it could
+                    # reset it before the app gets its answer.
+                    left = min(size, 16000000)
+                    while left > 0 and (part := self.rfile.read(min(left, 65536))):
+                        left -= len(part)
+                    return self.route({})
                 if (path in ("/auth/setup", "/api/auth/password") and 0 < size <= 65536
                         and self.headers.get_content_type() == "application/x-www-form-urlencoded"):
                     from urllib.parse import parse_qsl
@@ -641,7 +614,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             next_cleanup = 0
             while not stopped.is_set():
                 try:
-                    fleet.tick_schedules(lambda: license_request("CHECK", "/api/tasks/submit", {})["valid"])
+                    fleet.tick_schedules()
                     if time.monotonic() >= next_cleanup:
                         next_cleanup = time.monotonic() + 60
                         memory_import.expire_previews(fleet.root)

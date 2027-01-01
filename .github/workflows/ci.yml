@@ -156,7 +156,7 @@ jobs:
           MYSQL_PASSWORD: ci-placeholder
         run: |
           docker compose --profile mysql up -d mysql
-          for database in core admin bots pulse command_center vibe; do
+          for database in core bots pulse command_center vibe; do
             for attempt in {1..60}; do
               if docker compose exec -T -e MYSQL_PWD="$MYSQL_PASSWORD" mysql mysql -h 127.0.0.1 -u blasto "$database" -e 'SELECT 1' > /dev/null 2>&1; then continue 2; fi
               sleep 2

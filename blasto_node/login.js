@@ -45,10 +45,9 @@ p[role=status]:empty{position:absolute}
 <form id="account" method="post" action="/auth/login">
 <label>[[username]]<input id="username" name="username" autocomplete="username" required pattern=".*\S.*"></label>
 <label hidden id="signupAddress">[[recovery_email_optional]]<input type="email" autocomplete="email" id="ownerEmail"></label>
-<label hidden id="inviteField">[[signup_code]]<input id="inviteCode" autocomplete="off"></label>
 <label hidden id="old">[[current_password]]<input type="password" id="current" autocomplete="current-password"></label>
 <label><span id="passwordLabel">[[password]]</span><input id="password" name="password" type="password" required autocomplete="current-password"></label>
-<label hidden id="upgrade">[[existing_api_token]]<input type="password" id="setupToken" autocomplete="off"></label>
+<label hidden id="setupField">[[setup_code]]<input type="password" id="setupCode" autocomplete="off" aria-describedby="setupHint"><small id="setupHint">[[setup_code_hint]]</small></label>
 <div id="options" hidden>
 <section><label><input type="checkbox" id="gh"> [[enable_github_sign_in]]</label>
 <div id="github" hidden>[[github_oauth_app_callback_url]]<code id="callback"></code>
@@ -71,7 +70,6 @@ p[role=status]:empty{position:absolute}
 </div>
 <button type="button" class="btn btn-secondary" hidden id="qrSignIn">[[qr_sign_in]]</button>
 <button type="button" class="btn btn-secondary" hidden id="qrLink">[[qr_link_device]]</button>
-<div hidden id="needInvite" class="blasto-signin-links"><a href="https://blasto.dev/#waitlist">[[signup_link]]</a></div>
 <div id="authLinks" class="blasto-signin-links"><button type="button" class="btn btn-ghost" id="forgotToggle">[[forgot_password]]</button>
 <button type="button" class="btn btn-ghost" id="verifyToggle">[[verify_email]]</button></div>
 <section id="resetRequest" hidden>
@@ -154,10 +152,12 @@ function loginFailure(err){
   return text
 }
 BlastoUI.initTheme()
-const settings=mode==='settings', setup=mode==='setup'||mode==='protected'
+const settings=mode==='settings', setup=['setup','protected','unconfigured'].includes(mode)
 BlastoUI.initNavSheet($('navSheet'))
-// Signed out, this lists every app for this environment. After sign-in it lists the apps this person can open.
-const described=apps=>(apps.length?apps:BlastoUI.getDefaultApps()).map(app=>app.id==='core'?{...app,descriptions:null,description:t('switcher_desc_core')}:app)
+// Signed out, Blasto's own hosts list every app there and your own host lists only Core.
+// After sign-in it lists the apps this person can open.
+const known=()=>/(^|\.)blasto\.dev$/.test(location.hostname)?BlastoUI.getDefaultApps({includeAdmin:false}):[{id:'core',web_url:location.origin}]
+const described=apps=>(apps.length?apps:known()).map(app=>app.id==='core'?{...app,descriptions:null,description:t('switcher_desc_core')}:app)
 const switcher=BlastoUI.initAppSwitcher({currentApp:'core',apps:described([])})
 if(settings)fetch('/api/app-switcher',{cache:'no-store'}).then(async response=>{
   if(response.ok)switcher.update({apps:described((await response.json()).switcher.entitled_apps)})
@@ -165,7 +165,11 @@ if(settings)fetch('/api/app-switcher',{cache:'no-store'}).then(async response=>{
 $('title').textContent=settings?t('auth_security'):setup?t('set_up_blasto'):t('sign_in')
 $('submit').textContent=settings?t('update_username_and_password'):setup?t('create_owner'):t('sign_in')
 $('signin').hidden=mode!=='github'
-$('upgrade').hidden=!($('setupToken').required=mode==='protected')
+$('setupField').hidden=!($('setupCode').required=mode==='protected')
+if(mode==='unconfigured'){
+  $('account').hidden=true
+  $('message').textContent=t('setup_code_not_configured')
+}
 $('old').hidden=!($('current').required=settings)
 if(settings)$('passwordLabel').textContent=t('new_password')
 if(settings||setup)$('password').autocomplete='new-password'
@@ -237,9 +241,8 @@ async function request(path,data){
     if(result.code==='TURNSTILE_MISCONFIGURED')throw Error(t('turnstile_misconfigured'))
     if(res.status===429)throw Error(t('too_many_attempts'))
     if(path==='/auth/setup'){
-      if(result.error==='INVITE_REQUIRED')throw Error(t('signup_required'))
-      if(result.error?.startsWith('INVITE_'))throw Error(t('signup_invalid'))
-      if(res.status>=500)throw Error(t('signup_unavailable'))
+      if(result.error==='SETUP_CODE_INVALID')throw Error(t('setup_code_invalid'))
+      if(result.error==='SETUP_CODE_NOT_CONFIGURED')throw Error(t('setup_code_not_configured'))
     }
     if(res.status===403&&result.mfa)throw Error(t('verify_with_two_factor_authentication_on'))
     if(res.status>=500)throw Error(t('login_server_error'))
@@ -324,8 +327,6 @@ if(settings){
   action($('logoutSso'),async()=>location.assign((await request(ssoPath+'logout',{})).logout_url))
 }
 $('signupAddress').hidden=!setup
-$('inviteField').hidden=$('needInvite').hidden=!setup
-$('inviteCode').required=setup
 if(settings)request('/api/email/status').then(s=>{$('signupAddress').hidden=!!s.email})
 let authView='signin', ssoReady=false
 function recoveryNote(id,text){
@@ -402,7 +403,7 @@ action($('resetPassword'),async()=>{
 action($('account'),async()=>{
   const data={username:$('username').value,password:$('password').value}
   if(settings)Object.assign(data,{current:$('current').value,email:$('ownerEmail').value})
-  if(setup)Object.assign(data,options(),{invite_code:$('inviteCode').value,setup_token:$('setupToken').value,email:$('ownerEmail').value})
+  if(setup)Object.assign(data,options(),{setup_code:$('setupCode').value,email:$('ownerEmail').value})
   await request(settings?'/api/auth/password':setup?'/auth/setup':'/auth/login',settings?data:withTurnstile($('account'),data))
   location.replace(settings?'/#settings':'/'+location.search+location.hash)
 })

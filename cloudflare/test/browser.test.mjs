@@ -3,7 +3,7 @@ import { createRequire } from "node:module"
 import test from "node:test"
 
 const wrangler = createRequire(import.meta.resolve("wrangler"))
-import { Miniflare } from "./licensed.mjs"
+import { Miniflare } from "./harness.mjs"
 import { alias } from "./fixtures/sql.mjs"
 const { buildSync } = wrangler("esbuild")
 const script = buildSync({
@@ -126,7 +126,7 @@ test("The API contract is versioned and discoverable", async t => {
     remote_desktop_control: true, onepassword_connector: true, core_secrets_vault: true,
     remote_credential_fill: true, remote_webauthn_bridge: true,
     sso_broker: true,
-    invite_only_signup: true, invite_codes: true,
+    invite_only_signup: false, invite_codes: false, waitlist: false, waitlist_enabled: false, setup_code_required: true,
     guided_setup: true, cloudflare_email: true, multi_provider_email: true,
     password_reset: true, email_verification: true, job_wait: true,
     unified_intake: true, dual_scored_queues: true } })

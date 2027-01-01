@@ -1,5 +1,3 @@
-CREATE DATABASE admin;
-GRANT ALL PRIVILEGES ON admin.* TO 'blasto'@'%';
 CREATE DATABASE bots;
 GRANT ALL PRIVILEGES ON bots.* TO 'blasto'@'%';
 CREATE DATABASE pulse;

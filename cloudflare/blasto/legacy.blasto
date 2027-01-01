@@ -1,0 +1,10 @@
+// Routes that apps from before Blasto was free still call.
+
+/// Older apps ask about a license and may send a key. Every request gets the same answer, without a lookup.
+export function licenseStatus(request: string): string {
+    if (request !== "GET /api/license/status" && request !== "POST /api/license/activate" &&
+        request !== "POST /api/license/redeem") { return ""; }
+    return "{\"ok\":true,\"api_version\":\"1\",\"mode\":\"free\",\"valid\":true,\"status\":\"active\",\"plan\":\"community\"," +
+        "\"is_comped\":false,\"is_trial\":false,\"trial_days_remaining\":null,\"expires_at\":null," +
+        "\"entitlements\":{\"products\":[\"*\"]},\"grace_until\":null}";
+}

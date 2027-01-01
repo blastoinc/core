@@ -121,7 +121,7 @@ export function submission(record: Data) {
   return body
 }
 
-type Submit = (record: Data) => string | null
+type Submit = (record: Data) => string
 export function fire(state: Data, record: Data, now: number, manual: boolean, submit: Submit) {
   if (!manual) {
     if (!record || !allows("scheduleDue", { status: record.status, next: Date.parse(record.next_run_at), now })) return
@@ -134,13 +134,10 @@ export function fire(state: Data, record: Data, now: number, manual: boolean, su
     triggered_by: manual ? "manual" : "schedule", job_id: null, status: "failed" }
   try {
     const id = submit(record)
-    if (id === null) run.error = "license_suspended"
-    else {
-      Object.assign(state.queues[record.project][id], {
-        schedule_id: record.id, schedule_run_id: run.run_id, source_context: record.source,
-      })
-      Object.assign(run, { job_id: id, status: "submitted" })
-    }
+    Object.assign(state.queues[record.project][id], {
+      schedule_id: record.id, schedule_run_id: run.run_id, source_context: record.source,
+    })
+    Object.assign(run, { job_id: id, status: "submitted" })
   } catch (e) {
     // A policy runtime failure must propagate so the scheduled submission is not committed as failed.
     if (isBlastoRuntimeError(e)) throw e
